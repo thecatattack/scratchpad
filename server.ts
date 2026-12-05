@@ -255,7 +255,7 @@ function buildDiscordPayload(params: {
     ? { parse: [] as string[], roles: [budgetRoleId] }
     : { parse: [] as string[] };
   const spendingLinkBit = spendingUrl
-    ? ` • [Open in Spending Manager](${spendingUrl})`
+    ? ` • **[Open in Scratchpad (Spending Manager)](${spendingUrl})**`
     : '';
 
   if (items.length === 1) {
@@ -295,13 +295,16 @@ function buildDiscordPayload(params: {
         : '—';
 
     const lines = [
-      `**Project:** ${projectName} • **Sub:** ${item.subassemblyLabel || '—'} • **Status:** ${item.status}${spendingLinkBit}`,
+      `**Project:** ${projectName} • **Sub:** ${item.subassemblyLabel || '—'} • **Status:** ${item.status}`,
       `**Part #:** \`${partLabel}\` • **${supplierTitle}:** ${supplierDisplay}`,
       `**${qtyFieldName}:** ${qtyFieldValue} • **Priority:** ${item.priority}`,
       `**Unit Price:** ${unitPriceValue} • **Est. Total (${orderQty} ea):** ${estTotalValue}${
         item.pictureUrl ? ` • [Picture](${item.pictureUrl})` : ''
       }`,
       `**Notes:** ${item.notes || 'None'}`,
+      ...(spendingUrl
+        ? [`**[Open in Scratchpad (Spending Manager)](${spendingUrl})**`]
+        : []),
     ];
 
     const embed: Record<string, unknown> = {
@@ -448,11 +451,16 @@ function sanitizeSpendingUrl(raw: unknown, req: Request): string {
   if (candidate) {
     try {
       const parsed = new URL(candidate);
+      const forwardedHost =
+        typeof req.headers['x-forwarded-host'] === 'string'
+          ? req.headers['x-forwarded-host'].split(',')[0].trim()
+          : '';
       const allowedByOriginHeader =
         typeof req.headers.origin === 'string' &&
         req.headers.origin === parsed.origin;
       const allowedByHost =
-        Boolean(req.headers.host) && parsed.host === req.headers.host;
+        (Boolean(req.headers.host) && parsed.host === req.headers.host) ||
+        (Boolean(forwardedHost) && parsed.host === forwardedHost);
       const allowedByList = getAllowedOriginsSet().has(parsed.origin);
       if (
         (allowedByOriginHeader || allowedByHost || allowedByList) &&
