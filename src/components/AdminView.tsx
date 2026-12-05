@@ -33,6 +33,7 @@ import {
 } from '../types';
 import { formatFileSize, getCurrentMonthKey } from '../firebase';
 import { Modal } from './ui/Modal';
+import { UndoRedoButtons } from './ui/UndoRedoButtons';
 
 type CatalogTabKey = keyof CatalogLists;
 
@@ -96,6 +97,8 @@ export const AdminView: React.FC = () => {
     unlockAdmin,
     projects,
     deleteProject,
+    snapshotProjectTree,
+    restoreProjectTree,
     updateProjectPassword,
     machines,
     saveMachinesRoster,
@@ -105,6 +108,7 @@ export const AdminView: React.FC = () => {
     saveModePasskeys,
     storageUsage,
     recalculateStorageUsage,
+    recordUndo,
     pushToast,
   } = useApp();
 
@@ -202,9 +206,20 @@ export const AdminView: React.FC = () => {
       setPasskeyFormError('All three mode passkeys are required.');
       return;
     }
+    const prevPasskeys: ModePasskeys = { ...modePasskeys };
+    const nextPasskeys: ModePasskeys = {
+      teamPasskey: passkeyDrafts.teamPasskey.trim().slice(0, 64),
+      spendingPasskey: passkeyDrafts.spendingPasskey.trim().slice(0, 64),
+      adminPasskey: passkeyDrafts.adminPasskey.trim().slice(0, 64),
+    };
     setBusy(true);
     try {
-      await saveModePasskeys(passkeyDrafts);
+      await saveModePasskeys(nextPasskeys);
+      recordUndo('admin', {
+        label: 'Update workspace mode passkeys',
+        undo: () => saveModePasskeys(prevPasskeys, { silent: true }),
+        redo: () => saveModePasskeys(nextPasskeys, { silent: true }),
+      });
     } catch (err) {
       setPasskeyFormError(
         err instanceof Error ? err.message : 'Failed to update passkeys.'
@@ -216,9 +231,16 @@ export const AdminView: React.FC = () => {
 
   const handleResetModePasskeys = async () => {
     setPasskeyFormError('');
+    const prevPasskeys: ModePasskeys = { ...modePasskeys };
+    const nextPasskeys: ModePasskeys = { ...DEFAULT_MODE_PASSKEYS };
     setBusy(true);
     try {
-      await saveModePasskeys(DEFAULT_MODE_PASSKEYS);
+      await saveModePasskeys(nextPasskeys);
+      recordUndo('admin', {
+        label: 'Reset mode passkeys to defaults',
+        undo: () => saveModePasskeys(prevPasskeys, { silent: true }),
+        redo: () => saveModePasskeys(nextPasskeys, { silent: true }),
+      });
     } finally {
       setBusy(false);
     }
@@ -233,39 +255,67 @@ export const AdminView: React.FC = () => {
       pushToast('info', `"${trimmed}" is already in the machine roster.`);
       return;
     }
+    const prevMachines = [...machines];
+    const nextMachines = [...machines, trimmed];
     setBusy(true);
     try {
-      await saveMachinesRoster([...machines, trimmed]);
+      await saveMachinesRoster(nextMachines);
       setNewMachine('');
+      recordUndo('admin', {
+        label: `Add machine "${trimmed}"`,
+        undo: () => saveMachinesRoster(prevMachines, { silent: true }),
+        redo: () => saveMachinesRoster(nextMachines, { silent: true }),
+      });
     } finally {
       setBusy(false);
     }
   };
 
   const handleMoveMachine = async (index: number, delta: -1 | 1) => {
+    const prevMachines = [...machines];
     const next = reorderArray(machines, index, index + delta);
     if (next === machines) return;
+    const movedName = machines[index];
     setBusy(true);
     try {
       await saveMachinesRoster(next);
+      recordUndo('admin', {
+        label: `Reorder machine "${movedName}"`,
+        undo: () => saveMachinesRoster(prevMachines, { silent: true }),
+        redo: () => saveMachinesRoster(next, { silent: true }),
+      });
     } finally {
       setBusy(false);
     }
   };
 
   const handleRemoveMachine = async (name: string) => {
+    const prevMachines = [...machines];
+    const nextMachines = machines.filter((m) => m !== name);
     setBusy(true);
     try {
-      await saveMachinesRoster(machines.filter((m) => m !== name));
+      await saveMachinesRoster(nextMachines);
+      recordUndo('admin', {
+        label: `Remove machine "${name}"`,
+        undo: () => saveMachinesRoster(prevMachines, { silent: true }),
+        redo: () => saveMachinesRoster(nextMachines, { silent: true }),
+      });
     } finally {
       setBusy(false);
     }
   };
 
   const handleResetMachines = async () => {
+    const prevMachines = [...machines];
+    const nextMachines = [...DEFAULT_MACHINES];
     setBusy(true);
     try {
-      await saveMachinesRoster(DEFAULT_MACHINES);
+      await saveMachinesRoster(nextMachines);
+      recordUndo('admin', {
+        label: 'Reset machines roster',
+        undo: () => saveMachinesRoster(prevMachines, { silent: true }),
+        redo: () => saveMachinesRoster(nextMachines, { silent: true }),
+      });
     } finally {
       setBusy(false);
     }
@@ -287,13 +337,20 @@ export const AdminView: React.FC = () => {
       );
       return;
     }
+    const prevCatalog: CatalogLists = { ...catalogLists };
+    const nextCatalog: CatalogLists = {
+      ...catalogLists,
+      [activeCatalogTab]: [...activeCatalogItems, trimmed],
+    };
     setBusy(true);
     try {
-      await saveCatalogLists({
-        ...catalogLists,
-        [activeCatalogTab]: [...activeCatalogItems, trimmed],
-      });
+      await saveCatalogLists(nextCatalog);
       setNewCatalogItem('');
+      recordUndo('admin', {
+        label: `Add ${activeCatalogMeta.noun} "${trimmed}"`,
+        undo: () => saveCatalogLists(prevCatalog, { silent: true }),
+        redo: () => saveCatalogLists(nextCatalog, { silent: true }),
+      });
     } finally {
       setBusy(false);
     }
@@ -302,11 +359,19 @@ export const AdminView: React.FC = () => {
   const handleMoveCatalogItem = async (index: number, delta: -1 | 1) => {
     const nextList = reorderArray(activeCatalogItems, index, index + delta);
     if (nextList === activeCatalogItems) return;
+    const movedItem = activeCatalogItems[index];
+    const prevCatalog: CatalogLists = { ...catalogLists };
+    const nextCatalog: CatalogLists = {
+      ...catalogLists,
+      [activeCatalogTab]: nextList,
+    };
     setBusy(true);
     try {
-      await saveCatalogLists({
-        ...catalogLists,
-        [activeCatalogTab]: nextList,
+      await saveCatalogLists(nextCatalog);
+      recordUndo('admin', {
+        label: `Reorder ${activeCatalogMeta.noun} "${movedItem}"`,
+        undo: () => saveCatalogLists(prevCatalog, { silent: true }),
+        redo: () => saveCatalogLists(nextCatalog, { silent: true }),
       });
     } finally {
       setBusy(false);
@@ -314,11 +379,18 @@ export const AdminView: React.FC = () => {
   };
 
   const handleRemoveCatalogItem = async (item: string) => {
+    const prevCatalog: CatalogLists = { ...catalogLists };
+    const nextCatalog: CatalogLists = {
+      ...catalogLists,
+      [activeCatalogTab]: activeCatalogItems.filter((x) => x !== item),
+    };
     setBusy(true);
     try {
-      await saveCatalogLists({
-        ...catalogLists,
-        [activeCatalogTab]: activeCatalogItems.filter((x) => x !== item),
+      await saveCatalogLists(nextCatalog);
+      recordUndo('admin', {
+        label: `Remove ${activeCatalogMeta.noun} "${item}"`,
+        undo: () => saveCatalogLists(prevCatalog, { silent: true }),
+        redo: () => saveCatalogLists(nextCatalog, { silent: true }),
       });
     } finally {
       setBusy(false);
@@ -326,11 +398,18 @@ export const AdminView: React.FC = () => {
   };
 
   const handleResetCatalogTab = async () => {
+    const prevCatalog: CatalogLists = { ...catalogLists };
+    const nextCatalog: CatalogLists = {
+      ...catalogLists,
+      [activeCatalogTab]: [...DEFAULT_CATALOG_LISTS[activeCatalogTab]],
+    };
     setBusy(true);
     try {
-      await saveCatalogLists({
-        ...catalogLists,
-        [activeCatalogTab]: DEFAULT_CATALOG_LISTS[activeCatalogTab],
+      await saveCatalogLists(nextCatalog);
+      recordUndo('admin', {
+        label: `Reset ${activeCatalogMeta.label} list`,
+        undo: () => saveCatalogLists(prevCatalog, { silent: true }),
+        redo: () => saveCatalogLists(nextCatalog, { silent: true }),
       });
     } finally {
       setBusy(false);
@@ -343,11 +422,23 @@ export const AdminView: React.FC = () => {
       pushToast('error', 'Project editor password cannot be empty.');
       return;
     }
+    const targetProj = projects.find((p) => p.id === projectId);
+    const prevPassword = targetProj?.editorPassword || '';
+    const projName = targetProj?.name || 'project';
     setBusy(true);
     try {
       await updateProjectPassword(projectId, trimmed);
       setEditingProjId(null);
       setEditingProjPassword('');
+      if (prevPassword) {
+        recordUndo('admin', {
+          label: `Change password for "${projName}"`,
+          undo: () =>
+            updateProjectPassword(projectId, prevPassword, { silent: true }),
+          redo: () =>
+            updateProjectPassword(projectId, trimmed, { silent: true }),
+        });
+      }
     } finally {
       setBusy(false);
     }
@@ -355,15 +446,18 @@ export const AdminView: React.FC = () => {
 
   return (
     <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-8 space-y-8">
-      <div>
-        <h1 className="text-3xl font-bold tracking-tight text-zinc-900 dark:text-white">
-          Team #451 Admin Console
-        </h1>
-        <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-0.5">
-          Manage mode passkeys, reorder shop machines, customize materials,
-          vendors &amp; outsourcers, inspect or update Project passwords, and
-          monitor Blaze storage caps.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-bold tracking-tight text-zinc-900 dark:text-white">
+            Team #451 Admin Console
+          </h1>
+          <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-0.5">
+            Manage mode passkeys, reorder shop machines, customize materials,
+            vendors &amp; outsourcers, inspect or update Project passwords, and
+            monitor Blaze storage caps.
+          </p>
+        </div>
+        <UndoRedoButtons scope="admin" />
       </div>
 
       {/* Blaze Free-Tier Storage Guard */}
@@ -979,10 +1073,23 @@ export const AdminView: React.FC = () => {
               disabled={busy}
               onClick={async () => {
                 if (!confirmProject) return;
+                const targetProj = confirmProject;
                 setBusy(true);
                 try {
-                  await deleteProject(confirmProject.id);
+                  const treeSnapshot = await snapshotProjectTree(targetProj.id);
+                  await deleteProject(targetProj.id, { preserveStorage: true });
                   setConfirmProject(null);
+                  if (treeSnapshot) {
+                    recordUndo('admin', {
+                      label: `Delete project "${targetProj.name}"`,
+                      undo: () => restoreProjectTree(treeSnapshot),
+                      redo: () =>
+                        deleteProject(targetProj.id, {
+                          preserveStorage: true,
+                          silent: true,
+                        }),
+                    });
+                  }
                 } finally {
                   setBusy(false);
                 }

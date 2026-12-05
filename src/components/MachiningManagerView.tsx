@@ -19,6 +19,7 @@ import {
 } from '../utils/bomAggregator';
 import { PriorityLabel, StatusLabel } from './ui/StatusText';
 import { SubassemblyLabels } from './ui/SubassemblyLabels';
+import { UndoRedoButtons } from './ui/UndoRedoButtons';
 import { ActiveDetailModal, DetailModals } from './modals/DetailModals';
 
 interface MachiningManagerViewProps {
@@ -98,13 +99,16 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
   if (!selectedProject) {
     return (
       <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-8 space-y-6">
-        <div>
-          <h1 className="text-3xl font-bold tracking-tight text-zinc-900 dark:text-white">
-            Machining Manager — Select Project
-          </h1>
-          <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-0.5">
-            Choose a Project to view and update shop floor machining requests.
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-3xl font-bold tracking-tight text-zinc-900 dark:text-white">
+              Machining Manager — Select Project
+            </h1>
+            <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-0.5">
+              Choose a Project to view and update shop floor machining requests.
+            </p>
+          </div>
+          <UndoRedoButtons scope="machining" />
         </div>
 
         {projectsLoading ? (
@@ -328,31 +332,35 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
           ) : null}
         </div>
 
-        <div className="flex items-center gap-1 p-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317]">
-          <button
-            type="button"
-            onClick={() => setViewMode('cards')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold ${
-              viewMode === 'cards'
-                ? 'bg-red-600 text-white'
-                : 'text-zinc-500'
-            }`}
-          >
-            <LayoutGrid className="w-3.5 h-3.5" />
-            <span>Cards</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('kanban')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold ${
-              viewMode === 'kanban'
-                ? 'bg-red-600 text-white'
-                : 'text-zinc-500'
-            }`}
-          >
-            <Kanban className="w-3.5 h-3.5" />
-            <span>Kanban</span>
-          </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <UndoRedoButtons scope="machining" />
+
+          <div className="flex items-center gap-1 p-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317]">
+            <button
+              type="button"
+              onClick={() => setViewMode('cards')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold ${
+                viewMode === 'cards'
+                  ? 'bg-red-600 text-white'
+                  : 'text-zinc-500'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              <span>Cards</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('kanban')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold ${
+                viewMode === 'kanban'
+                  ? 'bg-red-600 text-white'
+                  : 'text-zinc-500'
+              }`}
+            >
+              <Kanban className="w-3.5 h-3.5" />
+              <span>Kanban</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -463,6 +471,7 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
         onClose={() => setDetailModal(null)}
         onSwitchModal={(next) => setDetailModal(next)}
         projectId={selectedProject.id}
+        undoScope="machining"
       />
     </div>
   );

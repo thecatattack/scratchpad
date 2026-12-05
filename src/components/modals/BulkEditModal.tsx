@@ -12,6 +12,7 @@ import {
   StockShape,
 } from '../../types';
 import { useApp } from '../../context/AppContext';
+import { computeNextPartSnapshot } from '../../utils/undoHelpers';
 import { Modal } from '../ui/Modal';
 
 interface BulkEditModalProps {
@@ -36,7 +37,14 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
   selectedParts,
   onSaved,
 }) => {
-  const { machines, catalogLists, updatePart, pushToast } = useApp();
+  const {
+    machines,
+    catalogLists,
+    updatePart,
+    restorePartSnapshot,
+    recordUndo,
+    pushToast,
+  } = useApp();
 
   const vendorsList = catalogLists.vendors;
   const outsourcersList = catalogLists.outsourcers;
@@ -248,7 +256,12 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
     setSaving(true);
     try {
       const refsToUpdate = selectedParts.flatMap((agg) => agg.sourceParts);
-      const tasks: Array<Promise<void>> = [];
+      const pendingChanges: Array<{
+        subassemblyId: string;
+        partId: string;
+        before: Part;
+        updates: Partial<Part>;
+      }> = [];
 
       for (const ref of refsToUpdate) {
         const part: Part = ref.part;
@@ -389,11 +402,16 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
         }
 
         if (Object.keys(updates).length > 0) {
-          tasks.push(updatePart(projectId, ref.subassemblyId, part.id, updates));
+          pendingChanges.push({
+            subassemblyId: ref.subassemblyId,
+            partId: part.id,
+            before: part,
+            updates,
+          });
         }
       }
 
-      if (tasks.length === 0) {
+      if (pendingChanges.length === 0) {
         setErrorMsg(
           'None of the checked fields apply to the selected part types.'
         );
@@ -401,7 +419,50 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
         return;
       }
 
-      await Promise.all(tasks);
+      await Promise.all(
+        pendingChanges.map((item) =>
+          updatePart(projectId, item.subassemblyId, item.partId, item.updates)
+        )
+      );
+      const undoChanges = pendingChanges.map((item) => ({
+        subassemblyId: item.subassemblyId,
+        partId: item.partId,
+        before: item.before,
+        after: computeNextPartSnapshot(item.before, item.updates),
+      }));
+      recordUndo('parts-manager', {
+        label: `Bulk edit ${selectedParts.length} part${
+          selectedParts.length === 1 ? '' : 's'
+        }`,
+        undo: async () => {
+          await Promise.all(
+            undoChanges.map((c) =>
+              restorePartSnapshot(
+                projectId,
+                c.subassemblyId,
+                c.partId,
+                c.before,
+                'update',
+                { currentHasRequest: Boolean(c.after.requestedAt) }
+              )
+            )
+          );
+        },
+        redo: async () => {
+          await Promise.all(
+            undoChanges.map((c) =>
+              restorePartSnapshot(
+                projectId,
+                c.subassemblyId,
+                c.partId,
+                c.after,
+                'update',
+                { currentHasRequest: Boolean(c.before.requestedAt) }
+              )
+            )
+          );
+        },
+      });
       pushToast(
         'success',
         `Updated ${selectedParts.length} part${

@@ -19,6 +19,7 @@ import {
 } from '../utils/bomAggregator';
 import { PriorityLabel, StatusLabel } from './ui/StatusText';
 import { SubassemblyLabels } from './ui/SubassemblyLabels';
+import { UndoRedoButtons } from './ui/UndoRedoButtons';
 import { ActiveDetailModal, DetailModals } from './modals/DetailModals';
 
 interface SpendingManagerViewProps {
@@ -155,14 +156,17 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
   if (!selectedProject) {
     return (
       <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-8 space-y-6">
-        <div>
-          <h1 className="text-3xl font-bold tracking-tight text-zinc-900 dark:text-white">
-            Spending Manager — Select Project
-          </h1>
-          <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-0.5">
-            Select a Project to review and approve COTS and paid outsourced
-            purchase requests.
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-3xl font-bold tracking-tight text-zinc-900 dark:text-white">
+              Spending Manager — Select Project
+            </h1>
+            <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-0.5">
+              Select a Project to review and approve COTS and paid outsourced
+              purchase requests.
+            </p>
+          </div>
+          <UndoRedoButtons scope="spending" />
         </div>
 
         {projectsLoading ? (
@@ -431,7 +435,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
           ) : null}
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           {hasAnyPricedItem ? (
             <div className="px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs flex items-center gap-2">
               <span className="text-zinc-500">Est. Active Spend:</span>
@@ -440,6 +444,8 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
               </span>
             </div>
           ) : null}
+
+          <UndoRedoButtons scope="spending" />
 
           <div className="flex items-center gap-1 p-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317]">
             <button
@@ -586,6 +592,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
         onClose={() => setDetailModal(null)}
         onSwitchModal={(next) => setDetailModal(next)}
         projectId={selectedProject.id}
+        undoScope="spending"
       />
     </div>
   );

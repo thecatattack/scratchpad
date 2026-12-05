@@ -20,14 +20,13 @@ import {
   StockShape,
   StoredFileRef,
 } from '../../types';
-import { useApp } from '../../context/AppContext';
+import { NewPartPayload, useApp } from '../../context/AppContext';
 import {
-  deleteTeamFile,
-  deleteTeamFileByUrl,
   formatFileSize,
   uploadTeamFile,
   validateFileSize,
 } from '../../firebase';
+import { computeNextPartSnapshot } from '../../utils/undoHelpers';
 import { Modal } from '../ui/Modal';
 
 interface PartWizardModalProps {
@@ -47,7 +46,16 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
   existingPartsInProject,
   editingPart,
 }) => {
-  const { machines, catalogLists, createPart, updatePart, pushToast } = useApp();
+  const {
+    machines,
+    catalogLists,
+    createPart,
+    updatePart,
+    deletePart,
+    restorePartSnapshot,
+    recordUndo,
+    pushToast,
+  } = useApp();
 
   const vendorsList = catalogLists.vendors;
   const outsourcersList = catalogLists.outsourcers;
@@ -518,14 +526,30 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
       ).slice(0, 80);
 
       let identicalGroupId = (editingPart?.identicalGroupId || '').slice(0, 128);
+      let updatedMatchUndo: {
+        subassemblyId: string;
+        partId: string;
+        before: Part;
+        after: Part;
+      } | null = null;
       if (pathway !== 'COTS' && hasIdentical && identicalPartId) {
         const match = customPartsCandidates.find((p) => p.id === identicalPartId);
         if (match) {
           identicalGroupId = (match.identicalGroupId || `grp_${match.id}`).slice(0, 128);
           if (!match.identicalGroupId) {
+            const beforeMatch: Part = { ...match };
             await updatePart(projectId, match.subassemblyId, match.id, {
               identicalGroupId,
             });
+            const afterMatch = computeNextPartSnapshot(beforeMatch, {
+              identicalGroupId,
+            });
+            updatedMatchUndo = {
+              subassemblyId: match.subassemblyId,
+              partId: match.id,
+              before: beforeMatch,
+              after: afterMatch,
+            };
           }
         }
       } else if (!hasIdentical) {
@@ -550,7 +574,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
             }
           : {};
 
-      const basePayload = {
+      const basePayload: NewPartPayload = {
         name: name.trim().slice(0, 120),
         partNumber: partNumber.trim().slice(0, 60),
         revision: pathway === 'COTS' ? '' : revision.trim().slice(0, 20),
@@ -607,31 +631,57 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
         return Math.round(Math.min(1000000, n) * 100) / 100;
       })();
 
-      const cleanupReplacedEditingFiles = async () => {
-        if (!editingPart) return;
-        if (editingPart.pictureUrl && editingPart.pictureUrl !== finalPictureUrl) {
-          await deleteTeamFileByUrl(editingPart.pictureUrl);
-        }
-        if (
-          editingPart.drawingPdf &&
-          editingPart.drawingPdf.storagePath !== finalDrawingPdf?.storagePath
-        ) {
-          await deleteTeamFile(
-            editingPart.drawingPdf.storagePath,
-            editingPart.drawingPdf.size
-          );
-        }
-        const keptPaths = new Set(uploadedExtras.map((f) => f.storagePath));
-        for (const oldFile of editingPart.attachedFiles || []) {
-          if (!keptPaths.has(oldFile.storagePath)) {
-            await deleteTeamFile(oldFile.storagePath, oldFile.size);
-          }
-        }
+      const buildCreatedSnapshot = (
+        targetSubId: string,
+        partId: string,
+        payload: NewPartPayload
+      ): Part => ({
+        ...payload,
+        id: partId,
+        projectId,
+        subassemblyId: targetSubId,
+        teamCode: 'FRC451',
+        createdBy: '',
+        createdByName: '',
+        updatedBy: '',
+        updatedByName: '',
+        requestedBy: '',
+        requestedByName: '',
+        requestedAt:
+          payload.status === 'Requested' || (payload.sparesRequested || 0) > 0
+            ? ({} as Part['requestedAt'])
+            : null,
+        createdAt: null,
+        updatedAt: null,
+      });
+
+      const undoMatchChange = async () => {
+        if (!updatedMatchUndo) return;
+        await restorePartSnapshot(
+          projectId,
+          updatedMatchUndo.subassemblyId,
+          updatedMatchUndo.partId,
+          updatedMatchUndo.before,
+          'update',
+          { currentHasRequest: Boolean(updatedMatchUndo.after.requestedAt) }
+        );
+      };
+
+      const redoMatchChange = async () => {
+        if (!updatedMatchUndo) return;
+        await restorePartSnapshot(
+          projectId,
+          updatedMatchUndo.subassemblyId,
+          updatedMatchUndo.partId,
+          updatedMatchUndo.after,
+          'update',
+          { currentHasRequest: Boolean(updatedMatchUndo.before.requestedAt) }
+        );
       };
 
       if (isSplitCots && purchaseBomQty === 0) {
         // All BOM units are in inventory, purchasing spares only
-        const sparesOnlyPayload = {
+        const sparesOnlyPayload: NewPartPayload = {
           ...basePayload,
           quantity: totalQty,
           source: 'Inventory' as PartSource,
@@ -642,20 +692,74 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
           sparesRequested: cleanSparesToBuy,
         };
         if (editingPart) {
+          const beforeEditing: Part = { ...editingPart };
           await updatePart(
             projectId,
             editingPart.subassemblyId,
             editingPart.id,
             sparesOnlyPayload
           );
-          await cleanupReplacedEditingFiles();
+          const afterEditing = computeNextPartSnapshot(
+            beforeEditing,
+            sparesOnlyPayload
+          );
+          recordUndo('parts-manager', {
+            label: `Edit part "${sparesOnlyPayload.name}"`,
+            undo: async () => {
+              await undoMatchChange();
+              await restorePartSnapshot(
+                projectId,
+                beforeEditing.subassemblyId,
+                beforeEditing.id,
+                beforeEditing,
+                'update',
+                { currentHasRequest: Boolean(afterEditing.requestedAt) }
+              );
+            },
+            redo: async () => {
+              await redoMatchChange();
+              await restorePartSnapshot(
+                projectId,
+                afterEditing.subassemblyId,
+                afterEditing.id,
+                afterEditing,
+                'update',
+                { currentHasRequest: Boolean(beforeEditing.requestedAt) }
+              );
+            },
+          });
           pushToast(
             'success',
             `Updated "${sparesOnlyPayload.name}" (${totalQty} in inventory, ${cleanSparesToBuy} spares requested).`
           );
           onClose();
         } else {
-          await createPart(projectId, subassemblyId, sparesOnlyPayload);
+          const createdId = await createPart(projectId, subassemblyId, sparesOnlyPayload);
+          const createdSnap = buildCreatedSnapshot(
+            subassemblyId,
+            createdId,
+            sparesOnlyPayload
+          );
+          recordUndo('parts-manager', {
+            label: `Add part "${sparesOnlyPayload.name}"`,
+            undo: async () => {
+              await undoMatchChange();
+              await deletePart(projectId, subassemblyId, createdId, {
+                preserveStorage: true,
+                silent: true,
+              });
+            },
+            redo: async () => {
+              await redoMatchChange();
+              await restorePartSnapshot(
+                projectId,
+                subassemblyId,
+                createdId,
+                createdSnap,
+                'create'
+              );
+            },
+          });
           if (addAnother) {
             resetForm();
           } else {
@@ -664,7 +768,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
         }
       } else if (isSplitCots && purchaseBomQty > 0) {
         // Split across Inventory portion (already in stock) + Purchased portion (needs buying + optional spares)
-        const inventoryPayload = {
+        const inventoryPayload: NewPartPayload = {
           ...basePayload,
           quantity: clampedInvQty,
           source: 'Inventory' as PartSource,
@@ -674,7 +778,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
           price: null,
           sparesRequested: 0,
         };
-        const purchasedPayload = {
+        const purchasedPayload: NewPartPayload = {
           ...basePayload,
           quantity: purchaseBomQty,
           source: 'Purchased' as PartSource,
@@ -689,9 +793,59 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
 
         if (editingPart) {
           const targetSubId = editingPart.subassemblyId;
+          const beforeEditing: Part = { ...editingPart };
           await updatePart(projectId, targetSubId, editingPart.id, inventoryPayload);
-          await createPart(projectId, targetSubId, purchasedPayload);
-          await cleanupReplacedEditingFiles();
+          const afterEditing = computeNextPartSnapshot(
+            beforeEditing,
+            inventoryPayload
+          );
+          const createdPurchasedId = await createPart(
+            projectId,
+            targetSubId,
+            purchasedPayload,
+            { silent: true }
+          );
+          const createdPurchasedSnap = buildCreatedSnapshot(
+            targetSubId,
+            createdPurchasedId,
+            purchasedPayload
+          );
+          recordUndo('parts-manager', {
+            label: `Split part "${basePayload.name}"`,
+            undo: async () => {
+              await undoMatchChange();
+              await deletePart(projectId, targetSubId, createdPurchasedId, {
+                preserveStorage: true,
+                silent: true,
+              });
+              await restorePartSnapshot(
+                projectId,
+                targetSubId,
+                beforeEditing.id,
+                beforeEditing,
+                'update',
+                { currentHasRequest: Boolean(afterEditing.requestedAt) }
+              );
+            },
+            redo: async () => {
+              await redoMatchChange();
+              await restorePartSnapshot(
+                projectId,
+                targetSubId,
+                afterEditing.id,
+                afterEditing,
+                'update',
+                { currentHasRequest: Boolean(beforeEditing.requestedAt) }
+              );
+              await restorePartSnapshot(
+                projectId,
+                targetSubId,
+                createdPurchasedId,
+                createdPurchasedSnap,
+                'create'
+              );
+            },
+          });
           pushToast(
             'success',
             `Split "${basePayload.name}": ${clampedInvQty} in inventory + ${purchaseBomQty} to purchase${
@@ -700,8 +854,35 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
           );
           onClose();
         } else {
-          await createPart(projectId, subassemblyId, inventoryPayload);
-          await createPart(projectId, subassemblyId, purchasedPayload);
+          const invId = await createPart(projectId, subassemblyId, inventoryPayload);
+          const purId = await createPart(projectId, subassemblyId, purchasedPayload, {
+            silent: true,
+          });
+          const invSnap = buildCreatedSnapshot(subassemblyId, invId, inventoryPayload);
+          const purSnap = buildCreatedSnapshot(subassemblyId, purId, purchasedPayload);
+          recordUndo('parts-manager', {
+            label: `Add split part "${basePayload.name}"`,
+            undo: async () => {
+              await undoMatchChange();
+              await Promise.all([
+                deletePart(projectId, subassemblyId, invId, {
+                  preserveStorage: true,
+                  silent: true,
+                }),
+                deletePart(projectId, subassemblyId, purId, {
+                  preserveStorage: true,
+                  silent: true,
+                }),
+              ]);
+            },
+            redo: async () => {
+              await redoMatchChange();
+              await Promise.all([
+                restorePartSnapshot(projectId, subassemblyId, invId, invSnap, 'create'),
+                restorePartSnapshot(projectId, subassemblyId, purId, purSnap, 'create'),
+              ]);
+            },
+          });
           if (addAnother) {
             resetForm();
           } else {
@@ -709,15 +890,62 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
           }
         }
       } else if (editingPart) {
+        const beforeEditing: Part = { ...editingPart };
         await updatePart(projectId, editingPart.subassemblyId, editingPart.id, basePayload);
-        await cleanupReplacedEditingFiles();
+        const afterEditing = computeNextPartSnapshot(beforeEditing, basePayload);
+        recordUndo('parts-manager', {
+          label: `Edit part "${basePayload.name}"`,
+          undo: async () => {
+            await undoMatchChange();
+            await restorePartSnapshot(
+              projectId,
+              beforeEditing.subassemblyId,
+              beforeEditing.id,
+              beforeEditing,
+              'update',
+              { currentHasRequest: Boolean(afterEditing.requestedAt) }
+            );
+          },
+          redo: async () => {
+            await redoMatchChange();
+            await restorePartSnapshot(
+              projectId,
+              afterEditing.subassemblyId,
+              afterEditing.id,
+              afterEditing,
+              'update',
+              { currentHasRequest: Boolean(beforeEditing.requestedAt) }
+            );
+          },
+        });
         pushToast(
           'success',
           `Updated "${basePayload.name}" (workflow status reset to ${basePayload.status}).`
         );
         onClose();
       } else {
-        await createPart(projectId, subassemblyId, basePayload);
+        const createdId = await createPart(projectId, subassemblyId, basePayload);
+        const createdSnap = buildCreatedSnapshot(subassemblyId, createdId, basePayload);
+        recordUndo('parts-manager', {
+          label: `Add part "${basePayload.name}"`,
+          undo: async () => {
+            await undoMatchChange();
+            await deletePart(projectId, subassemblyId, createdId, {
+              preserveStorage: true,
+              silent: true,
+            });
+          },
+          redo: async () => {
+            await redoMatchChange();
+            await restorePartSnapshot(
+              projectId,
+              subassemblyId,
+              createdId,
+              createdSnap,
+              'create'
+            );
+          },
+        });
         if (addAnother) {
           resetForm();
         } else {

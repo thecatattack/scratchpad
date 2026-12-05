@@ -15,14 +15,13 @@ import {
 import {
   AggregatedPart,
   PRIORITIES,
+  Part,
   PartPriority,
   PartStatus,
   StoredFileRef,
 } from '../../types';
-import { useApp } from '../../context/AppContext';
+import { UndoScope, useApp } from '../../context/AppContext';
 import {
-  deleteTeamFile,
-  deleteTeamFileByUrl,
   formatFileSize,
   uploadTeamFile,
   validateFileSize,
@@ -31,6 +30,7 @@ import {
   formatActorDisplay,
   formatTimestamp,
 } from '../../utils/dateFormat';
+import { computeNextPartSnapshot } from '../../utils/undoHelpers';
 import { Modal } from '../ui/Modal';
 import { SubassemblyLabels } from '../ui/SubassemblyLabels';
 
@@ -59,6 +59,7 @@ interface DetailModalsProps {
   onClose: () => void;
   onSwitchModal: (next: ActiveDetailModal) => void;
   projectId: string;
+  undoScope?: UndoScope;
 }
 
 const MACHINING_STATUSES: PartStatus[] = [
@@ -103,8 +104,9 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
   onClose,
   onSwitchModal,
   projectId,
+  undoScope = 'parts-manager',
 }) => {
-  const { updatePart, pushToast } = useApp();
+  const { updatePart, restorePartSnapshot, recordUndo, pushToast } = useApp();
 
   const [selectedFileKeys, setSelectedFileKeys] = useState<string[]>([]);
   const [notesDraft, setNotesDraft] = useState('');
@@ -186,17 +188,70 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
       ? `${part.partNumber} (Rev ${part.revision})`
       : part.partNumber;
 
+  const recordMultiPartUndo = (
+    label: string,
+    changes: Array<{
+      subassemblyId: string;
+      partId: string;
+      before: Part;
+      after: Part;
+    }>
+  ) => {
+    if (changes.length === 0) return;
+    recordUndo(undoScope, {
+      label,
+      undo: async () => {
+        await Promise.all(
+          changes.map((c) =>
+            restorePartSnapshot(
+              projectId,
+              c.subassemblyId,
+              c.partId,
+              c.before,
+              'update',
+              { currentHasRequest: Boolean(c.after.requestedAt) }
+            )
+          )
+        );
+      },
+      redo: async () => {
+        await Promise.all(
+          changes.map((c) =>
+            restorePartSnapshot(
+              projectId,
+              c.subassemblyId,
+              c.partId,
+              c.after,
+              'update',
+              { currentHasRequest: Boolean(c.before.requestedAt) }
+            )
+          )
+        );
+      },
+    });
+  };
+
   const updateAllContributingParts = async (
-    partial: Record<string, unknown>
+    partial: Partial<Part>,
+    undoLabel?: string
   ) => {
     setBusy(true);
     setActionError('');
     try {
+      const changes = part.sourceParts.map((ref) => ({
+        subassemblyId: ref.subassemblyId,
+        partId: ref.part.id,
+        before: ref.part,
+        after: computeNextPartSnapshot(ref.part, partial),
+      }));
       await Promise.all(
-        part.sourceParts.map((ref) =>
-          updatePart(projectId, ref.subassemblyId, ref.part.id, partial)
+        changes.map((c) =>
+          updatePart(projectId, c.subassemblyId, c.partId, partial)
         )
       );
+      if (undoLabel) {
+        recordMultiPartUndo(undoLabel, changes);
+      }
     } finally {
       setBusy(false);
     }
@@ -379,7 +434,10 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
           uploaded.push(ref);
         }
         const nextFiles = [...files, ...uploaded].slice(0, 15);
-        await updateAllContributingParts({ attachedFiles: nextFiles });
+        await updateAllContributingParts(
+          { attachedFiles: nextFiles },
+          `Attach file(s) to "${part.name}"`
+        );
         pushToast('success', 'File(s) attached.');
         onClose();
       } catch (err) {
@@ -394,12 +452,12 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
 
     const handleDeleteFile = async (key: string) => {
       const target = files.find((f) => (f.storagePath || f.url) === key);
-      if (target) {
-        await deleteTeamFile(target.storagePath, target.size);
-      }
       const nextFiles = files.filter((f) => (f.storagePath || f.url) !== key);
-      await updateAllContributingParts({ attachedFiles: nextFiles });
-      pushToast('success', 'Attachment removed from BOM and Storage.');
+      await updateAllContributingParts(
+        { attachedFiles: nextFiles },
+        `Remove attachment "${target?.name || 'file'}" from "${part.name}"`
+      );
+      pushToast('success', 'Attachment removed from BOM.');
       onClose();
     };
 
@@ -588,9 +646,12 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                 disabled={busy}
                 onClick={async () => {
                   try {
-                    await updateAllContributingParts({
-                      notes: notesDraft.trim().slice(0, 2000),
-                    });
+                    await updateAllContributingParts(
+                      {
+                        notes: notesDraft.trim().slice(0, 2000),
+                      },
+                      `Update notes for "${part.name}"`
+                    );
                     pushToast('success', 'Notes saved.');
                     onClose();
                   } catch (err) {
@@ -625,10 +686,10 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
           file,
           `projects/${projectId}/subassemblies/${part.subassemblyId}/parts/${part.id}/drawing_${Date.now()}_${file.name}`
         );
-        if (part.drawingPdf) {
-          await deleteTeamFile(part.drawingPdf.storagePath, part.drawingPdf.size);
-        }
-        await updateAllContributingParts({ drawingPdf: uploaded });
+        await updateAllContributingParts(
+          { drawingPdf: uploaded },
+          `Update drawing PDF for "${part.name}"`
+        );
         pushToast('success', 'Drawing PDF updated.');
         onClose();
       } catch (err) {
@@ -674,14 +735,11 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                       type="button"
                       disabled={busy}
                       onClick={async () => {
-                        if (part.drawingPdf) {
-                          await deleteTeamFile(
-                            part.drawingPdf.storagePath,
-                            part.drawingPdf.size
-                          );
-                        }
-                        await updateAllContributingParts({ drawingPdf: null });
-                        pushToast('success', 'Drawing PDF removed from BOM and Storage.');
+                        await updateAllContributingParts(
+                          { drawingPdf: null },
+                          `Remove drawing PDF from "${part.name}"`
+                        );
+                        pushToast('success', 'Drawing PDF removed from BOM.');
                         onClose();
                       }}
                       className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-red-500/40 text-red-500 hover:bg-red-500/10 font-semibold"
@@ -741,12 +799,12 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
           file,
           `projects/${projectId}/subassemblies/${part.subassemblyId}/parts/${part.id}/pic_${Date.now()}_${file.name}`
         );
-        if (part.pictureUrl) {
-          await deleteTeamFileByUrl(part.pictureUrl);
-        }
-        await updateAllContributingParts({
-          pictureUrl: uploaded.url.slice(0, 2000),
-        });
+        await updateAllContributingParts(
+          {
+            pictureUrl: uploaded.url.slice(0, 2000),
+          },
+          `Update picture for "${part.name}"`
+        );
         pushToast('success', 'Part picture updated.');
         onClose();
       } catch (err) {
@@ -763,8 +821,10 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
       if (!part.pictureUrl) return;
       setBusy(true);
       try {
-        await deleteTeamFileByUrl(part.pictureUrl);
-        await updateAllContributingParts({ pictureUrl: '' });
+        await updateAllContributingParts(
+          { pictureUrl: '' },
+          `Remove picture from "${part.name}"`
+        );
         pushToast('success', 'Part picture deleted.');
         onClose();
       } catch (err) {
@@ -943,13 +1003,16 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
               disabled={busy}
               onClick={async () => {
                 try {
-                  await updateAllContributingParts({
-                    status: 'Requested',
-                    priority: priorityDraft,
-                    assignedMachinist: machinistDraft.trim().slice(0, 80),
-                    sparesRequested: parseNonNegativeInt(sparesDraft, 10000),
-                    notes: notesDraft.trim().slice(0, 2000),
-                  });
+                  await updateAllContributingParts(
+                    {
+                      status: 'Requested',
+                      priority: priorityDraft,
+                      assignedMachinist: machinistDraft.trim().slice(0, 80),
+                      sparesRequested: parseNonNegativeInt(sparesDraft, 10000),
+                      notes: notesDraft.trim().slice(0, 2000),
+                    },
+                    `Request machining for "${part.name}"`
+                  );
                   pushToast('success', 'Sent to Machining Manager.');
                   onClose();
                 } catch (err) {
@@ -1087,14 +1150,17 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
               disabled={busy}
               onClick={async () => {
                 try {
-                  await updateAllContributingParts({
-                    status: 'Requested',
-                    priority: priorityDraft,
-                    vendorLink: linkDraft.trim().slice(0, 1000),
-                    price: parseOptionalPrice(priceInput),
-                    sparesRequested: parseNonNegativeInt(sparesDraft, 10000),
-                    notes: notesDraft.trim().slice(0, 2000),
-                  });
+                  await updateAllContributingParts(
+                    {
+                      status: 'Requested',
+                      priority: priorityDraft,
+                      vendorLink: linkDraft.trim().slice(0, 1000),
+                      price: parseOptionalPrice(priceInput),
+                      sparesRequested: parseNonNegativeInt(sparesDraft, 10000),
+                      notes: notesDraft.trim().slice(0, 2000),
+                    },
+                    `Request purchase for "${part.name}"`
+                  );
                   pushToast('success', 'Sent to Spending Manager.');
                   onClose();
                 } catch (err) {
@@ -1230,14 +1296,17 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
               disabled={busy}
               onClick={async () => {
                 try {
-                  await updateAllContributingParts({
-                    status: 'Requested',
-                    priority: priorityDraft,
-                    vendorLink: linkDraft.trim().slice(0, 1000),
-                    price: parseOptionalPrice(priceInput),
-                    sparesRequested: parseNonNegativeInt(sparesDraft, 10000),
-                    notes: notesDraft.trim().slice(0, 2000),
-                  });
+                  await updateAllContributingParts(
+                    {
+                      status: 'Requested',
+                      priority: priorityDraft,
+                      vendorLink: linkDraft.trim().slice(0, 1000),
+                      price: parseOptionalPrice(priceInput),
+                      sparesRequested: parseNonNegativeInt(sparesDraft, 10000),
+                      notes: notesDraft.trim().slice(0, 2000),
+                    },
+                    `Request outsourced order for "${part.name}"`
+                  );
                   pushToast('success', 'Sent to Spending Manager.');
                   onClose();
                 } catch (err) {
@@ -1326,9 +1395,22 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                   setBusy(true);
                   setActionError('');
                   try {
-                    await updatePart(projectId, targetRef.subassemblyId, targetRef.part.id, {
-                      sparesCount: parseNonNegativeInt(sparesDraft, 10000),
-                    });
+                    const nextSparesCount = parseNonNegativeInt(sparesDraft, 10000);
+                    const updates: Partial<Part> = { sparesCount: nextSparesCount };
+                    await updatePart(
+                      projectId,
+                      targetRef.subassemblyId,
+                      targetRef.part.id,
+                      updates
+                    );
+                    recordMultiPartUndo(`Update spares for "${part.name}"`, [
+                      {
+                        subassemblyId: targetRef.subassemblyId,
+                        partId: targetRef.part.id,
+                        before: targetRef.part,
+                        after: computeNextPartSnapshot(targetRef.part, updates),
+                      },
+                    ]);
                     pushToast('success', 'Spares quantity updated.');
                     onClose();
                   } catch (err) {
@@ -1491,7 +1573,7 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
               type="button"
               disabled={busy}
               onClick={async () => {
-                const payload: Record<string, unknown> = {
+                const payload: Partial<Part> = {
                   sparesRequested: Math.max(1, parseNonNegativeInt(sparesDraft || 1, 10000)),
                   notes: notesDraft.trim().slice(0, 2000),
                 };
@@ -1508,7 +1590,10 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                   payload.price = parseOptionalPrice(priceInput);
                 }
                 try {
-                  await updateAllContributingParts(payload);
+                  await updateAllContributingParts(
+                    payload,
+                    `Request spares for "${part.name}"`
+                  );
                   pushToast(
                     'success',
                     'Spare request sent (part status preserved).'
@@ -1679,18 +1764,30 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                 setBusy(true);
                 setActionError('');
                 try {
+                  const perRefUpdates: Array<{
+                    subassemblyId: string;
+                    partId: string;
+                    before: Part;
+                    updates: Partial<Part>;
+                  }> = [];
+
                   if (part.sourceParts.length === 1) {
                     const ref = part.sourceParts[0];
-                    await updatePart(projectId, ref.subassemblyId, ref.part.id, {
-                      machinesUsed: cleanMachinesUsed,
-                      status: statusDraft,
-                      totalMachined: total,
-                      sparesCount: spares,
-                      machiningNotes: cleanNotes,
+                    perRefUpdates.push({
+                      subassemblyId: ref.subassemblyId,
+                      partId: ref.part.id,
+                      before: ref.part,
+                      updates: {
+                        machinesUsed: cleanMachinesUsed,
+                        status: statusDraft,
+                        totalMachined: total,
+                        sparesCount: spares,
+                        machiningNotes: cleanNotes,
+                      },
                     });
                   } else {
                     let remainingTotal = total;
-                    const tasks = part.sourceParts.map((ref, idx) => {
+                    part.sourceParts.forEach((ref, idx) => {
                       const isLast = idx === part.sourceParts.length - 1;
                       const alloc = Math.min(
                         100000,
@@ -1706,16 +1803,40 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                         10000,
                         Math.max(0, alloc - ref.part.quantity)
                       );
-                      return updatePart(projectId, ref.subassemblyId, ref.part.id, {
-                        machinesUsed: cleanMachinesUsed,
-                        status: statusDraft,
-                        totalMachined: alloc,
-                        sparesCount: subSpares,
-                        machiningNotes: cleanNotes,
+                      perRefUpdates.push({
+                        subassemblyId: ref.subassemblyId,
+                        partId: ref.part.id,
+                        before: ref.part,
+                        updates: {
+                          machinesUsed: cleanMachinesUsed,
+                          status: statusDraft,
+                          totalMachined: alloc,
+                          sparesCount: subSpares,
+                          machiningNotes: cleanNotes,
+                        },
                       });
                     });
-                    await Promise.all(tasks);
                   }
+
+                  await Promise.all(
+                    perRefUpdates.map((item) =>
+                      updatePart(
+                        projectId,
+                        item.subassemblyId,
+                        item.partId,
+                        item.updates
+                      )
+                    )
+                  );
+                  recordMultiPartUndo(
+                    `Update machining for "${part.name}"`,
+                    perRefUpdates.map((item) => ({
+                      subassemblyId: item.subassemblyId,
+                      partId: item.partId,
+                      before: item.before,
+                      after: computeNextPartSnapshot(item.before, item.updates),
+                    }))
+                  );
                   pushToast('success', 'Machining progress synced across BOM.');
                   onClose();
                 } catch (err) {
@@ -1895,17 +2016,29 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                 setBusy(true);
                 setActionError('');
                 try {
+                  const perRefUpdates: Array<{
+                    subassemblyId: string;
+                    partId: string;
+                    before: Part;
+                    updates: Partial<Part>;
+                  }> = [];
+
                   if (part.sourceParts.length === 1) {
                     const ref = part.sourceParts[0];
-                    await updatePart(projectId, ref.subassemblyId, ref.part.id, {
-                      status: statusDraft,
-                      totalOrdered: total,
-                      sparesCount: spares,
-                      price: nextPrice,
+                    perRefUpdates.push({
+                      subassemblyId: ref.subassemblyId,
+                      partId: ref.part.id,
+                      before: ref.part,
+                      updates: {
+                        status: statusDraft,
+                        totalOrdered: total,
+                        sparesCount: spares,
+                        price: nextPrice,
+                      },
                     });
                   } else if (isInventorySparesOnly) {
                     let remainingTotal = total;
-                    const tasks = part.sourceParts.map((ref, idx) => {
+                    part.sourceParts.forEach((ref, idx) => {
                       const isLast = idx === part.sourceParts.length - 1;
                       const requestedForRef = ref.part.sparesRequested || 0;
                       const alloc = Math.min(
@@ -1918,17 +2051,21 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                         )
                       );
                       remainingTotal = Math.max(0, remainingTotal - alloc);
-                      return updatePart(projectId, ref.subassemblyId, ref.part.id, {
-                        status: statusDraft,
-                        totalOrdered: alloc,
-                        sparesCount: alloc,
-                        price: nextPrice,
+                      perRefUpdates.push({
+                        subassemblyId: ref.subassemblyId,
+                        partId: ref.part.id,
+                        before: ref.part,
+                        updates: {
+                          status: statusDraft,
+                          totalOrdered: alloc,
+                          sparesCount: alloc,
+                          price: nextPrice,
+                        },
                       });
                     });
-                    await Promise.all(tasks);
                   } else {
                     let remainingTotal = total;
-                    const tasks = part.sourceParts.map((ref, idx) => {
+                    part.sourceParts.forEach((ref, idx) => {
                       const isLast = idx === part.sourceParts.length - 1;
                       const alloc = Math.min(
                         100000,
@@ -1944,15 +2081,39 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                         10000,
                         Math.max(0, alloc - ref.part.quantity)
                       );
-                      return updatePart(projectId, ref.subassemblyId, ref.part.id, {
-                        status: statusDraft,
-                        totalOrdered: alloc,
-                        sparesCount: subSpares,
-                        price: nextPrice,
+                      perRefUpdates.push({
+                        subassemblyId: ref.subassemblyId,
+                        partId: ref.part.id,
+                        before: ref.part,
+                        updates: {
+                          status: statusDraft,
+                          totalOrdered: alloc,
+                          sparesCount: subSpares,
+                          price: nextPrice,
+                        },
                       });
                     });
-                    await Promise.all(tasks);
                   }
+
+                  await Promise.all(
+                    perRefUpdates.map((item) =>
+                      updatePart(
+                        projectId,
+                        item.subassemblyId,
+                        item.partId,
+                        item.updates
+                      )
+                    )
+                  );
+                  recordMultiPartUndo(
+                    `Update order approval for "${part.name}"`,
+                    perRefUpdates.map((item) => ({
+                      subassemblyId: item.subassemblyId,
+                      partId: item.partId,
+                      before: item.before,
+                      after: computeNextPartSnapshot(item.before, item.updates),
+                    }))
+                  );
                   pushToast('success', 'Purchase order status synced.');
                   onClose();
                 } catch (err) {

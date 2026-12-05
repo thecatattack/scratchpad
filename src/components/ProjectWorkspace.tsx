@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckSquare,
   FileText,
@@ -35,11 +35,13 @@ import {
   buildFlattenedMainParts,
   buildSubassemblyViewParts,
 } from '../utils/bomAggregator';
+import { computeNextPartSnapshot } from '../utils/undoHelpers';
 import { validateFileSize } from '../firebase';
 import { Modal } from './ui/Modal';
 import { StatusProgressBar } from './ui/StatusProgressBar';
 import { PriorityLabel, StatusLabel } from './ui/StatusText';
 import { SubassemblyLabels } from './ui/SubassemblyLabels';
+import { UndoRedoButtons } from './ui/UndoRedoButtons';
 import { BulkEditModal } from './modals/BulkEditModal';
 import { ActiveDetailModal, DetailModals } from './modals/DetailModals';
 import { PartWizardModal } from './modals/PartWizardModal';
@@ -62,11 +64,18 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     unlockProjectEditor,
     createProject,
     updateProject,
+    deleteProject,
+    snapshotProjectTree,
+    restoreProjectTree,
     createSubassembly,
     updateSubassembly,
     deleteSubassembly,
+    snapshotSubassemblyTree,
+    restoreSubassemblyTree,
     deletePart,
     updatePart,
+    restorePartSnapshot,
+    recordUndo,
     pushToast,
   } = useApp();
 
@@ -125,12 +134,23 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   const [confirmDeletePart, setConfirmDeletePart] =
     useState<AggregatedPart | null>(null);
 
+  // Delete Project confirmation modal
+  const [confirmDeleteProject, setConfirmDeleteProject] = useState<Project | null>(
+    null
+  );
+  const [deletingProject, setDeletingProject] = useState(false);
+
   // Multi-select & Bulk Edit state
   const [bulkSelectMode, setBulkSelectMode] = useState(false);
   const [selectedPartIds, setSelectedPartIds] = useState<string[]>([]);
   const [bulkEditOpen, setBulkEditOpen] = useState(false);
   const [confirmBulkDeleteOpen, setConfirmBulkDeleteOpen] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
+
+  const selectedProjectIdRef = useRef(selectedProjectId);
+  selectedProjectIdRef.current = selectedProjectId;
+  const selectedSubIdRef = useRef(selectedSubId);
+  selectedSubIdRef.current = selectedSubId;
 
   const selectedProject = useMemo(
     () => projects.find((p) => p.id === selectedProjectId) ?? null,
@@ -351,6 +371,21 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
         editorPassword: newProjPassword,
         coverImageFile: newProjCover,
       });
+      const snap = await snapshotProjectTree(id);
+      if (snap) {
+        recordUndo('parts-manager', {
+          label: `Create project "${snap.project.name}"`,
+          undo: async () => {
+            if (selectedProjectIdRef.current === id) {
+              onSelectProject(null);
+            }
+            await deleteProject(id, { preserveStorage: true, silent: true });
+          },
+          redo: async () => {
+            await restoreProjectTree(snap);
+          },
+        });
+      }
       setCreateProjOpen(false);
       setNewProjName('');
       setNewProjDesc('');
@@ -381,14 +416,51 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   const handleUpdateProject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingProject || !editProjName.trim() || !editProjPassword.trim()) return;
+    const targetId = editingProject.id;
+    const before = {
+      name: editingProject.name,
+      description: editingProject.description || '',
+      editorPassword: editingProject.editorPassword,
+      coverImageUrl: editingProject.coverImageUrl || '',
+    };
+    const afterBase = {
+      name: editProjName.trim().slice(0, 100),
+      description: editProjDesc.trim().slice(0, 500),
+      editorPassword: editProjPassword.trim().slice(0, 64),
+    };
     setSavingProjEdit(true);
     try {
-      await updateProject(editingProject.id, {
+      const nextCoverUrl = await updateProject(targetId, {
         name: editProjName,
         description: editProjDesc,
         editorPassword: editProjPassword,
         coverImageFile: editProjCoverFile,
         removeCoverImage: editProjRemoveCover,
+        preserveStorage: true,
+      });
+      const after = { ...afterBase, coverImageUrl: nextCoverUrl };
+      recordUndo('parts-manager', {
+        label: `Edit project "${after.name}"`,
+        undo: async () => {
+          await updateProject(targetId, {
+            name: before.name,
+            description: before.description,
+            editorPassword: before.editorPassword,
+            coverImageUrlOverride: before.coverImageUrl,
+            preserveStorage: true,
+            silent: true,
+          });
+        },
+        redo: async () => {
+          await updateProject(targetId, {
+            name: after.name,
+            description: after.description,
+            editorPassword: after.editorPassword,
+            coverImageUrlOverride: after.coverImageUrl,
+            preserveStorage: true,
+            silent: true,
+          });
+        },
       });
       setEditingProject(null);
     } catch (err) {
@@ -401,14 +473,81 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     }
   };
 
+  const handleConfirmDeleteProject = async () => {
+    if (!confirmDeleteProject) return;
+    const target = confirmDeleteProject;
+    setDeletingProject(true);
+    try {
+      const snap = await snapshotProjectTree(target.id);
+      await deleteProject(target.id, { preserveStorage: true });
+      if (selectedProjectIdRef.current === target.id) {
+        onSelectProject(null);
+      }
+      if (snap) {
+        recordUndo('parts-manager', {
+          label: `Delete project "${target.name}"`,
+          undo: async () => {
+            await restoreProjectTree(snap);
+          },
+          redo: async () => {
+            if (selectedProjectIdRef.current === target.id) {
+              onSelectProject(null);
+            }
+            await deleteProject(target.id, {
+              preserveStorage: true,
+              silent: true,
+            });
+          },
+        });
+      }
+      setConfirmDeleteProject(null);
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to delete project.'
+      );
+    } finally {
+      setDeletingProject(false);
+    }
+  };
+
   const handleCreateSubassembly = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedProject || !newSubName.trim() || !newSubNumber.trim()) return;
+    const projId = selectedProject.id;
+    const trimmedName = newSubName.trim().slice(0, 100);
+    const trimmedNumber = newSubNumber.trim().slice(0, 40);
     setCreatingSub(true);
     try {
-      const subId = await createSubassembly(selectedProject.id, {
+      const subId = await createSubassembly(projId, {
         name: newSubName,
         assemblyNumber: newSubNumber,
+      });
+      const subSnap = {
+        subassembly: {
+          id: subId,
+          projectId: projId,
+          teamCode: 'FRC451' as const,
+          name: trimmedName,
+          assemblyNumber: trimmedNumber,
+          createdBy: '',
+        },
+        parts: [],
+      };
+      recordUndo('parts-manager', {
+        label: `Create subassembly "${trimmedName}"`,
+        undo: async () => {
+          if (selectedSubIdRef.current === subId) {
+            setSelectedSubId('main');
+          }
+          await deleteSubassembly(projId, subId, {
+            preserveStorage: true,
+            silent: true,
+          });
+        },
+        redo: async () => {
+          await restoreSubassemblyTree(projId, subSnap);
+        },
       });
       setCreateSubOpen(false);
       setNewSubName('');
@@ -441,11 +580,30 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     ) {
       return;
     }
+    const projId = selectedProject.id;
+    const subId = editingSub.id;
+    const before = {
+      name: editingSub.name,
+      assemblyNumber: editingSub.assemblyNumber,
+    };
+    const after = {
+      name: editSubName.trim().slice(0, 100),
+      assemblyNumber: editSubNumber.trim().slice(0, 40),
+    };
     setSavingSubEdit(true);
     try {
-      await updateSubassembly(selectedProject.id, editingSub.id, {
+      await updateSubassembly(projId, subId, {
         name: editSubName,
         assemblyNumber: editSubNumber,
+      });
+      recordUndo('parts-manager', {
+        label: `Edit subassembly "${after.name}"`,
+        undo: async () => {
+          await updateSubassembly(projId, subId, { ...before, silent: true });
+        },
+        redo: async () => {
+          await updateSubassembly(projId, subId, { ...after, silent: true });
+        },
       });
       setEditingSub(null);
     } catch (err) {
@@ -455,6 +613,38 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       );
     } finally {
       setSavingSubEdit(false);
+    }
+  };
+
+  const handleDeleteSubassembly = async (sub: Subassembly) => {
+    if (!selectedProject) return;
+    const projId = selectedProject.id;
+    try {
+      const snap = await snapshotSubassemblyTree(projId, sub.id);
+      if (selectedSubId === sub.id) setSelectedSubId('main');
+      await deleteSubassembly(projId, sub.id, { preserveStorage: true });
+      if (snap) {
+        recordUndo('parts-manager', {
+          label: `Delete subassembly "${sub.name}"`,
+          undo: async () => {
+            await restoreSubassemblyTree(projId, snap);
+          },
+          redo: async () => {
+            if (selectedSubIdRef.current === sub.id) {
+              setSelectedSubId('main');
+            }
+            await deleteSubassembly(projId, sub.id, {
+              preserveStorage: true,
+              silent: true,
+            });
+          },
+        });
+      }
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to delete subassembly.'
+      );
     }
   };
 
@@ -570,23 +760,78 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           </label>
         </div>
 
-        <div className="flex justify-end gap-2 pt-2">
+        <div className="flex items-center justify-between gap-2 pt-2">
           <button
             type="button"
-            onClick={() => setEditingProject(null)}
+            onClick={() => {
+              const target = editingProject;
+              setEditingProject(null);
+              if (target) setConfirmDeleteProject(target);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-red-500/40 text-red-600 dark:text-red-400 hover:bg-red-600/10"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>Delete Project</span>
+          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setEditingProject(null)}
+              className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-zinc-300 dark:border-zinc-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={savingProjEdit}
+              className="px-4 py-2 text-xs font-semibold rounded-lg bg-red-600 hover:bg-red-500 text-white"
+            >
+              {savingProjEdit ? 'Saving...' : 'Save Project'}
+            </button>
+          </div>
+        </div>
+      </form>
+    </Modal>
+  );
+
+  const confirmDeleteProjectModal = (
+    <Modal
+      open={confirmDeleteProject !== null}
+      onClose={() => {
+        if (!deletingProject) setConfirmDeleteProject(null);
+      }}
+      title="Delete Project"
+      subtitle={confirmDeleteProject ? confirmDeleteProject.name : ''}
+      maxWidth="sm"
+    >
+      <div className="space-y-4">
+        <p className="text-sm text-zinc-600 dark:text-zinc-300 leading-relaxed">
+          Delete{' '}
+          <strong className="text-zinc-900 dark:text-white">
+            {confirmDeleteProject?.name}
+          </strong>{' '}
+          and all of its subassemblies and BOM parts? You can restore it with Undo
+          during this session.
+        </p>
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            disabled={deletingProject}
+            onClick={() => setConfirmDeleteProject(null)}
             className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-zinc-300 dark:border-zinc-700"
           >
             Cancel
           </button>
           <button
-            type="submit"
-            disabled={savingProjEdit}
-            className="px-4 py-2 text-xs font-semibold rounded-lg bg-red-600 hover:bg-red-500 text-white"
+            type="button"
+            disabled={deletingProject}
+            onClick={() => void handleConfirmDeleteProject()}
+            className="px-4 py-2 text-xs font-semibold rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white"
           >
-            {savingProjEdit ? 'Saving...' : 'Save Project'}
+            {deletingProject ? 'Deleting...' : 'Delete Project'}
           </button>
         </div>
-      </form>
+      </div>
     </Modal>
   );
 
@@ -608,14 +853,17 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             </p>
           </div>
           {editable ? (
-            <button
-              type="button"
-              onClick={() => setCreateProjOpen(true)}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold transition-all active:scale-[0.98]"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Create New Project</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <UndoRedoButtons scope="parts-manager" />
+              <button
+                type="button"
+                onClick={() => setCreateProjOpen(true)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold transition-all active:scale-[0.98]"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Create New Project</span>
+              </button>
+            </div>
           ) : null}
         </div>
 
@@ -699,17 +947,30 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     {editable && unlockedProjectIds[proj.id] ? (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openEditProjectModal(proj);
-                        }}
-                        title="Edit Project"
-                        className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-red-500 hover:border-red-500/60"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openEditProjectModal(proj);
+                          }}
+                          title="Edit Project"
+                          className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-red-500 hover:border-red-500/60"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConfirmDeleteProject(proj);
+                          }}
+                          title="Delete Project"
+                          className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-red-500 hover:border-red-500/60"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </>
                     ) : editable && !unlockedProjectIds[proj.id] ? (
                       <Lock className="w-4 h-4 text-zinc-400 shrink-0" />
                     ) : null}
@@ -880,6 +1141,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           </form>
         </Modal>
         {editProjectModal}
+        {confirmDeleteProjectModal}
       </div>
     );
   }
@@ -1166,14 +1428,42 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     p: AggregatedPart,
     nextPriority: PartPriority
   ) => {
+    const projId = selectedProject.id;
+    const entries = p.sourceParts.map((ref) => ({
+      subId: ref.subassemblyId,
+      partId: ref.part.id,
+      before: { ...ref.part },
+      after: computeNextPartSnapshot(ref.part, { priority: nextPriority }),
+    }));
     try {
       await Promise.all(
-        p.sourceParts.map((ref) =>
-          updatePart(selectedProject.id, ref.subassemblyId, ref.part.id, {
+        entries.map((e) =>
+          updatePart(projId, e.subId, e.partId, {
             priority: nextPriority,
           })
         )
       );
+      recordUndo('parts-manager', {
+        label: `Change priority for "${p.name}"`,
+        undo: async () => {
+          await Promise.all(
+            entries.map((e) =>
+              restorePartSnapshot(projId, e.subId, e.partId, e.before, 'update', {
+                currentHasRequest: Boolean(e.after.requestedAt),
+              })
+            )
+          );
+        },
+        redo: async () => {
+          await Promise.all(
+            entries.map((e) =>
+              restorePartSnapshot(projId, e.subId, e.partId, e.after, 'update', {
+                currentHasRequest: Boolean(e.before.requestedAt),
+              })
+            )
+          );
+        },
+      });
       pushToast('success', `Updated priority for "${p.name}" to ${nextPriority}.`);
     } catch (err) {
       pushToast(
@@ -1217,21 +1507,100 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   };
 
   const handleUnsendRequest = async (p: AggregatedPart) => {
-    const nextStatus = p.source === 'Inventory' ? 'Obtained' : 'Not Started';
+    const nextStatus: PartStatus =
+      p.source === 'Inventory' ? 'Obtained' : 'Not Started';
+    const projId = selectedProject.id;
+    const entries = p.sourceParts.map((ref) => ({
+      subId: ref.subassemblyId,
+      partId: ref.part.id,
+      before: { ...ref.part },
+      after: computeNextPartSnapshot(ref.part, {
+        status: nextStatus,
+        sparesRequested: 0,
+      }),
+    }));
     try {
       await Promise.all(
-        p.sourceParts.map((ref) =>
-          updatePart(selectedProject.id, ref.subassemblyId, ref.part.id, {
+        entries.map((e) =>
+          updatePart(projId, e.subId, e.partId, {
             status: nextStatus,
             sparesRequested: 0,
           })
         )
       );
+      recordUndo('parts-manager', {
+        label: `Unsend request for "${p.name}"`,
+        undo: async () => {
+          await Promise.all(
+            entries.map((e) =>
+              restorePartSnapshot(projId, e.subId, e.partId, e.before, 'update', {
+                currentHasRequest: Boolean(e.after.requestedAt),
+              })
+            )
+          );
+        },
+        redo: async () => {
+          await Promise.all(
+            entries.map((e) =>
+              restorePartSnapshot(projId, e.subId, e.partId, e.after, 'update', {
+                currentHasRequest: Boolean(e.before.requestedAt),
+              })
+            )
+          );
+        },
+      });
       pushToast('info', `Request unsent for "${p.name}".`);
     } catch (err) {
       pushToast(
         'error',
         err instanceof Error ? err.message : 'Failed to unsend request.'
+      );
+    }
+  };
+
+  const handleOutsourcedStatusChange = async (
+    p: AggregatedPart,
+    next: PartStatus
+  ) => {
+    const projId = selectedProject.id;
+    const entries = p.sourceParts.map((ref) => ({
+      subId: ref.subassemblyId,
+      partId: ref.part.id,
+      before: { ...ref.part },
+      after: computeNextPartSnapshot(ref.part, { status: next }),
+    }));
+    try {
+      await Promise.all(
+        entries.map((e) =>
+          updatePart(projId, e.subId, e.partId, { status: next })
+        )
+      );
+      recordUndo('parts-manager', {
+        label: `Change status for "${p.name}"`,
+        undo: async () => {
+          await Promise.all(
+            entries.map((e) =>
+              restorePartSnapshot(projId, e.subId, e.partId, e.before, 'update', {
+                currentHasRequest: Boolean(e.after.requestedAt),
+              })
+            )
+          );
+        },
+        redo: async () => {
+          await Promise.all(
+            entries.map((e) =>
+              restorePartSnapshot(projId, e.subId, e.partId, e.after, 'update', {
+                currentHasRequest: Boolean(e.before.requestedAt),
+              })
+            )
+          );
+        },
+      });
+      pushToast('success', `Updated status for "${p.name}" to ${next}.`);
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to update status.'
       );
     }
   };
@@ -1333,17 +1702,27 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             >
               ← All Projects
             </button>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               {editable ? (
-                <button
-                  type="button"
-                  onClick={() => openEditProjectModal(selectedProject)}
-                  title="Edit Project (name, description, password, picture)"
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-zinc-200 dark:border-zinc-700 hover:border-red-500 text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 hover:text-red-500"
-                >
-                  <Pencil className="w-3 h-3" />
-                  <span>Edit Project</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => openEditProjectModal(selectedProject)}
+                    title="Edit Project (name, description, password, picture)"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-zinc-200 dark:border-zinc-700 hover:border-red-500 text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 hover:text-red-500"
+                  >
+                    <Pencil className="w-3 h-3" />
+                    <span>Edit</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteProject(selectedProject)}
+                    title="Delete Project"
+                    className="p-1 rounded border border-zinc-200 dark:border-zinc-700 hover:border-red-500 text-zinc-500 hover:text-red-500"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </>
               ) : (
                 <span className="text-[11px] font-medium text-zinc-500">
                   Viewer
@@ -1425,10 +1804,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          if (selectedSubId === sub.id) setSelectedSubId('main');
-                          void deleteSubassembly(selectedProject.id, sub.id);
-                        }}
+                        onClick={() => void handleDeleteSubassembly(sub)}
                         title="Delete subassembly"
                         className="p-1.5 rounded text-zinc-400 hover:text-red-500"
                       >
@@ -1472,6 +1848,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {editable ? <UndoRedoButtons scope="parts-manager" /> : null}
             {editable ? (
               <button
                 type="button"
@@ -2324,27 +2701,12 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                     ).includes(p.status) ? null : (
                       <select
                         value={p.status}
-                        onChange={async (e) => {
-                          const next = e.target.value as PartStatus;
-                          try {
-                            await Promise.all(
-                              p.sourceParts.map((ref) =>
-                                updatePart(
-                                  selectedProject.id,
-                                  ref.subassemblyId,
-                                  ref.part.id,
-                                  { status: next }
-                                )
-                              )
-                            );
-                            pushToast('success', `Updated status for "${p.name}" to ${next}.`);
-                          } catch (err) {
-                            pushToast(
-                              'error',
-                              err instanceof Error ? err.message : 'Failed to update status.'
-                            );
-                          }
-                        }}
+                        onChange={(e) =>
+                          void handleOutsourcedStatusChange(
+                            p,
+                            e.target.value as PartStatus
+                          )
+                        }
                         className="px-2 py-1 rounded border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-[11px]"
                       >
                         <option value="Not Started">Not Started</option>
@@ -2480,32 +2842,12 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                           ).includes(p.status) ? (
                             <select
                               value={p.status}
-                              onChange={async (e) => {
-                                const next = e.target.value as PartStatus;
-                                try {
-                                  await Promise.all(
-                                    p.sourceParts.map((ref) =>
-                                      updatePart(
-                                        selectedProject.id,
-                                        ref.subassemblyId,
-                                        ref.part.id,
-                                        { status: next }
-                                      )
-                                    )
-                                  );
-                                  pushToast(
-                                    'success',
-                                    `Updated status for "${p.name}" to ${next}.`
-                                  );
-                                } catch (err) {
-                                  pushToast(
-                                    'error',
-                                    err instanceof Error
-                                      ? err.message
-                                      : 'Failed to update status.'
-                                  );
-                                }
-                              }}
+                              onChange={(e) =>
+                                void handleOutsourcedStatusChange(
+                                  p,
+                                  e.target.value as PartStatus
+                                )
+                              }
                               className="px-2 py-1 rounded border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-xs"
                             >
                               <option value="Not Started">Not Started</option>
@@ -2833,8 +3175,8 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       >
         <div className="space-y-4">
           <p className="text-sm text-zinc-600 dark:text-zinc-300">
-            Are you sure you want to remove this part from the BOM? This action
-            cannot be undone.
+            Are you sure you want to remove this part from the BOM? You can restore
+            it with Undo during this session.
           </p>
           <div className="flex justify-end gap-2">
             <button
@@ -2848,14 +3190,58 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               type="button"
               onClick={async () => {
                 if (!confirmDeletePart) return;
-                for (const ref of confirmDeletePart.sourceParts) {
-                  await deletePart(
-                    selectedProject.id,
-                    ref.subassemblyId,
-                    ref.part.id
+                const target = confirmDeletePart;
+                const projId = selectedProject.id;
+                const refs = target.sourceParts.map((ref) => ({
+                  subId: ref.subassemblyId,
+                  part: { ...ref.part },
+                }));
+                try {
+                  for (const item of refs) {
+                    await deletePart(projId, item.subId, item.part.id, {
+                      preserveStorage: true,
+                      silent: refs.length > 1,
+                    });
+                  }
+                  if (refs.length > 1) {
+                    pushToast(
+                      'success',
+                      `Removed "${target.name}" across ${refs.length} subassemblies.`
+                    );
+                  }
+                  recordUndo('parts-manager', {
+                    label: `Delete part "${target.name}"`,
+                    undo: async () => {
+                      await Promise.all(
+                        refs.map((item) =>
+                          restorePartSnapshot(
+                            projId,
+                            item.subId,
+                            item.part.id,
+                            item.part,
+                            'create'
+                          )
+                        )
+                      );
+                    },
+                    redo: async () => {
+                      await Promise.all(
+                        refs.map((item) =>
+                          deletePart(projId, item.subId, item.part.id, {
+                            preserveStorage: true,
+                            silent: true,
+                          })
+                        )
+                      );
+                    },
+                  });
+                  setConfirmDeletePart(null);
+                } catch (err) {
+                  pushToast(
+                    'error',
+                    err instanceof Error ? err.message : 'Failed to delete part.'
                   );
                 }
-                setConfirmDeletePart(null);
               }}
               className="px-4 py-2 text-xs font-semibold rounded-lg bg-red-600 hover:bg-red-500 text-white"
             >
@@ -2939,6 +3325,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       </Modal>
 
       {editProjectModal}
+      {confirmDeleteProjectModal}
 
       {/* Bulk Edit Modal */}
       {editable ? (
@@ -2967,8 +3354,8 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
         <div className="space-y-4">
           <p className="text-sm text-zinc-600 dark:text-zinc-300">
             Are you sure you want to remove the {selectedParts.length} selected
-            part{selectedParts.length === 1 ? '' : 's'} from the BOM? This
-            action cannot be undone.
+            part{selectedParts.length === 1 ? '' : 's'} from the BOM? You can
+            restore them with Undo during this session.
           </p>
           <div className="flex justify-end gap-2">
             <button
@@ -2984,19 +3371,61 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               disabled={bulkDeleting}
               onClick={async () => {
                 setBulkDeleting(true);
+                const projId = selectedProject.id;
+                const count = selectedParts.length;
+                const refs = selectedParts.flatMap((agg) =>
+                  agg.sourceParts.map((ref) => ({
+                    subId: ref.subassemblyId,
+                    part: { ...ref.part },
+                  }))
+                );
                 try {
-                  for (const agg of selectedParts) {
-                    for (const ref of agg.sourceParts) {
-                      await deletePart(
-                        selectedProject.id,
-                        ref.subassemblyId,
-                        ref.part.id
-                      );
-                    }
+                  for (const item of refs) {
+                    await deletePart(projId, item.subId, item.part.id, {
+                      preserveStorage: true,
+                      silent: true,
+                    });
                   }
+                  pushToast(
+                    'success',
+                    `Removed ${count} selected part${count === 1 ? '' : 's'} from BOM.`
+                  );
+                  recordUndo('parts-manager', {
+                    label: `Bulk delete ${count} part${count === 1 ? '' : 's'}`,
+                    undo: async () => {
+                      await Promise.all(
+                        refs.map((item) =>
+                          restorePartSnapshot(
+                            projId,
+                            item.subId,
+                            item.part.id,
+                            item.part,
+                            'create'
+                          )
+                        )
+                      );
+                    },
+                    redo: async () => {
+                      await Promise.all(
+                        refs.map((item) =>
+                          deletePart(projId, item.subId, item.part.id, {
+                            preserveStorage: true,
+                            silent: true,
+                          })
+                        )
+                      );
+                    },
+                  });
                   setConfirmBulkDeleteOpen(false);
                   setSelectedPartIds([]);
                   setBulkSelectMode(false);
+                } catch (err) {
+                  pushToast(
+                    'error',
+                    err instanceof Error
+                      ? err.message
+                      : 'Failed to delete selected parts.'
+                  );
                 } finally {
                   setBulkDeleting(false);
                 }
@@ -3015,6 +3444,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
         onClose={() => setDetailModal(null)}
         onSwitchModal={(next) => setDetailModal(next)}
         projectId={selectedProject.id}
+        undoScope="parts-manager"
       />
     </div>
   );
