@@ -558,6 +558,34 @@ function isPermDeniedError(err: unknown): boolean {
 }
 
 function summarizeDocForDiagnostic(data: Record<string, unknown>): Record<string, unknown> {
+  const describeVal = (v: unknown): unknown => {
+    if (v === null) return 'null';
+    if (v === undefined) return 'undefined';
+    if (v instanceof Timestamp) return 'Timestamp';
+    if (Array.isArray(v)) {
+      return v.length === 0 ? 'Array(0)' : `Array(${v.length},[0]=${String(describeVal(v[0]))})`;
+    }
+    if (typeof v === 'object') {
+      const obj = v as Record<string, unknown>;
+      const entries = Object.entries(obj).map(
+        ([ok, ov]) =>
+          `${ok}:${
+            typeof ov === 'string'
+              ? `str(${ov.length})`
+              : ov === null
+              ? 'null'
+              : typeof ov === 'number'
+              ? `num(${ov})`
+              : typeof ov
+          }`
+      );
+      return `Obj(${entries.join(',')})`;
+    }
+    if (typeof v === 'string') return `str(${v.length})`;
+    if (typeof v === 'number') return `num(${Number.isFinite(v) ? v : 'NaN'})`;
+    return `${typeof v}(${String(v)})`;
+  };
+
   const summary: Record<string, unknown> = {};
   const unknownKeys: string[] = [];
   for (const [k, v] of Object.entries(data)) {
@@ -565,12 +593,11 @@ function summarizeDocForDiagnostic(data: Record<string, unknown>): Record<string
       unknownKeys.push(k);
       continue;
     }
-    if (v === null) summary[k] = 'null';
-    else if (v instanceof Timestamp) summary[k] = 'Timestamp';
-    else if (Array.isArray(v)) summary[k] = `Array(${v.length})`;
-    else if (typeof v === 'object') summary[k] = `Object(${Object.keys(v as object).join(',')})`;
-    else if (typeof v === 'string') summary[k] = `string(${v.length})`;
-    else summary[k] = `${typeof v}(${String(v)})`;
+    if (k === 'name' || k === 'partNumber' || k === 'notes' || k === 'machiningNotes' || k === 'vendorLink' || k === 'pictureUrl' || k === 'createdByName' || k === 'updatedByName' || k === 'requestedByName' || k === 'assignedMachinist') {
+      summary[k] = typeof v === 'string' ? `str(${v.length})` : describeVal(v);
+    } else {
+      summary[k] = describeVal(v);
+    }
   }
   if (unknownKeys.length > 0) summary._unknownKeys = unknownKeys;
   return summary;
@@ -2182,16 +2209,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
                 user.uid,
                 actorLabel
               );
-              await setDoc(partRef, fullDoc);
-              return;
+              try {
+                await setDoc(partRef, fullDoc);
+                return;
+              } catch (setErr) {
+                const msg = setErr instanceof Error ? setErr.message : String(setErr);
+                const diagErr = new Error(
+                  `${msg} [restore-diag existing=${JSON.stringify(
+                    summarizeDocForDiagnostic(existingData)
+                  )}]`
+                );
+                handleFirestoreError(diagErr, OperationType.UPDATE, path);
+              }
             }
-            console.error('Part document does not exist during restorePartSnapshot:', path);
-          } catch (retryErr) {
-            console.error(
-              'Part repair setDoc failed during restorePartSnapshot:',
-              path,
-              retryErr
+            const missingErr = new Error(
+              `${err instanceof Error ? err.message : String(err)} [doc-missing-at-path]`
             );
+            handleFirestoreError(missingErr, OperationType.UPDATE, path);
+          } catch (retryErr) {
             handleFirestoreError(retryErr, OperationType.UPDATE, path);
           }
         }
@@ -2870,25 +2905,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
                 user.uid,
                 actorLabel
               );
-              await setDoc(partRef, fullDoc);
-              recordPartUpdateActivity();
-              return;
-            }
-            console.error('Part document does not exist during updatePart:', path);
-          } catch (retryErr) {
-            try {
-              const snapCheck = await getDoc(partRef).catch(() => null);
-              if (snapCheck?.exists()) {
-                console.error(
-                  'Part repair setDoc failed; existing doc shape:',
-                  JSON.stringify(
-                    summarizeDocForDiagnostic(snapCheck.data() as Record<string, unknown>)
-                  )
+              try {
+                await setDoc(partRef, fullDoc);
+                recordPartUpdateActivity();
+                return;
+              } catch (setErr) {
+                const msg = setErr instanceof Error ? setErr.message : String(setErr);
+                const diagErr = new Error(
+                  `${msg} [repair-diag existing=${JSON.stringify(
+                    summarizeDocForDiagnostic(existingData)
+                  )}]`
                 );
+                handleFirestoreError(diagErr, OperationType.UPDATE, path);
               }
-            } catch {
-              // Ignore secondary diagnostic error
             }
+            const missingErr = new Error(
+              `${err instanceof Error ? err.message : String(err)} [doc-missing-at-path]`
+            );
+            handleFirestoreError(missingErr, OperationType.UPDATE, path);
+          } catch (retryErr) {
             handleFirestoreError(retryErr, OperationType.UPDATE, path);
           }
         }
@@ -3318,6 +3353,8 @@ export function useProjectDetails(projectId: string | null) {
         nextPartsMap[MAIN_BOM_SUBASSEMBLY_ID] = pSnap.docs.map((pd) => ({
           ...(pd.data() as Omit<Part, 'id'>),
           id: pd.id,
+          projectId,
+          subassemblyId: MAIN_BOM_SUBASSEMBLY_ID,
         }));
         const mapCopy = { ...nextPartsMap };
         setPartsBySub(mapCopy);
@@ -3386,6 +3423,8 @@ export function useProjectDetails(projectId: string | null) {
               nextPartsMap[sub.id] = pSnap.docs.map((pd) => ({
                 ...(pd.data() as Omit<Part, 'id'>),
                 id: pd.id,
+                projectId,
+                subassemblyId: sub.id,
               }));
               const mapCopy = { ...nextPartsMap };
               setPartsBySub(mapCopy);

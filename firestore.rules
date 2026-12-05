@@ -474,7 +474,17 @@ service cloud.firestore {
               || (incoming().requestedAt == request.time && incoming().requestedBy == request.auth.uid)
             )
             && (
-              (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'projectId', 'subassemblyId', 'teamCode', 'createdBy', 'createdByName', 'createdAt',
+                'name', 'partNumber', 'revision', 'quantity', 'type', 'source', 'vendor', 'manufacturer',
+                'costsMoney', 'machines', 'materialCategory', 'materialName', 'stockShape',
+                'dimensions', 'pictureUrl', 'drawingPdf', 'drawingPdfs', 'attachedFiles', 'identicalGroupId',
+                'notes', 'status', 'priority', 'assignedMachinist', 'vendorLink', 'price',
+                'sparesRequested', 'sparesCount', 'totalMachined', 'totalOrdered', 'machinesUsed',
+                'machiningNotes', 'requestedBy', 'requestedByName', 'requestedAt',
+                'updatedBy', 'updatedByName', 'updatedAt'
+              ])
+              || (
                 incoming().diff(existing()).addedKeys().hasOnly([
                   'projectId', 'subassemblyId', 'teamCode', 'createdBy', 'createdByName', 'createdAt',
                   'name', 'partNumber', 'revision', 'quantity', 'type', 'source', 'vendor', 'manufacturer',
