@@ -32,9 +32,17 @@ export interface DiscordNotifyResult {
 }
 
 function getBackendEndpoint(): string {
-  const configuredBase = (import.meta.env.VITE_BACKEND_URL || '')
+  let configuredBase = (import.meta.env.VITE_BACKEND_URL || '')
     .trim()
     .replace(/\/+$/, '');
+  if (
+    configuredBase &&
+    !configuredBase.startsWith('http://') &&
+    !configuredBase.startsWith('https://') &&
+    !configuredBase.startsWith('/')
+  ) {
+    configuredBase = `https://${configuredBase}`;
+  }
   return configuredBase
     ? `${configuredBase}/api/discord/purchase-request`
     : '/api/discord/purchase-request';
@@ -56,7 +64,8 @@ export async function notifyDiscordPurchaseRequests(params: {
 
   try {
     const idToken = await currentUser.getIdToken();
-    const response = await fetch(getBackendEndpoint(), {
+    const endpoint = getBackendEndpoint();
+    const response = await fetch(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -74,6 +83,13 @@ export async function notifyDiscordPurchaseRequests(params: {
       | null;
 
     if (!response.ok || !data?.ok) {
+      if (response.status === 405) {
+        return {
+          ok: false,
+          error:
+            'Static host rejected POST (405). Open your Render app URL directly, or set VITE_BACKEND_URL to your Render URL in GitHub Actions and redeploy GitHub Pages.',
+        };
+      }
       return {
         ok: false,
         error:
