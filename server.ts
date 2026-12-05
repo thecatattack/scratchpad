@@ -95,8 +95,9 @@ function sanitizeHttpUrl(raw: unknown): string {
 
 function validateDiscordRoleId(raw: string | undefined): string | null {
   const trimmed = (raw || '').trim();
-  if (!/^\d{15,25}$/.test(trimmed)) return null;
-  return trimmed;
+  const unwrapped = trimmed.replace(/^<@&(\d{15,25})>$/, '$1');
+  if (!/^\d{15,25}$/.test(unwrapped)) return null;
+  return unwrapped;
 }
 
 function validateDiscordWebhookUrl(raw: string | undefined): string | null {
@@ -226,12 +227,6 @@ function getEmbedColor(priority: PurchaseRequestItemInput['priority']): number {
   return 0xef4444;
 }
 
-function getPathwayLabel(source: PurchaseRequestItemInput['source']): string {
-  if (source === 'Outsourced') return 'Outsourced';
-  if (source === 'Inventory') return 'Inventory (Spares Only)';
-  return 'Purchased';
-}
-
 function getOrderQty(item: PurchaseRequestItemInput): number {
   return item.source === 'Inventory'
     ? item.sparesRequested
@@ -279,7 +274,6 @@ function buildDiscordPayload(params: {
         ? 'Split Purchase Request'
         : 'Purchase Request';
 
-    const pathwayLabel = getPathwayLabel(item.source);
     const supplierTitle = item.partType === 'COTS' ? 'Vendor' : 'Manufacturer';
     const supplierDisplay = item.vendorLink
       ? `[${item.vendorOrManufacturer || 'Open Link'}](${item.vendorLink})`
@@ -302,7 +296,7 @@ function buildDiscordPayload(params: {
 
     const lines = [
       `**Project:** ${projectName} • **Sub:** ${item.subassemblyLabel || '—'} • **Status:** ${item.status}${spendingLinkBit}`,
-      `**Part #:** \`${partLabel}\` • **Pathway:** ${pathwayLabel} • **${supplierTitle}:** ${supplierDisplay}`,
+      `**Part #:** \`${partLabel}\` • **${supplierTitle}:** ${supplierDisplay}`,
       `**${qtyFieldName}:** ${qtyFieldValue} • **Priority:** ${item.priority}`,
       `**Unit Price:** ${unitPriceValue} • **Est. Total (${orderQty} ea):** ${estTotalValue}${
         item.pictureUrl ? ` • [Picture](${item.pictureUrl})` : ''
@@ -351,7 +345,6 @@ function buildDiscordPayload(params: {
       item.partNumber && item.partType === 'Custom' && item.revision
         ? `${item.partNumber} · Rev ${item.revision}`
         : item.partNumber || '—';
-    const pathwayLabel = getPathwayLabel(item.source);
     const supplierTitle = item.partType === 'COTS' ? 'Vendor' : 'Mfr';
     const supplierDisplay = item.vendorLink
       ? `[${item.vendorOrManufacturer || 'Link'}](${item.vendorLink})`
@@ -374,7 +367,7 @@ function buildDiscordPayload(params: {
 
     const block =
       `**${idx + 1}. ${item.partName}** (\`${partLabel}\`) — **${item.status}** • ${item.priority}\n` +
-      `  ${item.subassemblyLabel || '—'} • ${pathwayLabel} • ${supplierTitle}: ${supplierDisplay} • ${qtyLabel} • ${unitPriceLabel} / **${estTotalLabel}** (${orderQty} ea)${picBit}${notesBit}`;
+      `  ${item.subassemblyLabel || '—'} • ${supplierTitle}: ${supplierDisplay} • ${qtyLabel} • ${unitPriceLabel} / **${estTotalLabel}** (${orderQty} ea)${picBit}${notesBit}`;
 
     if (charCount + block.length + 60 > 3950) {
       break;

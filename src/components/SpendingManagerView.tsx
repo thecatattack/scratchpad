@@ -407,7 +407,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
             className="min-h-[40px] px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-all active:scale-[0.98]"
           >
             <CheckCircle2 className="w-4 h-4" />
-            <span>Approved</span>
+            <span>Log Status</span>
           </button>
         </div>
       </div>
