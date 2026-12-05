@@ -43,7 +43,8 @@ export const TopBar: React.FC<TopBarProps> = ({ currentMode, onNavigate }) => {
       : userName;
 
   return (
-    <header className="sticky top-0 z-40 border-b border-zinc-200 dark:border-zinc-800 bg-white/95 dark:bg-[#09090B]/95 backdrop-blur-sm">
+    <>
+      <header className="sticky top-0 z-40 border-b border-zinc-200 dark:border-zinc-800 bg-white/95 dark:bg-[#09090B]/95 backdrop-blur-sm">
       <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4 sm:gap-8">
         {/* Zone 1: Single-line Brand Wordmark */}
         <a
@@ -159,8 +160,9 @@ export const TopBar: React.FC<TopBarProps> = ({ currentMode, onNavigate }) => {
               </button>
             </div>
           ) : null}
+          </div>
         </div>
-      </div>
+      </header>
 
       {user ? (
         <ProfileModal
@@ -169,7 +171,7 @@ export const TopBar: React.FC<TopBarProps> = ({ currentMode, onNavigate }) => {
           onNavigate={onNavigate}
         />
       ) : null}
-    </header>
+    </>
   );
 };
 

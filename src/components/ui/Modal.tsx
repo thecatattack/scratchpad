@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 interface ModalProps {
@@ -38,11 +39,11 @@ export const Modal: React.FC<ModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose, preventClose]);
 
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-black/70 backdrop-blur-[2px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !preventClose) onClose();
       }}
@@ -51,9 +52,9 @@ export const Modal: React.FC<ModalProps> = ({
       aria-label={title}
     >
       <div
-        className={`w-full ${MAX_WIDTH_MAP[maxWidth]} animate-modal-in rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-zinc-900 dark:text-zinc-100 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]`}
+        className={`w-full ${MAX_WIDTH_MAP[maxWidth]} animate-modal-in rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-zinc-900 dark:text-zinc-100 shadow-2xl overflow-hidden flex flex-col max-h-[88vh]`}
       >
-        <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-zinc-200 dark:border-zinc-800">
+        <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 shrink-0">
           <div className="min-w-0">
             <h2 className="text-xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50 leading-tight">
               {title}
@@ -78,6 +79,7 @@ export const Modal: React.FC<ModalProps> = ({
         </div>
         <div className="p-5 overflow-y-auto">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };
