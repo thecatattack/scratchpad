@@ -244,14 +244,24 @@ function buildDiscordPayload(params: {
   items: PurchaseRequestItemInput[];
   requesterDisplay: string;
   budgetRoleId: string | null;
+  spendingUrl: string;
 }): Record<string, unknown> {
-  const { projectName, requestKind, items, requesterDisplay, budgetRoleId } =
-    params;
+  const {
+    projectName,
+    requestKind,
+    items,
+    requesterDisplay,
+    budgetRoleId,
+    spendingUrl,
+  } = params;
   const timestamp = new Date().toISOString();
   const mentionContent = budgetRoleId ? `<@&${budgetRoleId}>` : '@Budget';
   const allowedMentions = budgetRoleId
     ? { parse: [] as string[], roles: [budgetRoleId] }
     : { parse: [] as string[] };
+  const spendingLinkBit = spendingUrl
+    ? ` • [Open in Spending Manager](${spendingUrl})`
+    : '';
 
   if (items.length === 1) {
     const item = items[0];
@@ -262,16 +272,19 @@ function buildDiscordPayload(params: {
 
     const titlePrefix =
       requestKind === 'spares'
-        ? 'Spares Purchase Request'
+        ? 'Spares Request'
         : requestKind === 'outsourced'
-        ? 'Outsourced Order Request'
+        ? 'Outsourced Request'
         : requestKind === 'split'
         ? 'Split Purchase Request'
-        : 'Part Purchase Request';
+        : 'Purchase Request';
 
     const pathwayLabel = getPathwayLabel(item.source);
-    const supplierFieldName =
-      item.partType === 'COTS' ? 'Vendor' : 'Manufacturer';
+    const supplierTitle = item.partType === 'COTS' ? 'Vendor' : 'Manufacturer';
+    const supplierDisplay = item.vendorLink
+      ? `[${item.vendorOrManufacturer || 'Open Link'}](${item.vendorLink})`
+      : item.vendorOrManufacturer || '—';
+
     const qtyFieldName =
       item.source === 'Inventory' ? 'Spares to Buy' : 'Qty / Spares Req';
     const qtyFieldValue =
@@ -287,56 +300,23 @@ function buildDiscordPayload(params: {
         ? `$${(orderQty * item.unitPrice).toFixed(2)}`
         : '—';
 
-    const fields: Array<{ name: string; value: string; inline?: boolean }> = [
-      { name: 'Project', value: projectName, inline: true },
-      {
-        name: 'Subassembly',
-        value: item.subassemblyLabel || '—',
-        inline: true,
-      },
-      { name: 'Status', value: item.status, inline: true },
-      { name: 'Part Number', value: partLabel, inline: true },
-      { name: 'Pathway', value: pathwayLabel, inline: true },
-      {
-        name: supplierFieldName,
-        value: item.vendorOrManufacturer || '—',
-        inline: true,
-      },
-      { name: qtyFieldName, value: qtyFieldValue, inline: true },
-      { name: 'Priority', value: item.priority, inline: true },
-      { name: 'Unit Price', value: unitPriceValue, inline: true },
-      {
-        name: `Est. Total (${orderQty} ea)`,
-        value: estTotalValue,
-        inline: true,
-      },
-      {
-        name: 'Supplier Link',
-        value: item.vendorLink ? `[Open Link](${item.vendorLink})` : '—',
-        inline: true,
-      },
-      ...(item.pictureUrl
-        ? [
-            {
-              name: 'Part Picture',
-              value: `[View Image](${item.pictureUrl})`,
-              inline: true,
-            },
-          ]
-        : []),
-      {
-        name: 'Notes',
-        value: item.notes || 'None',
-        inline: false,
-      },
+    const lines = [
+      `**Project:** ${projectName} • **Sub:** ${item.subassemblyLabel || '—'} • **Status:** ${item.status}${spendingLinkBit}`,
+      `**Part #:** \`${partLabel}\` • **Pathway:** ${pathwayLabel} • **${supplierTitle}:** ${supplierDisplay}`,
+      `**${qtyFieldName}:** ${qtyFieldValue} • **Priority:** ${item.priority}`,
+      `**Unit Price:** ${unitPriceValue} • **Est. Total (${orderQty} ea):** ${estTotalValue}${
+        item.pictureUrl ? ` • [Picture](${item.pictureUrl})` : ''
+      }`,
+      `**Notes:** ${item.notes || 'None'}`,
     ];
 
     const embed: Record<string, unknown> = {
       title: `${titlePrefix}: ${item.partName}`,
+      ...(spendingUrl ? { url: spendingUrl } : {}),
+      description: lines.join('\n').slice(0, 4000),
       color: getEmbedColor(item.priority),
-      fields,
       footer: {
-        text: `Requested by ${requesterDisplay} · FRC Team #451`,
+        text: `Requested by ${requesterDisplay}`,
       },
       timestamp,
     };
@@ -346,16 +326,25 @@ function buildDiscordPayload(params: {
     }
 
     return {
-      username: 'Cat Attack #451 · Scratchpad',
+      username: 'Scratchpad',
       content: mentionContent,
       allowed_mentions: allowedMentions,
       embeds: [embed],
     };
   }
 
-  const itemBlocks: string[] = [];
-  let charCount = 0;
+  const knownPrices = items.filter((item) => item.unitPrice !== null);
+  const combinedEstimate = knownPrices.reduce((sum, item) => {
+    return sum + getOrderQty(item) * (item.unitPrice || 0);
+  }, 0);
+  const combinedEstimateStr =
+    knownPrices.length > 0 ? `$${combinedEstimate.toFixed(2)}` : '—';
+
+  const headerLine = `**Project:** ${projectName} • **Parts:** ${items.length} • **Est. Total:** ${combinedEstimateStr}${spendingLinkBit}`;
+  const itemBlocks: string[] = [headerLine];
+  let charCount = headerLine.length + 2;
   let includedCount = 0;
+
   for (let idx = 0; idx < items.length; idx++) {
     const item = items[idx];
     const partLabel =
@@ -363,11 +352,14 @@ function buildDiscordPayload(params: {
         ? `${item.partNumber} · Rev ${item.revision}`
         : item.partNumber || '—';
     const pathwayLabel = getPathwayLabel(item.source);
-    const supplierTitle = item.partType === 'COTS' ? 'Vendor' : 'Manufacturer';
+    const supplierTitle = item.partType === 'COTS' ? 'Vendor' : 'Mfr';
+    const supplierDisplay = item.vendorLink
+      ? `[${item.vendorOrManufacturer || 'Link'}](${item.vendorLink})`
+      : item.vendorOrManufacturer || '—';
     const qtyLabel =
       item.source === 'Inventory'
-        ? `Spares to Buy: ${item.sparesRequested} (${item.quantity} in stock)`
-        : `Qty / Spares Req: ${item.quantity} / ${item.sparesRequested}`;
+        ? `Spares: ${item.sparesRequested} (${item.quantity} in stock)`
+        : `Qty/Spares: ${item.quantity}/${item.sparesRequested}`;
     const orderQty = getOrderQty(item);
     const unitPriceLabel =
       item.unitPrice !== null ? `$${item.unitPrice.toFixed(2)}` : '—';
@@ -375,20 +367,16 @@ function buildDiscordPayload(params: {
       item.unitPrice !== null
         ? `$${(orderQty * item.unitPrice).toFixed(2)}`
         : '—';
-    const linkBit = item.vendorLink ? ` · [Link](${item.vendorLink})` : '';
-    const picBit = item.pictureUrl ? ` · [Pic](${item.pictureUrl})` : '';
+    const picBit = item.pictureUrl ? ` • [Pic](${item.pictureUrl})` : '';
     const notesBit = item.notes
-      ? `\n  Notes: ${item.notes.slice(0, 140)}${item.notes.length > 140 ? '…' : ''}`
+      ? ` • Notes: ${item.notes.slice(0, 90)}${item.notes.length > 90 ? '…' : ''}`
       : '';
 
     const block =
-      `**${idx + 1}. ${item.partName}** (\`${partLabel}\`) · **${item.status}**\n` +
-      `  Subassembly: ${item.subassemblyLabel || '—'} · Pathway: ${pathwayLabel} · ${supplierTitle}: ${
-        item.vendorOrManufacturer || '—'
-      }\n` +
-      `  ${qtyLabel} · Priority: ${item.priority} · Unit Price: ${unitPriceLabel} · Est. Total (${orderQty} ea): ${estTotalLabel}${linkBit}${picBit}${notesBit}`;
+      `**${idx + 1}. ${item.partName}** (\`${partLabel}\`) — **${item.status}** • ${item.priority}\n` +
+      `  ${item.subassemblyLabel || '—'} • ${pathwayLabel} • ${supplierTitle}: ${supplierDisplay} • ${qtyLabel} • ${unitPriceLabel} / **${estTotalLabel}** (${orderQty} ea)${picBit}${notesBit}`;
 
-    if (charCount + block.length + 80 > 3950) {
+    if (charCount + block.length + 60 > 3950) {
       break;
     }
     itemBlocks.push(block);
@@ -400,33 +388,18 @@ function buildDiscordPayload(params: {
     itemBlocks.push(`…and ${items.length - includedCount} more part(s).`);
   }
 
-  const knownPrices = items.filter((item) => item.unitPrice !== null);
-  const combinedEstimate = knownPrices.reduce((sum, item) => {
-    return sum + getOrderQty(item) * (item.unitPrice || 0);
-  }, 0);
-
-  const fields: Array<{ name: string; value: string; inline?: boolean }> = [
-    { name: 'Project', value: projectName, inline: true },
-    { name: 'Parts Requested', value: `${items.length}`, inline: true },
-    {
-      name: 'Estimated Total (Priced Items)',
-      value: knownPrices.length > 0 ? `$${combinedEstimate.toFixed(2)}` : '—',
-      inline: true,
-    },
-  ];
-
   return {
-    username: 'Cat Attack #451 · Scratchpad',
+    username: 'Scratchpad',
     content: mentionContent,
     allowed_mentions: allowedMentions,
     embeds: [
       {
         title: `Bulk Purchase Request (${items.length} parts)`,
-        description: itemBlocks.join('\n\n'),
+        ...(spendingUrl ? { url: spendingUrl } : {}),
+        description: itemBlocks.join('\n').slice(0, 4000),
         color: 0xdc2626,
-        fields,
         footer: {
-          text: `Requested by ${requesterDisplay} · FRC Team #451`,
+          text: `Requested by ${requesterDisplay}`,
         },
         timestamp,
       },
@@ -475,6 +448,39 @@ function isOriginAllowed(origin: string | undefined, req: Request): boolean {
   } catch {
     return false;
   }
+}
+
+function sanitizeSpendingUrl(raw: unknown, req: Request): string {
+  const candidate = sanitizeHttpUrl(raw);
+  if (candidate) {
+    try {
+      const parsed = new URL(candidate);
+      const allowedByOriginHeader =
+        typeof req.headers.origin === 'string' &&
+        req.headers.origin === parsed.origin;
+      const allowedByHost =
+        Boolean(req.headers.host) && parsed.host === req.headers.host;
+      const allowedByList = getAllowedOriginsSet().has(parsed.origin);
+      if (
+        (allowedByOriginHeader || allowedByHost || allowedByList) &&
+        parsed.hash.startsWith('#/spending')
+      ) {
+        return parsed.toString();
+      }
+    } catch {
+      // Fall through to APP_URL fallback
+    }
+  }
+  const appUrl = sanitizeHttpUrl(process.env.APP_URL);
+  if (appUrl) {
+    try {
+      const parsedApp = new URL(appUrl);
+      return `${parsedApp.origin}/#/spending`;
+    } catch {
+      return '';
+    }
+  }
+  return '';
 }
 
 async function verifyFirebaseCaller(
@@ -606,6 +612,7 @@ async function startServer() {
       const budgetRoleId = validateDiscordRoleId(
         process.env.DISCORD_BUDGET_ROLE_ID
       );
+      const spendingUrl = sanitizeSpendingUrl(body.spendingUrl, req);
 
       const discordPayload = buildDiscordPayload({
         projectName,
@@ -613,6 +620,7 @@ async function startServer() {
         items,
         requesterDisplay,
         budgetRoleId,
+        spendingUrl,
       });
 
       try {

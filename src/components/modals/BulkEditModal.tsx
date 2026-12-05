@@ -517,6 +517,7 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
         }
         if (purchaseItems.length > 0) {
           const discordRes = await notifyDiscordPurchaseRequests({
+            projectId,
             projectName,
             requestKind: 'bulk',
             items: purchaseItems,

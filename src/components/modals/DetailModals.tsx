@@ -1185,6 +1185,7 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                     `Request purchase for "${part.name}"`
                   );
                   const discordRes = await notifyDiscordPurchaseRequests({
+                    projectId,
                     projectName,
                     requestKind: 'purchase',
                     items: [
@@ -1371,6 +1372,7 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                     `Request outsourced order for "${part.name}"`
                   );
                   const discordRes = await notifyDiscordPurchaseRequests({
+                    projectId,
                     projectName,
                     requestKind: 'outsourced',
                     items: [
@@ -1701,6 +1703,7 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                   );
                   if (!isInHouse && (isPurchased || isOutsourcedPaid)) {
                     const discordRes = await notifyDiscordPurchaseRequests({
+                      projectId,
                       projectName,
                       requestKind: 'spares',
                       items: [

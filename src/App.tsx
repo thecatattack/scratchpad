@@ -23,7 +23,13 @@ const AppShell: React.FC = () => {
 
       <div className="flex-1">
         {isGateOpen ? (
-          <TeamGate onUnlocked={() => navigate('modes')} />
+          <TeamGate
+            onUnlocked={() => {
+              if (route.mode === 'gate') {
+                navigate('modes');
+              }
+            }}
+          />
         ) : activeMode === 'modes' ? (
           <ModesHub onSelectMode={(m) => navigate(m)} />
         ) : activeMode === 'bom' ? (

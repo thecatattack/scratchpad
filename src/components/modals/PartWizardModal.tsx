@@ -736,6 +736,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
             },
           });
           const discordRes = await notifyDiscordPurchaseRequests({
+            projectId,
             projectName,
             requestKind: 'split',
             items: [
@@ -799,6 +800,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
             },
           });
           const discordRes = await notifyDiscordPurchaseRequests({
+            projectId,
             projectName,
             requestKind: 'split',
             items: [
@@ -916,6 +918,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
           });
           if (sendSplitRequestNow) {
             const discordRes = await notifyDiscordPurchaseRequests({
+              projectId,
               projectName,
               requestKind: 'split',
               items: [
@@ -985,6 +988,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
           });
           if (sendSplitRequestNow) {
             const discordRes = await notifyDiscordPurchaseRequests({
+              projectId,
               projectName,
               requestKind: 'split',
               items: [

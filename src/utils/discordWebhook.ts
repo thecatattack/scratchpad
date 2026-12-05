@@ -48,7 +48,17 @@ function getBackendEndpoint(): string {
     : '/api/discord/purchase-request';
 }
 
+function buildSpendingUrl(projectId?: string): string {
+  if (typeof window === 'undefined') return '';
+  const basePath = `${window.location.origin}${window.location.pathname}`;
+  const cleanId = (projectId || '').trim();
+  return cleanId
+    ? `${basePath}#/spending/${encodeURIComponent(cleanId)}`
+    : `${basePath}#/spending`;
+}
+
 export async function notifyDiscordPurchaseRequests(params: {
+  projectId?: string;
   projectName: string;
   requestKind: DiscordPurchaseRequestKind;
   items: DiscordPurchaseRequestItem[];
@@ -65,6 +75,7 @@ export async function notifyDiscordPurchaseRequests(params: {
   try {
     const idToken = await currentUser.getIdToken();
     const endpoint = getBackendEndpoint();
+    const spendingUrl = buildSpendingUrl(params.projectId);
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: {
@@ -74,6 +85,7 @@ export async function notifyDiscordPurchaseRequests(params: {
       body: JSON.stringify({
         projectName: params.projectName,
         requestKind: params.requestKind,
+        spendingUrl,
         items: params.items.slice(0, 25),
       }),
     });
