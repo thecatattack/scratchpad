@@ -3263,6 +3263,15 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           subassemblyId={
             editingPart ? editingPart.subassemblyId : selectedSubId
           }
+          subassemblyLabel={(() => {
+            const targetSubId = editingPart
+              ? editingPart.subassemblyId
+              : selectedSubId;
+            const subObj = subassemblies.find((s) => s.id === targetSubId);
+            return subObj
+              ? `${subObj.assemblyNumber} · ${subObj.name}`
+              : targetSubId;
+          })()}
           existingPartsInProject={allParts}
           editingPart={editingPart}
         />

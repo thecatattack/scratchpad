@@ -1,0 +1,92 @@
+import { auth } from '../firebase';
+import { PartPriority } from '../types';
+
+export interface DiscordPurchaseRequestItem {
+  partName: string;
+  partNumber: string;
+  revision?: string;
+  subassemblyLabel?: string;
+  source: 'Purchased' | 'Outsourced' | 'Inventory';
+  vendorOrManufacturer?: string;
+  quantity: number;
+  sparesRequested: number;
+  unitPrice?: number | null;
+  priority: PartPriority;
+  vendorLink?: string;
+  notes?: string;
+}
+
+export type DiscordPurchaseRequestKind =
+  | 'purchase'
+  | 'outsourced'
+  | 'spares'
+  | 'split'
+  | 'bulk';
+
+export interface DiscordNotifyResult {
+  ok: boolean;
+  error?: string;
+}
+
+function getBackendEndpoint(): string {
+  const configuredBase = (import.meta.env.VITE_BACKEND_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
+  return configuredBase
+    ? `${configuredBase}/api/discord/purchase-request`
+    : '/api/discord/purchase-request';
+}
+
+export async function notifyDiscordPurchaseRequests(params: {
+  projectName: string;
+  requestKind: DiscordPurchaseRequestKind;
+  items: DiscordPurchaseRequestItem[];
+}): Promise<DiscordNotifyResult> {
+  if (params.items.length === 0) {
+    return { ok: true };
+  }
+
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    return { ok: false, error: 'Not signed in.' };
+  }
+
+  try {
+    const idToken = await currentUser.getIdToken();
+    const response = await fetch(getBackendEndpoint(), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        projectName: params.projectName,
+        requestKind: params.requestKind,
+        items: params.items.slice(0, 25),
+      }),
+    });
+
+    const data = (await response.json().catch(() => null)) as
+      | { ok?: boolean; error?: string }
+      | null;
+
+    if (!response.ok || !data?.ok) {
+      return {
+        ok: false,
+        error:
+          data?.error ||
+          `Notification server returned status ${response.status}.`,
+      };
+    }
+
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Could not reach Discord notification backend.',
+    };
+  }
+}

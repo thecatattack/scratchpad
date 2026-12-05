@@ -13,6 +13,10 @@ import {
 } from '../../types';
 import { useApp } from '../../context/AppContext';
 import { computeNextPartSnapshot } from '../../utils/undoHelpers';
+import {
+  DiscordPurchaseRequestItem,
+  notifyDiscordPurchaseRequests,
+} from '../../utils/discordWebhook';
 import { Modal } from '../ui/Modal';
 
 interface BulkEditModalProps {
@@ -38,6 +42,7 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
   onSaved,
 }) => {
   const {
+    projects,
     machines,
     catalogLists,
     updatePart,
@@ -45,6 +50,8 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
     recordUndo,
     pushToast,
   } = useApp();
+  const projectName =
+    projects.find((p) => p.id === projectId)?.name || projectId;
 
   const vendorsList = catalogLists.vendors;
   const outsourcersList = catalogLists.outsourcers;
@@ -463,6 +470,64 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
           );
         },
       });
+      if (applyWorkflow && workflowAction === 'send-request') {
+        const purchaseItems: DiscordPurchaseRequestItem[] = [];
+        for (const agg of selectedParts) {
+          const isPurchasedPart = agg.source === 'Purchased';
+          const isPaidOutsourced =
+            agg.source === 'Outsourced' &&
+            (applyCostsMoney ? costsMoney : agg.costsMoney);
+          if (!isPurchasedPart && !isPaidOutsourced) continue;
+
+          const matchingChange = undoChanges.find((c) =>
+            agg.sourceParts.some((ref) => ref.part.id === c.partId)
+          );
+          const afterSample = matchingChange?.after || agg;
+          const subassemblyLabel = agg.sourceParts
+            .map((ref) =>
+              ref.assemblyNumber
+                ? `${ref.assemblyNumber} · ${ref.subassemblyName}`
+                : ref.subassemblyName
+            )
+            .filter(Boolean)
+            .join(', ');
+
+          purchaseItems.push({
+            partName: afterSample.name,
+            partNumber: afterSample.partNumber,
+            revision: afterSample.type === 'Custom' ? afterSample.revision : '',
+            subassemblyLabel,
+            source: isPaidOutsourced ? 'Outsourced' : 'Purchased',
+            vendorOrManufacturer: isPaidOutsourced
+              ? afterSample.manufacturer || ''
+              : afterSample.vendor || '',
+            quantity: agg.quantity,
+            sparesRequested:
+              applySparesReq
+                ? afterSample.sparesRequested
+                : agg.sparesRequested,
+            unitPrice: afterSample.price ?? null,
+            priority: afterSample.priority,
+            vendorLink: afterSample.vendorLink,
+            notes: afterSample.notes,
+          });
+        }
+        if (purchaseItems.length > 0) {
+          const discordRes = await notifyDiscordPurchaseRequests({
+            projectName,
+            requestKind: 'bulk',
+            items: purchaseItems,
+          });
+          if (!discordRes.ok) {
+            pushToast(
+              'info',
+              `Bulk edit saved, but Discord post failed: ${
+                discordRes.error || 'unknown error'
+              }`
+            );
+          }
+        }
+      }
       pushToast(
         'success',
         `Updated ${selectedParts.length} part${

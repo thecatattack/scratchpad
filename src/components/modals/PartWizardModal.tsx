@@ -27,6 +27,7 @@ import {
   validateFileSize,
 } from '../../firebase';
 import { computeNextPartSnapshot } from '../../utils/undoHelpers';
+import { notifyDiscordPurchaseRequests } from '../../utils/discordWebhook';
 import { Modal } from '../ui/Modal';
 
 interface PartWizardModalProps {
@@ -34,6 +35,7 @@ interface PartWizardModalProps {
   onClose: () => void;
   projectId: string;
   subassemblyId: string;
+  subassemblyLabel?: string;
   existingPartsInProject: Part[];
   editingPart?: Part | null;
 }
@@ -43,10 +45,12 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
   onClose,
   projectId,
   subassemblyId,
+  subassemblyLabel,
   existingPartsInProject,
   editingPart,
 }) => {
   const {
+    projects,
     machines,
     catalogLists,
     createPart,
@@ -56,6 +60,9 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
     recordUndo,
     pushToast,
   } = useApp();
+  const projectName =
+    projects.find((p) => p.id === projectId)?.name || projectId;
+  const resolvedSubLabel = subassemblyLabel || subassemblyId;
 
   const vendorsList = catalogLists.vendors;
   const outsourcersList = catalogLists.outsourcers;
@@ -728,10 +735,38 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
               );
             },
           });
-          pushToast(
-            'success',
-            `Updated "${sparesOnlyPayload.name}" (${totalQty} in inventory, ${cleanSparesToBuy} spares requested).`
-          );
+          const discordRes = await notifyDiscordPurchaseRequests({
+            projectName,
+            requestKind: 'split',
+            items: [
+              {
+                partName: sparesOnlyPayload.name,
+                partNumber: sparesOnlyPayload.partNumber,
+                subassemblyLabel: resolvedSubLabel,
+                source: 'Inventory',
+                vendorOrManufacturer: sparesOnlyPayload.vendor || '',
+                quantity: sparesOnlyPayload.quantity,
+                sparesRequested: sparesOnlyPayload.sparesRequested,
+                unitPrice: sparesOnlyPayload.price ?? null,
+                priority: sparesOnlyPayload.priority,
+                vendorLink: sparesOnlyPayload.vendorLink,
+                notes: sparesOnlyPayload.notes,
+              },
+            ],
+          });
+          if (discordRes.ok) {
+            pushToast(
+              'success',
+              `Updated "${sparesOnlyPayload.name}" (${totalQty} in inventory, ${cleanSparesToBuy} spares requested) and posted to Discord.`
+            );
+          } else {
+            pushToast(
+              'info',
+              `Updated "${sparesOnlyPayload.name}", but Discord post failed: ${
+                discordRes.error || 'unknown error'
+              }`
+            );
+          }
           onClose();
         } else {
           const createdId = await createPart(projectId, subassemblyId, sparesOnlyPayload);
@@ -760,6 +795,33 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
               );
             },
           });
+          const discordRes = await notifyDiscordPurchaseRequests({
+            projectName,
+            requestKind: 'split',
+            items: [
+              {
+                partName: sparesOnlyPayload.name,
+                partNumber: sparesOnlyPayload.partNumber,
+                subassemblyLabel: resolvedSubLabel,
+                source: 'Inventory',
+                vendorOrManufacturer: sparesOnlyPayload.vendor || '',
+                quantity: sparesOnlyPayload.quantity,
+                sparesRequested: sparesOnlyPayload.sparesRequested,
+                unitPrice: sparesOnlyPayload.price ?? null,
+                priority: sparesOnlyPayload.priority,
+                vendorLink: sparesOnlyPayload.vendorLink,
+                notes: sparesOnlyPayload.notes,
+              },
+            ],
+          });
+          if (!discordRes.ok) {
+            pushToast(
+              'info',
+              `Part saved, but Discord post failed: ${
+                discordRes.error || 'unknown error'
+              }`
+            );
+          }
           if (addAnother) {
             resetForm();
           } else {
@@ -846,6 +908,35 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
               );
             },
           });
+          if (sendSplitRequestNow) {
+            const discordRes = await notifyDiscordPurchaseRequests({
+              projectName,
+              requestKind: 'split',
+              items: [
+                {
+                  partName: purchasedPayload.name,
+                  partNumber: purchasedPayload.partNumber,
+                  subassemblyLabel: resolvedSubLabel,
+                  source: 'Purchased',
+                  vendorOrManufacturer: purchasedPayload.vendor || '',
+                  quantity: purchasedPayload.quantity,
+                  sparesRequested: purchasedPayload.sparesRequested,
+                  unitPrice: purchasedPayload.price ?? null,
+                  priority: purchasedPayload.priority,
+                  vendorLink: purchasedPayload.vendorLink,
+                  notes: purchasedPayload.notes,
+                },
+              ],
+            });
+            if (!discordRes.ok) {
+              pushToast(
+                'info',
+                `Split saved, but Discord post failed: ${
+                  discordRes.error || 'unknown error'
+                }`
+              );
+            }
+          }
           pushToast(
             'success',
             `Split "${basePayload.name}": ${clampedInvQty} in inventory + ${purchaseBomQty} to purchase${
@@ -883,6 +974,35 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
               ]);
             },
           });
+          if (sendSplitRequestNow) {
+            const discordRes = await notifyDiscordPurchaseRequests({
+              projectName,
+              requestKind: 'split',
+              items: [
+                {
+                  partName: purchasedPayload.name,
+                  partNumber: purchasedPayload.partNumber,
+                  subassemblyLabel: resolvedSubLabel,
+                  source: 'Purchased',
+                  vendorOrManufacturer: purchasedPayload.vendor || '',
+                  quantity: purchasedPayload.quantity,
+                  sparesRequested: purchasedPayload.sparesRequested,
+                  unitPrice: purchasedPayload.price ?? null,
+                  priority: purchasedPayload.priority,
+                  vendorLink: purchasedPayload.vendorLink,
+                  notes: purchasedPayload.notes,
+                },
+              ],
+            });
+            if (!discordRes.ok) {
+              pushToast(
+                'info',
+                `Part saved, but Discord post failed: ${
+                  discordRes.error || 'unknown error'
+                }`
+              );
+            }
+          }
           if (addAnother) {
             resetForm();
           } else {

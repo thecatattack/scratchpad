@@ -31,6 +31,7 @@ import {
   formatTimestamp,
 } from '../../utils/dateFormat';
 import { computeNextPartSnapshot } from '../../utils/undoHelpers';
+import { notifyDiscordPurchaseRequests } from '../../utils/discordWebhook';
 import { Modal } from '../ui/Modal';
 import { SubassemblyLabels } from '../ui/SubassemblyLabels';
 
@@ -106,7 +107,25 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
   projectId,
   undoScope = 'parts-manager',
 }) => {
-  const { updatePart, restorePartSnapshot, recordUndo, pushToast } = useApp();
+  const {
+    projects,
+    updatePart,
+    restorePartSnapshot,
+    recordUndo,
+    pushToast,
+  } = useApp();
+  const projectName =
+    projects.find((p) => p.id === projectId)?.name || projectId;
+  const subassemblyLabel = modal
+    ? modal.part.sourceParts
+        .map((ref) =>
+          ref.assemblyNumber
+            ? `${ref.assemblyNumber} · ${ref.subassemblyName}`
+            : ref.subassemblyName
+        )
+        .filter(Boolean)
+        .join(', ')
+    : '';
 
   const [selectedFileKeys, setSelectedFileKeys] = useState<string[]>([]);
   const [notesDraft, setNotesDraft] = useState('');
@@ -1149,19 +1168,56 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
               type="button"
               disabled={busy}
               onClick={async () => {
+                const nextSpares = parseNonNegativeInt(sparesDraft, 10000);
+                const nextPrice = parseOptionalPrice(priceInput);
+                const nextLink = linkDraft.trim().slice(0, 1000);
+                const nextNotes = notesDraft.trim().slice(0, 2000);
                 try {
                   await updateAllContributingParts(
                     {
                       status: 'Requested',
                       priority: priorityDraft,
-                      vendorLink: linkDraft.trim().slice(0, 1000),
-                      price: parseOptionalPrice(priceInput),
-                      sparesRequested: parseNonNegativeInt(sparesDraft, 10000),
-                      notes: notesDraft.trim().slice(0, 2000),
+                      vendorLink: nextLink,
+                      price: nextPrice,
+                      sparesRequested: nextSpares,
+                      notes: nextNotes,
                     },
                     `Request purchase for "${part.name}"`
                   );
-                  pushToast('success', 'Sent to Spending Manager.');
+                  const discordRes = await notifyDiscordPurchaseRequests({
+                    projectName,
+                    requestKind: 'purchase',
+                    items: [
+                      {
+                        partName: part.name,
+                        partNumber: part.partNumber,
+                        revision: part.type === 'Custom' ? part.revision : '',
+                        subassemblyLabel,
+                        source:
+                          part.source === 'Inventory' ? 'Inventory' : 'Purchased',
+                        vendorOrManufacturer: part.vendor || '',
+                        quantity: part.quantity,
+                        sparesRequested: nextSpares,
+                        unitPrice: nextPrice,
+                        priority: priorityDraft,
+                        vendorLink: nextLink,
+                        notes: nextNotes,
+                      },
+                    ],
+                  });
+                  if (discordRes.ok) {
+                    pushToast(
+                      'success',
+                      'Saved purchase request and posted to Discord.'
+                    );
+                  } else {
+                    pushToast(
+                      'info',
+                      `Saved to Spending Manager, but Discord post failed: ${
+                        discordRes.error || 'unknown error'
+                      }`
+                    );
+                  }
                   onClose();
                 } catch (err) {
                   const msg = extractReadableError(err, 'Failed to send request.');
@@ -1295,19 +1351,55 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
               type="button"
               disabled={busy}
               onClick={async () => {
+                const nextSpares = parseNonNegativeInt(sparesDraft, 10000);
+                const nextPrice = parseOptionalPrice(priceInput);
+                const nextLink = linkDraft.trim().slice(0, 1000);
+                const nextNotes = notesDraft.trim().slice(0, 2000);
                 try {
                   await updateAllContributingParts(
                     {
                       status: 'Requested',
                       priority: priorityDraft,
-                      vendorLink: linkDraft.trim().slice(0, 1000),
-                      price: parseOptionalPrice(priceInput),
-                      sparesRequested: parseNonNegativeInt(sparesDraft, 10000),
-                      notes: notesDraft.trim().slice(0, 2000),
+                      vendorLink: nextLink,
+                      price: nextPrice,
+                      sparesRequested: nextSpares,
+                      notes: nextNotes,
                     },
                     `Request outsourced order for "${part.name}"`
                   );
-                  pushToast('success', 'Sent to Spending Manager.');
+                  const discordRes = await notifyDiscordPurchaseRequests({
+                    projectName,
+                    requestKind: 'outsourced',
+                    items: [
+                      {
+                        partName: part.name,
+                        partNumber: part.partNumber,
+                        revision: part.type === 'Custom' ? part.revision : '',
+                        subassemblyLabel,
+                        source: 'Outsourced',
+                        vendorOrManufacturer: part.manufacturer || '',
+                        quantity: part.quantity,
+                        sparesRequested: nextSpares,
+                        unitPrice: nextPrice,
+                        priority: priorityDraft,
+                        vendorLink: nextLink,
+                        notes: nextNotes,
+                      },
+                    ],
+                  });
+                  if (discordRes.ok) {
+                    pushToast(
+                      'success',
+                      'Saved outsourced order request and posted to Discord.'
+                    );
+                  } else {
+                    pushToast(
+                      'info',
+                      `Saved to Spending Manager, but Discord post failed: ${
+                        discordRes.error || 'unknown error'
+                      }`
+                    );
+                  }
                   onClose();
                 } catch (err) {
                   const msg = extractReadableError(err, 'Failed to send request.');
@@ -1573,31 +1665,81 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
               type="button"
               disabled={busy}
               onClick={async () => {
+                const nextSpares = Math.max(
+                  1,
+                  parseNonNegativeInt(sparesDraft || 1, 10000)
+                );
+                const nextNotes = notesDraft.trim().slice(0, 2000);
+                const nextLink = linkDraft.trim().slice(0, 1000);
+                const nextPrice = parseOptionalPrice(priceInput);
                 const payload: Partial<Part> = {
-                  sparesRequested: Math.max(1, parseNonNegativeInt(sparesDraft || 1, 10000)),
-                  notes: notesDraft.trim().slice(0, 2000),
+                  sparesRequested: nextSpares,
+                  notes: nextNotes,
                 };
                 if (isInHouse) {
                   payload.assignedMachinist = machinistDraft.trim().slice(0, 80);
                   payload.priority = priorityDraft;
                 } else if (isOutsourcedPaid) {
                   payload.priority = priorityDraft;
-                  payload.vendorLink = linkDraft.trim().slice(0, 1000);
-                  payload.price = parseOptionalPrice(priceInput);
+                  payload.vendorLink = nextLink;
+                  payload.price = nextPrice;
                 } else if (isPurchased) {
                   payload.priority = priorityDraft;
-                  payload.vendorLink = linkDraft.trim().slice(0, 1000);
-                  payload.price = parseOptionalPrice(priceInput);
+                  payload.vendorLink = nextLink;
+                  payload.price = nextPrice;
                 }
                 try {
                   await updateAllContributingParts(
                     payload,
                     `Request spares for "${part.name}"`
                   );
-                  pushToast(
-                    'success',
-                    'Spare request sent (part status preserved).'
-                  );
+                  if (!isInHouse && (isPurchased || isOutsourcedPaid)) {
+                    const discordRes = await notifyDiscordPurchaseRequests({
+                      projectName,
+                      requestKind: 'spares',
+                      items: [
+                        {
+                          partName: part.name,
+                          partNumber: part.partNumber,
+                          revision: part.type === 'Custom' ? part.revision : '',
+                          subassemblyLabel,
+                          source:
+                            part.source === 'Inventory'
+                              ? 'Inventory'
+                              : isOutsourcedPaid
+                              ? 'Outsourced'
+                              : 'Purchased',
+                          vendorOrManufacturer: isOutsourcedPaid
+                            ? part.manufacturer || ''
+                            : part.vendor || '',
+                          quantity: part.quantity,
+                          sparesRequested: nextSpares,
+                          unitPrice: nextPrice,
+                          priority: priorityDraft,
+                          vendorLink: nextLink,
+                          notes: nextNotes,
+                        },
+                      ],
+                    });
+                    if (discordRes.ok) {
+                      pushToast(
+                        'success',
+                        'Spare purchase request saved and posted to Discord.'
+                      );
+                    } else {
+                      pushToast(
+                        'info',
+                        `Spare request saved, but Discord post failed: ${
+                          discordRes.error || 'unknown error'
+                        }`
+                      );
+                    }
+                  } else {
+                    pushToast(
+                      'success',
+                      'Spare request sent (part status preserved).'
+                    );
+                  }
                   onClose();
                 } catch (err) {
                   const msg = extractReadableError(err, 'Failed to send spare request.');
