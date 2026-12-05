@@ -456,6 +456,17 @@ service cloud.firestore {
             && isValidPart(incoming(), projectId, subassemblyId)
             && incoming().updatedBy == request.auth.uid
             && incoming().updatedAt == request.time
+            && (!('projectId' in existing()) || !(existing().projectId is string) || existing().projectId != projectId || incoming().projectId == existing().projectId)
+            && (!('subassemblyId' in existing()) || !(existing().subassemblyId is string) || existing().subassemblyId != subassemblyId || incoming().subassemblyId == existing().subassemblyId)
+            && (!('teamCode' in existing()) || existing().teamCode != 'FRC451' || incoming().teamCode == existing().teamCode)
+            && (
+              ('createdBy' in existing() && existing().createdBy is string && existing().createdBy.size() <= 128 && incoming().createdBy == existing().createdBy)
+              || ((!('createdBy' in existing()) || !(existing().createdBy is string) || existing().createdBy.size() > 128) && incoming().createdBy == request.auth.uid)
+            )
+            && (
+              ('createdAt' in existing() && existing().createdAt is timestamp && incoming().createdAt == existing().createdAt)
+              || ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time)
+            )
             && (
               !('requestedAt' in incoming())
               || incoming().requestedAt == null
@@ -463,15 +474,28 @@ service cloud.firestore {
               || (incoming().requestedAt == request.time && incoming().requestedBy == request.auth.uid)
             )
             && (
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'name', 'partNumber', 'revision', 'quantity', 'type', 'source', 'vendor', 'manufacturer',
-                'costsMoney', 'machines', 'materialCategory', 'materialName', 'stockShape',
-                'dimensions', 'pictureUrl', 'drawingPdf', 'drawingPdfs', 'attachedFiles', 'identicalGroupId',
-                'notes', 'status', 'priority', 'assignedMachinist', 'vendorLink', 'price',
-                'sparesRequested', 'sparesCount', 'totalMachined', 'totalOrdered', 'machinesUsed',
-                'machiningNotes', 'requestedBy', 'requestedByName', 'requestedAt',
-                'updatedBy', 'updatedByName', 'updatedAt'
-              ])
+              (
+                incoming().diff(existing()).addedKeys().hasOnly([
+                  'projectId', 'subassemblyId', 'teamCode', 'createdBy', 'createdByName', 'createdAt',
+                  'name', 'partNumber', 'revision', 'quantity', 'type', 'source', 'vendor', 'manufacturer',
+                  'costsMoney', 'machines', 'materialCategory', 'materialName', 'stockShape',
+                  'dimensions', 'pictureUrl', 'drawingPdf', 'drawingPdfs', 'attachedFiles', 'identicalGroupId',
+                  'notes', 'status', 'priority', 'assignedMachinist', 'vendorLink', 'price',
+                  'sparesRequested', 'sparesCount', 'totalMachined', 'totalOrdered', 'machinesUsed',
+                  'machiningNotes', 'requestedBy', 'requestedByName', 'requestedAt',
+                  'updatedBy', 'updatedByName', 'updatedAt'
+                ])
+                && incoming().diff(existing()).changedKeys().hasOnly([
+                  'projectId', 'subassemblyId', 'teamCode', 'createdBy', 'createdByName', 'createdAt',
+                  'name', 'partNumber', 'revision', 'quantity', 'type', 'source', 'vendor', 'manufacturer',
+                  'costsMoney', 'machines', 'materialCategory', 'materialName', 'stockShape',
+                  'dimensions', 'pictureUrl', 'drawingPdf', 'drawingPdfs', 'attachedFiles', 'identicalGroupId',
+                  'notes', 'status', 'priority', 'assignedMachinist', 'vendorLink', 'price',
+                  'sparesRequested', 'sparesCount', 'totalMachined', 'totalOrdered', 'machinesUsed',
+                  'machiningNotes', 'requestedBy', 'requestedByName', 'requestedAt',
+                  'updatedBy', 'updatedByName', 'updatedAt'
+                ])
+              )
               || (isAdmin() && !incoming().diff(existing()).affectedKeys().hasAny(['projectId', 'subassemblyId', 'teamCode', 'createdBy', 'createdAt']))
             );
           allow delete: if isVerifiedUser() && isValidId(projectId) && isValidId(subassemblyId) && isValidId(partId);

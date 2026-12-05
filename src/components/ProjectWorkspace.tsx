@@ -1509,11 +1509,87 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   // ---------------------------------------------------------------------------
   // VIEW B: INSIDE PROJECT WORKSPACE
   // ---------------------------------------------------------------------------
+  const getAllowedPartsManagerTargets = (p: AggregatedPart): PartStatus[] => {
+    if (!editable) return [];
+
+    if (p.source === 'Inventory') {
+      const targets: PartStatus[] = [];
+      if (
+        p.status === 'Obtained' ||
+        p.status === 'Not Started' ||
+        p.status === 'Denied'
+      ) {
+        targets.push('Requested');
+      }
+      if (
+        p.status !== 'Obtained' &&
+        p.sparesRequested > 0 &&
+        p.totalOrdered === 0
+      ) {
+        targets.push('Obtained');
+      }
+      return targets.filter((s) => s !== p.status);
+    }
+
+    if (p.source === 'Outsourced' && !p.costsMoney) {
+      if (
+        (
+          [
+            'Needs Drawing',
+            'Needs CAM',
+            'Ready for Machine',
+            'Shipping',
+          ] as PartStatus[]
+        ).includes(p.status)
+      ) {
+        return [];
+      }
+      return (
+        ['Not Started', 'Requested', 'In-Progress', 'Obtained'] as PartStatus[]
+      ).filter((s) => s !== p.status);
+    }
+
+    // In-House, Purchased, and Paid Outsourced can only be requested or unsent in Parts Manager
+    if (p.status === 'Not Started' || p.status === 'Denied') {
+      return ['Requested'];
+    }
+    if (p.status === 'Requested') {
+      return ['Not Started'];
+    }
+    return [];
+  };
+
   const handleKanbanDropStatus = async (
     p: AggregatedPart,
     targetStatus: PartStatus
   ) => {
     if (!editable || p.status === targetStatus) return;
+
+    const allowedTargets = getAllowedPartsManagerTargets(p);
+    if (!allowedTargets.includes(targetStatus)) {
+      if (p.source === 'Inventory') {
+        pushToast(
+          'info',
+          'In Parts Manager, Inventory parts can only request spares (drag to Requested).'
+        );
+      } else if (p.source === 'Outsourced' && !p.costsMoney) {
+        pushToast(
+          'info',
+          'Free Outsourced parts in Parts Manager only move between Not Started, Requested, In-Progress, and Obtained.'
+        );
+      } else if (p.source === 'In-House') {
+        pushToast(
+          'info',
+          'In Parts Manager, In-House parts can only be moved between Not Started and Requested. Use Machining Manager for shop-floor statuses.'
+        );
+      } else {
+        pushToast(
+          'info',
+          'In Parts Manager, paid parts can only be moved between Not Started and Requested. Use Spending Manager for Shipping, Obtained, or Denied.'
+        );
+      }
+      return;
+    }
 
     if (p.source === 'Inventory') {
       if (targetStatus === 'Requested') {
@@ -1521,16 +1597,14 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
         return;
       }
       if (
-        targetStatus !== 'Not Started' &&
-        targetStatus !== 'Obtained' &&
-        targetStatus !== 'Denied'
+        targetStatus === 'Obtained' &&
+        p.sparesRequested > 0 &&
+        p.totalOrdered === 0
       ) {
-        pushToast(
-          'info',
-          'Inventory items only move between Obtained, Not Started, and Denied — use Request Spares to order more.'
-        );
+        await handleUnsendRequest(p);
         return;
       }
+      return;
     }
 
     if (
@@ -1648,16 +1722,19 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
       {statuses.map((st) => {
         const colItems = items.filter((i) => i.status === st);
-        const isDropTarget =
+        const canDropHere =
           editable &&
           draggedKanbanPart !== null &&
-          dragOverStatus === st &&
-          draggedKanbanPart.status !== st;
+          getAllowedPartsManagerTargets(draggedKanbanPart).includes(st);
+        const isDropTarget = canDropHere && dragOverStatus === st;
         return (
           <div
             key={st}
             onDragOver={(e) => {
               if (!editable || !draggedKanbanPart) return;
+              if (!getAllowedPartsManagerTargets(draggedKanbanPart).includes(st)) {
+                return;
+              }
               e.preventDefault();
               e.dataTransfer.dropEffect = 'move';
               if (dragOverStatus !== st) setDragOverStatus(st);
@@ -1697,16 +1774,18 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                 </div>
               ) : (
                 colItems.map((p) => {
+                  const canDragCard =
+                    editable && getAllowedPartsManagerTargets(p).length > 0;
                   const isBeingDragged =
-                    editable &&
+                    canDragCard &&
                     draggedKanbanPart?.id === p.id &&
                     draggedKanbanPart?.subassemblyId === p.subassemblyId;
                   return (
                     <div
                       key={`${p.subassemblyId}-${p.id}`}
-                      draggable={editable}
+                      draggable={canDragCard}
                       onDragStart={(e) => {
-                        if (!editable) return;
+                        if (!canDragCard) return;
                         setDraggedKanbanPart(p);
                         e.dataTransfer.effectAllowed = 'move';
                         e.dataTransfer.setData('text/plain', p.id);
@@ -1716,7 +1795,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                         setDragOverStatus(null);
                       }}
                       className={`rounded-lg border p-3 space-y-2 transition-all ${
-                        editable ? 'cursor-grab active:cursor-grabbing' : ''
+                        canDragCard ? 'cursor-grab active:cursor-grabbing' : ''
                       } ${isBeingDragged ? 'opacity-45 scale-[0.98]' : ''} ${
                         editable && bulkSelectMode && selectedPartIds.includes(p.id)
                           ? 'border-red-500 bg-red-500/5 dark:bg-red-500/10'
@@ -1725,7 +1804,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-start gap-2 min-w-0">
-                          {editable ? (
+                          {canDragCard ? (
                             <GripVertical className="w-3.5 h-3.5 text-zinc-400 shrink-0 mt-0.5" />
                           ) : null}
                           {editable && bulkSelectMode ? (

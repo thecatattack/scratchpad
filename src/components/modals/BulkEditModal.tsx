@@ -390,16 +390,36 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
         }
         if (applyWorkflow) {
           if (workflowAction === 'send-request') {
-            if (part.source !== 'Inventory') {
+            if (
+              part.source !== 'Inventory' &&
+              (part.status === 'Not Started' || part.status === 'Denied')
+            ) {
               updates.status = 'Requested';
             }
           } else if (workflowAction === 'unsend-request') {
-            updates.status =
-              part.source === 'Inventory' ? 'Obtained' : 'Not Started';
-            updates.sparesRequested = 0;
+            if (part.status === 'Requested') {
+              updates.status =
+                part.source === 'Inventory' ? 'Obtained' : 'Not Started';
+              updates.sparesRequested = 0;
+            } else if (
+              part.source === 'Inventory' &&
+              part.sparesRequested > 0 &&
+              part.totalOrdered === 0
+            ) {
+              updates.status = 'Obtained';
+              updates.sparesRequested = 0;
+            }
           } else if (
             part.source === 'Outsourced' &&
             !part.costsMoney &&
+            !(
+              [
+                'Needs Drawing',
+                'Needs CAM',
+                'Ready for Machine',
+                'Shipping',
+              ] as PartStatus[]
+            ).includes(part.status) &&
             (
               ['Not Started', 'In-Progress', 'Obtained'] as PartStatus[]
             ).includes(workflowAction)

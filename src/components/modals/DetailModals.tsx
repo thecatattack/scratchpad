@@ -155,7 +155,9 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
     setSelectedFileKeys(part.attachedFiles.map((f) => f.storagePath || f.url));
     setNotesDraft(part.notes || '');
     setMachinistDraft(part.assignedMachinist || '');
-    setPriorityDraft(part.priority || 'Regular Priority');
+    setPriorityDraft(
+      PRIORITIES.includes(part.priority) ? part.priority : 'Regular Priority'
+    );
     setSparesDraft(modal.type === 'spare-edit' ? part.sparesCount : part.sparesRequested || 0);
     setLinkDraft(part.vendorLink || '');
     setPriceInput(
