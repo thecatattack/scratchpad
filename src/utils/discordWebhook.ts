@@ -5,6 +5,8 @@ export interface DiscordPurchaseRequestItem {
   partName: string;
   partNumber: string;
   revision?: string;
+  partType?: 'Custom' | 'COTS';
+  status?: string;
   subassemblyLabel?: string;
   source: 'Purchased' | 'Outsourced' | 'Inventory';
   vendorOrManufacturer?: string;
@@ -13,6 +15,7 @@ export interface DiscordPurchaseRequestItem {
   unitPrice?: number | null;
   priority: PartPriority;
   vendorLink?: string;
+  pictureUrl?: string;
   notes?: string;
 }
 

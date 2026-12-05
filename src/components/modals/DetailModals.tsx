@@ -1192,6 +1192,8 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                         partName: part.name,
                         partNumber: part.partNumber,
                         revision: part.type === 'Custom' ? part.revision : '',
+                        partType: part.type,
+                        status: 'Requested',
                         subassemblyLabel,
                         source:
                           part.source === 'Inventory' ? 'Inventory' : 'Purchased',
@@ -1201,6 +1203,7 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                         unitPrice: nextPrice,
                         priority: priorityDraft,
                         vendorLink: nextLink,
+                        pictureUrl: part.pictureUrl || '',
                         notes: nextNotes,
                       },
                     ],
@@ -1375,6 +1378,8 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                         partName: part.name,
                         partNumber: part.partNumber,
                         revision: part.type === 'Custom' ? part.revision : '',
+                        partType: part.type,
+                        status: 'Requested',
                         subassemblyLabel,
                         source: 'Outsourced',
                         vendorOrManufacturer: part.manufacturer || '',
@@ -1383,6 +1388,7 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                         unitPrice: nextPrice,
                         priority: priorityDraft,
                         vendorLink: nextLink,
+                        pictureUrl: part.pictureUrl || '',
                         notes: nextNotes,
                       },
                     ],
@@ -1702,6 +1708,14 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                           partName: part.name,
                           partNumber: part.partNumber,
                           revision: part.type === 'Custom' ? part.revision : '',
+                          partType: part.type,
+                          status:
+                            part.source === 'Inventory' &&
+                            part.status === 'Obtained' &&
+                            part.totalOrdered === 0 &&
+                            nextSpares > 0
+                              ? 'Requested'
+                              : part.status,
                           subassemblyLabel,
                           source:
                             part.source === 'Inventory'
@@ -1717,6 +1731,7 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                           unitPrice: nextPrice,
                           priority: priorityDraft,
                           vendorLink: nextLink,
+                          pictureUrl: part.pictureUrl || '',
                           notes: nextNotes,
                         },
                       ],

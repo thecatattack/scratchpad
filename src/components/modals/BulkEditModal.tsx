@@ -496,6 +496,8 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
             partName: afterSample.name,
             partNumber: afterSample.partNumber,
             revision: afterSample.type === 'Custom' ? afterSample.revision : '',
+            partType: afterSample.type,
+            status: 'Requested',
             subassemblyLabel,
             source: isPaidOutsourced ? 'Outsourced' : 'Purchased',
             vendorOrManufacturer: isPaidOutsourced
@@ -509,6 +511,7 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
             unitPrice: afterSample.price ?? null,
             priority: afterSample.priority,
             vendorLink: afterSample.vendorLink,
+            pictureUrl: afterSample.pictureUrl || '',
             notes: afterSample.notes,
           });
         }
