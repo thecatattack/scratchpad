@@ -243,6 +243,72 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidUserPreferences(data) {
+      return data.keys().hasAll([
+          'darkMode',
+          'defaultWorkspaceView',
+          'defaultQueueView',
+          'defaultProjectTab',
+          'defaultLandingMode',
+          'defaultPartPathway',
+          'defaultPartPriority',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'darkMode',
+          'defaultWorkspaceView',
+          'defaultQueueView',
+          'defaultProjectTab',
+          'defaultLandingMode',
+          'defaultPartPathway',
+          'defaultPartPriority',
+          'updatedAt'
+        ])
+        && data.darkMode is bool
+        && data.defaultWorkspaceView in ['table', 'kanban']
+        && data.defaultQueueView in ['cards', 'kanban']
+        && data.defaultProjectTab in ['bom', 'in-house', 'purchased', 'outsourced', 'spares']
+        && data.defaultLandingMode in ['modes', 'bom', 'parts-manager', 'machining', 'spending']
+        && data.defaultPartPathway in ['In-House', 'Outsourced', 'COTS']
+        && data.defaultPartPriority in ['Low Priority', 'Regular Priority', 'High Priority', 'Critical Priority']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserActivity(data, uid) {
+      return data.keys().hasAll([
+          'uid',
+          'action',
+          'targetType',
+          'targetId',
+          'targetName',
+          'projectId',
+          'projectName',
+          'summary',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'action',
+          'targetType',
+          'targetId',
+          'targetName',
+          'projectId',
+          'projectName',
+          'summary',
+          'createdAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == uid
+        && data.action in ['created', 'updated', 'requested', 'deleted', 'restored', 'settings']
+        && data.targetType in ['part', 'subassembly', 'project', 'settings', 'preferences']
+        && data.targetId is string && data.targetId.size() <= 128
+        && data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 160
+        && data.projectId is string && data.projectId.size() <= 128
+        && data.projectName is string && data.projectName.size() <= 120
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 240
+        && data.createdAt is timestamp;
+    }
+
     // Admins collection
     match /admins/{uid} {
       allow get: if isVerifiedUser() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
@@ -393,6 +459,49 @@ service cloud.firestore {
           allow delete: if isVerifiedUser() && isValidId(projectId) && isValidId(subassemblyId) && isValidId(partId);
         }
       }
+    }
+
+    // Per-user defaults & preferences (strictly owner-isolated)
+    match /users/{uid}/preferences/{prefId} {
+      allow get: if isVerifiedUser() && isValidId(uid) && request.auth.uid == uid && prefId == 'defaults';
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && prefId == 'defaults'
+        && isValidUserPreferences(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && prefId == 'defaults'
+        && isValidUserPreferences(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'darkMode',
+          'defaultWorkspaceView',
+          'defaultQueueView',
+          'defaultProjectTab',
+          'defaultLandingMode',
+          'defaultPartPathway',
+          'defaultPartPriority',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // Per-user activity log (strictly owner-isolated, immutable entries)
+    match /users/{uid}/activity/{activityId} {
+      allow get: if isVerifiedUser() && isValidId(uid) && isValidId(activityId) && request.auth.uid == uid;
+      allow list: if isVerifiedUser() && isValidId(uid) && request.auth.uid == uid;
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && isValidId(activityId)
+        && request.auth.uid == uid
+        && isValidUserActivity(incoming(), uid)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(uid) && isValidId(activityId) && request.auth.uid == uid;
     }
   }
 }

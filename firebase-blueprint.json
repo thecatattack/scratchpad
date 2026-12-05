@@ -471,6 +471,112 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Per-user workspace and UI default preferences.",
+      "type": "object",
+      "properties": {
+        "darkMode": {
+          "type": "boolean"
+        },
+        "defaultWorkspaceView": {
+          "type": "string",
+          "enum": ["table", "kanban"]
+        },
+        "defaultQueueView": {
+          "type": "string",
+          "enum": ["cards", "kanban"]
+        },
+        "defaultProjectTab": {
+          "type": "string",
+          "enum": ["bom", "in-house", "purchased", "outsourced", "spares"]
+        },
+        "defaultLandingMode": {
+          "type": "string",
+          "enum": ["modes", "bom", "parts-manager", "machining", "spending"]
+        },
+        "defaultPartPathway": {
+          "type": "string",
+          "enum": ["In-House", "Outsourced", "COTS"]
+        },
+        "defaultPartPriority": {
+          "type": "string",
+          "enum": ["Low Priority", "Regular Priority", "High Priority", "Critical Priority"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "darkMode",
+        "defaultWorkspaceView",
+        "defaultQueueView",
+        "defaultProjectTab",
+        "defaultLandingMode",
+        "defaultPartPathway",
+        "defaultPartPriority",
+        "updatedAt"
+      ]
+    },
+    "UserActivity": {
+      "title": "UserActivity",
+      "description": "Per-user activity log entry recording creates, edits, requests, deletions, and preference updates.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "action": {
+          "type": "string",
+          "enum": ["created", "updated", "requested", "deleted", "restored", "settings"]
+        },
+        "targetType": {
+          "type": "string",
+          "enum": ["part", "subassembly", "project", "settings", "preferences"]
+        },
+        "targetId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "targetName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "projectId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "projectName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "action",
+        "targetType",
+        "targetId",
+        "targetName",
+        "projectId",
+        "projectName",
+        "summary",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -497,6 +603,14 @@
     "/projects/{projectId}/subassemblies/{subassemblyId}/parts/{partId}": {
       "schema": { "$ref": "#/entities/Part" },
       "description": "Parts belonging to a subassembly."
+    },
+    "/users/{uid}/preferences/{prefId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Owner-isolated default preferences for a user (prefId == defaults)."
+    },
+    "/users/{uid}/activity/{activityId}": {
+      "schema": { "$ref": "#/entities/UserActivity" },
+      "description": "Owner-isolated immutable user activity log entries."
     }
   }
 }

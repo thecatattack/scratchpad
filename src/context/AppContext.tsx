@@ -19,7 +19,9 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -32,12 +34,17 @@ import {
   DEFAULT_CATALOG_LISTS,
   DEFAULT_MACHINES,
   DEFAULT_MODE_PASSKEYS,
+  DEFAULT_USER_PREFERENCES,
   MAX_TOTAL_STORAGE_BYTES,
   ModePasskeys,
   Part,
   Project,
   StorageUsage,
   Subassembly,
+  UserActivityAction,
+  UserActivityEntry,
+  UserActivityTargetType,
+  UserPreferences,
 } from '../types';
 import {
   OperationType,
@@ -115,6 +122,8 @@ interface AppContextValue {
   catalogLists: CatalogLists;
   modePasskeys: ModePasskeys;
   storageUsage: StorageUsage | null;
+  userPreferences: UserPreferences;
+  preferencesLoading: boolean;
   toasts: ToastMessage[];
   undoBusy: boolean;
   signInGoogle: () => Promise<void>;
@@ -124,6 +133,16 @@ interface AppContextValue {
   unlockSpending: (passkey: string) => boolean;
   unlockProjectEditor: (projectId: string, password: string) => boolean;
   toggleDarkMode: () => void;
+  saveUserPreferences: (
+    nextPrefs: Partial<UserPreferences>,
+    options?: { silent?: boolean; logChange?: boolean }
+  ) => Promise<void>;
+  fetchUserActivity: (maxEntries?: number) => Promise<UserActivityEntry[]>;
+  clearUserActivity: () => Promise<void>;
+  registerProjectMetadata: (
+    subs: Subassembly[],
+    partsMap: Record<string, Part[]>
+  ) => void;
   pushToast: (type: ToastMessage['type'], text: string) => void;
   dismissToast: (id: string) => void;
   recordUndo: (scope: UndoScope, entry: Omit<UndoEntry, 'id'>) => void;
@@ -406,6 +425,68 @@ function safeLocalSet(key: string, value: string): void {
   }
 }
 
+function prefsLocalKey(uid: string): string {
+  return `ca451_user_prefs_${uid}`;
+}
+
+function normalizeUserPreferences(
+  raw: Partial<UserPreferences> | null | undefined,
+  fallbackDarkMode = true
+): UserPreferences {
+  const workspaceViews = new Set(['table', 'kanban']);
+  const queueViews = new Set(['cards', 'kanban']);
+  const projectTabs = new Set([
+    'bom',
+    'in-house',
+    'purchased',
+    'outsourced',
+    'spares',
+  ]);
+  const landingModes = new Set([
+    'modes',
+    'bom',
+    'parts-manager',
+    'machining',
+    'spending',
+  ]);
+  const pathways = new Set(['In-House', 'Outsourced', 'COTS']);
+  const priorities = new Set([
+    'Low Priority',
+    'Regular Priority',
+    'High Priority',
+    'Critical Priority',
+  ]);
+
+  return {
+    darkMode:
+      typeof raw?.darkMode === 'boolean' ? raw.darkMode : fallbackDarkMode,
+    defaultWorkspaceView:
+      raw?.defaultWorkspaceView && workspaceViews.has(raw.defaultWorkspaceView)
+        ? raw.defaultWorkspaceView
+        : DEFAULT_USER_PREFERENCES.defaultWorkspaceView,
+    defaultQueueView:
+      raw?.defaultQueueView && queueViews.has(raw.defaultQueueView)
+        ? raw.defaultQueueView
+        : DEFAULT_USER_PREFERENCES.defaultQueueView,
+    defaultProjectTab:
+      raw?.defaultProjectTab && projectTabs.has(raw.defaultProjectTab)
+        ? raw.defaultProjectTab
+        : DEFAULT_USER_PREFERENCES.defaultProjectTab,
+    defaultLandingMode:
+      raw?.defaultLandingMode && landingModes.has(raw.defaultLandingMode)
+        ? raw.defaultLandingMode
+        : DEFAULT_USER_PREFERENCES.defaultLandingMode,
+    defaultPartPathway:
+      raw?.defaultPartPathway && pathways.has(raw.defaultPartPathway)
+        ? raw.defaultPartPathway
+        : DEFAULT_USER_PREFERENCES.defaultPartPathway,
+    defaultPartPriority:
+      raw?.defaultPartPriority && priorities.has(raw.defaultPartPriority)
+        ? raw.defaultPartPriority
+        : DEFAULT_USER_PREFERENCES.defaultPartPriority,
+  };
+}
+
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
@@ -447,6 +528,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     DEFAULT_MODE_PASSKEYS
   );
   const [storageUsage, setStorageUsage] = useState<StorageUsage | null>(null);
+  const [userPreferences, setUserPreferences] = useState<UserPreferences>(() => {
+    const saved = safeLocalGet('ca451_theme');
+    return {
+      ...DEFAULT_USER_PREFERENCES,
+      darkMode: saved ? saved === 'dark' : true,
+    };
+  });
+  const [preferencesLoading, setPreferencesLoading] = useState(false);
+  const userPreferencesRef = useRef<UserPreferences>(userPreferences);
+  userPreferencesRef.current = userPreferences;
+  const projectsRef = useRef<Project[]>(projects);
+  projectsRef.current = projects;
+  const knownSubNamesRef = useRef<
+    Map<string, { name: string; assemblyNumber: string }>
+  >(new Map());
+  const knownPartNamesRef = useRef<
+    Map<string, { name: string; partNumber: string }>
+  >(new Map());
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   type UndoStackMap = Record<UndoScope, { past: UndoEntry[]; future: UndoEntry[] }>;
@@ -589,9 +688,177 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     safeLocalSet('ca451_theme', darkMode ? 'dark' : 'light');
   }, [darkMode]);
 
+  const registerProjectMetadata = useCallback(
+    (subs: Subassembly[], partsMap: Record<string, Part[]>) => {
+      for (const s of subs) {
+        knownSubNamesRef.current.set(s.id, {
+          name: s.name,
+          assemblyNumber: s.assemblyNumber,
+        });
+      }
+      for (const partList of Object.values(partsMap)) {
+        for (const p of partList) {
+          knownPartNamesRef.current.set(p.id, {
+            name: p.name,
+            partNumber: p.partNumber,
+          });
+        }
+      }
+    },
+    []
+  );
+
+  const logUserActivity = useCallback(
+    async (entry: {
+      action: UserActivityAction;
+      targetType: UserActivityTargetType;
+      targetId?: string;
+      targetName: string;
+      projectId?: string;
+      projectName?: string;
+      summary: string;
+    }) => {
+      if (!user || !user.emailVerified) return;
+      const activityId = makeId('act');
+      const resolvedProjectId = clampUtf8((entry.projectId || '').trim(), 128);
+      const resolvedProjectName = clampUtf8(
+        (
+          entry.projectName ||
+          (resolvedProjectId
+            ? projectsRef.current.find((p) => p.id === resolvedProjectId)?.name
+            : '') ||
+          ''
+        ).trim(),
+        120
+      );
+      const payload = {
+        uid: user.uid,
+        action: entry.action,
+        targetType: entry.targetType,
+        targetId: clampUtf8((entry.targetId || '').trim(), 128),
+        targetName: clampUtf8(entry.targetName.trim() || 'Item', 160),
+        projectId: resolvedProjectId,
+        projectName: resolvedProjectName,
+        summary: clampUtf8(entry.summary.trim() || 'Updated item', 240),
+        createdAt: serverTimestamp(),
+      };
+      try {
+        await setDoc(doc(db, 'users', user.uid, 'activity', activityId), payload);
+      } catch (err) {
+        console.warn('Activity log write skipped:', err);
+      }
+    },
+    [user]
+  );
+
   const toggleDarkMode = useCallback(() => {
-    setDarkMode((prev) => !prev);
-  }, []);
+    setDarkMode((prev) => {
+      const next = !prev;
+      const updatedPrefs = { ...userPreferencesRef.current, darkMode: next };
+      userPreferencesRef.current = updatedPrefs;
+      setUserPreferences(updatedPrefs);
+      if (user && user.emailVerified) {
+        safeLocalSet(prefsLocalKey(user.uid), JSON.stringify(updatedPrefs));
+        void setDoc(doc(db, 'users', user.uid, 'preferences', 'defaults'), {
+          ...updatedPrefs,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {
+          // Non-blocking quick theme sync
+        });
+      }
+      return next;
+    });
+  }, [user]);
+
+  const saveUserPreferences = useCallback(
+    async (
+      nextPrefs: Partial<UserPreferences>,
+      options?: { silent?: boolean; logChange?: boolean }
+    ) => {
+      const merged = normalizeUserPreferences(
+        { ...userPreferencesRef.current, ...nextPrefs },
+        darkMode
+      );
+      userPreferencesRef.current = merged;
+      setUserPreferences(merged);
+      setDarkMode(merged.darkMode);
+
+      if (!user || !user.emailVerified) {
+        if (!options?.silent) {
+          pushToast('success', 'Default preferences saved locally.');
+        }
+        return;
+      }
+
+      safeLocalSet(prefsLocalKey(user.uid), JSON.stringify(merged));
+      const path = `users/${user.uid}/preferences/defaults`;
+      try {
+        await setDoc(doc(db, 'users', user.uid, 'preferences', 'defaults'), {
+          ...merged,
+          updatedAt: serverTimestamp(),
+        });
+        if (options?.logChange !== false) {
+          void logUserActivity({
+            action: 'settings',
+            targetType: 'preferences',
+            targetId: 'defaults',
+            targetName: 'Profile Defaults',
+            summary: `${merged.darkMode ? 'Dark' : 'Light'} theme · ${merged.defaultWorkspaceView} BOM · ${merged.defaultQueueView} queues`,
+          });
+        }
+        if (!options?.silent) {
+          pushToast('success', 'Default preferences saved.');
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, path);
+      }
+    },
+    [user, darkMode, pushToast, logUserActivity]
+  );
+
+  const fetchUserActivity = useCallback(
+    async (maxEntries = 100): Promise<UserActivityEntry[]> => {
+      if (!user || !user.emailVerified) return [];
+      const boundedLimit = Math.min(100, Math.max(1, Math.floor(maxEntries)));
+      const path = `users/${user.uid}/activity`;
+      try {
+        const snap = await getDocs(
+          query(
+            collection(db, 'users', user.uid, 'activity'),
+            orderBy('createdAt', 'desc'),
+            limit(boundedLimit)
+          )
+        );
+        return snap.docs.map((d) => ({
+          ...(d.data() as Omit<UserActivityEntry, 'id'>),
+          id: d.id,
+        }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.LIST, path);
+      }
+    },
+    [user]
+  );
+
+  const clearUserActivity = useCallback(async () => {
+    if (!user || !user.emailVerified) return;
+    const path = `users/${user.uid}/activity`;
+    try {
+      while (true) {
+        const snap = await getDocs(
+          query(collection(db, 'users', user.uid, 'activity'), limit(450))
+        );
+        if (snap.empty) break;
+        const batch = writeBatch(db);
+        snap.docs.forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+        if (snap.docs.length < 450) break;
+      }
+      pushToast('success', 'Activity log cleared.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, path);
+    }
+  }, [user, pushToast]);
 
   // Firebase Auth listener
   useEffect(() => {
@@ -601,6 +868,68 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     });
     return () => unsub();
   }, []);
+
+  // Load user preferences once per authenticated user session
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user || !user.emailVerified) {
+      const savedTheme = safeLocalGet('ca451_theme');
+      const fallback = {
+        ...DEFAULT_USER_PREFERENCES,
+        darkMode: savedTheme ? savedTheme === 'dark' : true,
+      };
+      setUserPreferences(fallback);
+      setPreferencesLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    const savedTheme = safeLocalGet('ca451_theme');
+    const themeFallback = savedTheme ? savedTheme === 'dark' : true;
+    const cachedRaw = safeLocalGet(prefsLocalKey(user.uid));
+    if (cachedRaw) {
+      try {
+        const cached = normalizeUserPreferences(
+          JSON.parse(cachedRaw) as Partial<UserPreferences>,
+          themeFallback
+        );
+        setUserPreferences(cached);
+        setDarkMode(cached.darkMode);
+      } catch {
+        // Ignore invalid cached JSON
+      }
+    }
+
+    setPreferencesLoading(true);
+    const prefsRef = doc(db, 'users', user.uid, 'preferences', 'defaults');
+    void getDoc(prefsRef)
+      .then((snap) => {
+        if (cancelled) return;
+        if (snap.exists()) {
+          const loaded = normalizeUserPreferences(
+            snap.data() as Partial<UserPreferences>,
+            themeFallback
+          );
+          setUserPreferences(loaded);
+          setDarkMode(loaded.darkMode);
+          safeLocalSet(prefsLocalKey(user.uid), JSON.stringify(loaded));
+        }
+        setPreferencesLoading(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setPreferencesLoading(false);
+        handleFirestoreError(
+          err,
+          OperationType.GET,
+          `users/${user.uid}/preferences/defaults`
+        );
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user]);
 
   // Live Firestore subscriptions when signed in & verified
   useEffect(() => {
@@ -892,12 +1221,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           return next;
         });
         pushToast('success', `Project "${name.trim()}" created.`);
+        void logUserActivity({
+          action: 'created',
+          targetType: 'project',
+          targetId: projectId,
+          targetName: name.trim(),
+          projectId,
+          projectName: name.trim(),
+          summary: 'Created new project',
+        });
         return projectId;
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, path);
       }
     },
-    [user, pushToast]
+    [user, pushToast, logUserActivity]
   );
 
   const updateProject = useCallback(
@@ -958,13 +1296,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         });
         if (!silent) {
           pushToast('success', `Project "${name.trim()}" updated.`);
+          void logUserActivity({
+            action: 'updated',
+            targetType: 'project',
+            targetId: projectId,
+            targetName: name.trim(),
+            projectId,
+            projectName: name.trim(),
+            summary: 'Updated project details',
+          });
         }
         return nextCoverImageUrl;
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [user, projects, pushToast]
+    [user, projects, pushToast, logUserActivity]
   );
 
   const deleteProject = useCallback(
@@ -975,6 +1322,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       const path = `projects/${projectId}`;
       const preserveStorage = Boolean(options?.preserveStorage);
       const silent = Boolean(options?.silent);
+      const deletedProjectName =
+        projectsRef.current.find((p) => p.id === projectId)?.name || projectId;
       try {
         if (!preserveStorage) {
           const projSnap = await getDoc(doc(db, 'projects', projectId));
@@ -1033,12 +1382,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
               ? 'Project and BOM deleted.'
               : 'Project, BOM data, and stored files deleted.'
           );
+          void logUserActivity({
+            action: 'deleted',
+            targetType: 'project',
+            targetId: projectId,
+            targetName: deletedProjectName,
+            projectId,
+            projectName: deletedProjectName,
+            summary: preserveStorage
+              ? 'Deleted project and BOM'
+              : 'Deleted project, BOM data, and stored files',
+          });
         }
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, path);
       }
     },
-    [pushToast]
+    [pushToast, logUserActivity]
   );
 
   const snapshotProjectTree = useCallback(
@@ -1312,11 +1672,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
             )
           );
         }
+        void logUserActivity({
+          action: 'restored',
+          targetType: 'project',
+          targetId: project.id,
+          targetName: project.name || 'Project',
+          projectId: project.id,
+          projectName: project.name || 'Project',
+          summary: `Restored project (${subassemblies.length} subassemblies)`,
+        });
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, projPath);
       }
     },
-    [user, restorePartSnapshot]
+    [user, restorePartSnapshot, logUserActivity]
   );
 
   const createSubassembly = useCallback(
@@ -1337,13 +1706,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        knownSubNamesRef.current.set(subId, {
+          name: name.trim(),
+          assemblyNumber: assemblyNumber.trim(),
+        });
         pushToast('success', `Subassembly "${name.trim()}" created.`);
+        void logUserActivity({
+          action: 'created',
+          targetType: 'subassembly',
+          targetId: subId,
+          targetName: `${assemblyNumber.trim()} · ${name.trim()}`,
+          projectId,
+          summary: 'Created subassembly',
+        });
         return subId;
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, path);
       }
     },
-    [user, pushToast]
+    [user, pushToast, logUserActivity]
   );
 
   const updateSubassembly = useCallback(
@@ -1367,14 +1748,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
             updatedAt: serverTimestamp(),
           }
         );
+        knownSubNamesRef.current.set(subassemblyId, {
+          name: name.trim(),
+          assemblyNumber: assemblyNumber.trim(),
+        });
         if (!silent) {
           pushToast('success', `Subassembly "${name.trim()}" updated.`);
+          void logUserActivity({
+            action: 'updated',
+            targetType: 'subassembly',
+            targetId: subassemblyId,
+            targetName: `${assemblyNumber.trim()} · ${name.trim()}`,
+            projectId,
+            summary: 'Updated subassembly details',
+          });
         }
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [user, pushToast]
+    [user, pushToast, logUserActivity]
   );
 
   const deleteSubassembly = useCallback(
@@ -1386,6 +1779,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       const path = `projects/${projectId}/subassemblies/${subassemblyId}`;
       const preserveStorage = Boolean(options?.preserveStorage);
       const silent = Boolean(options?.silent);
+      const knownSub = knownSubNamesRef.current.get(subassemblyId);
+      const subLabel = knownSub
+        ? `${knownSub.assemblyNumber} · ${knownSub.name}`
+        : subassemblyId;
       try {
         const partsSnap = await getDocs(
           query(
@@ -1428,12 +1825,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
               ? 'Subassembly removed.'
               : 'Subassembly and stored files deleted.'
           );
+          void logUserActivity({
+            action: 'deleted',
+            targetType: 'subassembly',
+            targetId: subassemblyId,
+            targetName: subLabel,
+            projectId,
+            summary: `Deleted subassembly (${partsSnap.docs.length} parts)`,
+          });
         }
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, path);
       }
     },
-    [pushToast]
+    [pushToast, logUserActivity]
   );
 
   const snapshotSubassemblyTree = useCallback(
@@ -1507,11 +1912,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
             )
           )
         );
+        void logUserActivity({
+          action: 'restored',
+          targetType: 'subassembly',
+          targetId: subassembly.id,
+          targetName: `${subassembly.assemblyNumber} · ${subassembly.name}`,
+          projectId,
+          summary: `Restored subassembly (${parts.length} parts)`,
+        });
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, path);
       }
     },
-    [user, restorePartSnapshot]
+    [user, restorePartSnapshot, logUserActivity]
   );
 
   const createPart = useCallback(
@@ -1547,15 +1960,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           doc(db, 'projects', projectId, 'subassemblies', subassemblyId, 'parts', partId),
           payload
         );
+        knownPartNamesRef.current.set(partId, {
+          name: partData.name,
+          partNumber: partData.partNumber,
+        });
         if (!options?.silent) {
           pushToast('success', `Added "${partData.name}" to BOM.`);
         }
+        void logUserActivity({
+          action: isImmediateRequest ? 'requested' : 'created',
+          targetType: 'part',
+          targetId: partId,
+          targetName: `${partData.partNumber} · ${partData.name}`,
+          projectId,
+          summary: isImmediateRequest
+            ? `Added & requested part (Qty ${partData.quantity})`
+            : `Added ${partData.source} part (Qty ${partData.quantity})`,
+        });
         return partId;
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, path);
       }
     },
-    [user, pushToast]
+    [user, pushToast, logUserActivity]
   );
 
   const updatePart = useCallback(
@@ -1630,8 +2057,67 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         updatedAt: serverTimestamp(),
       };
 
+      const recordPartUpdateActivity = () => {
+        const cached = knownPartNamesRef.current.get(partId);
+        const resolvedName =
+          typeof updates.name === 'string' && updates.name.trim()
+            ? updates.name.trim()
+            : cached?.name || 'Part';
+        const resolvedNumber =
+          typeof updates.partNumber === 'string' && updates.partNumber.trim()
+            ? updates.partNumber.trim()
+            : cached?.partNumber || '';
+        knownPartNamesRef.current.set(partId, {
+          name: resolvedName,
+          partNumber: resolvedNumber,
+        });
+        const targetLabel = resolvedNumber
+          ? `${resolvedNumber} · ${resolvedName}`
+          : resolvedName;
+
+        let summary = 'Updated part';
+        if (isRequesting) {
+          summary =
+            typeof updates.sparesRequested === 'number' &&
+            updates.sparesRequested > 0 &&
+            updates.status !== 'Requested'
+              ? `Requested ${updates.sparesRequested} spares`
+              : `Submitted request (${updates.status || 'Requested'})`;
+        } else if ('totalMachined' in cleanUpdates) {
+          summary = `Logged machining (${cleanUpdates.totalMachined} machined · ${updates.status || 'Updated'})`;
+        } else if ('totalOrdered' in cleanUpdates) {
+          summary = `Logged order (${cleanUpdates.totalOrdered} ordered · ${updates.status || 'Updated'})`;
+        } else if (typeof updates.status === 'string') {
+          summary = `Changed status to ${updates.status}`;
+        } else if ('drawingPdf' in cleanUpdates) {
+          summary = cleanUpdates.drawingPdf
+            ? 'Updated drawing PDF'
+            : 'Removed drawing PDF';
+        } else if ('attachedFiles' in cleanUpdates) {
+          summary = `Updated attached files (${Array.isArray(cleanUpdates.attachedFiles) ? cleanUpdates.attachedFiles.length : 0})`;
+        } else if ('notes' in cleanUpdates) {
+          summary = 'Updated part notes';
+        } else if ('pictureUrl' in cleanUpdates) {
+          summary = cleanUpdates.pictureUrl
+            ? 'Updated part picture'
+            : 'Removed part picture';
+        } else if (isFullPropertyReset) {
+          summary = 'Edited part properties';
+        }
+
+        void logUserActivity({
+          action: isRequesting ? 'requested' : 'updated',
+          targetType: 'part',
+          targetId: partId,
+          targetName: targetLabel,
+          projectId,
+          summary,
+        });
+      };
+
       try {
         await updateDoc(partRef, payload);
+        recordPartUpdateActivity();
       } catch (err) {
         const errCode = (err as { code?: string })?.code;
         const rawMsg = err instanceof Error ? err.message : String(err);
@@ -1656,6 +2142,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
                   backfill[k] = LEGACY_PART_DEFAULT_FIELDS[k];
                 }
                 await updateDoc(partRef, backfill);
+                recordPartUpdateActivity();
                 return;
               }
             }
@@ -1667,7 +2154,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [user]
+    [user, logUserActivity]
   );
 
   const deletePart = useCallback(
@@ -1680,6 +2167,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       const path = `projects/${projectId}/subassemblies/${subassemblyId}/parts/${partId}`;
       const preserveStorage = Boolean(options?.preserveStorage);
       const silent = Boolean(options?.silent);
+      const cached = knownPartNamesRef.current.get(partId);
+      let partLabel = cached
+        ? cached.partNumber
+          ? `${cached.partNumber} · ${cached.name}`
+          : cached.name
+        : partId;
       try {
         const partRef = doc(
           db,
@@ -1694,6 +2187,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           const partSnap = await getDoc(partRef);
           if (partSnap.exists()) {
             const p = partSnap.data() as Part;
+            partLabel = p.partNumber ? `${p.partNumber} · ${p.name}` : p.name;
             if (p.pictureUrl) await deleteTeamFileByUrl(p.pictureUrl);
             if (p.drawingPdf) {
               await deleteTeamFile(p.drawingPdf.storagePath, p.drawingPdf.size);
@@ -1709,12 +2203,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
             'success',
             preserveStorage ? 'Part removed from BOM.' : 'Part and stored files removed.'
           );
+          void logUserActivity({
+            action: 'deleted',
+            targetType: 'part',
+            targetId: partId,
+            targetName: partLabel,
+            projectId,
+            summary: preserveStorage
+              ? 'Removed part from BOM'
+              : 'Deleted part and stored files',
+          });
         }
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, path);
       }
     },
-    [pushToast]
+    [pushToast, logUserActivity]
   );
 
   const sanitizeSettingList = useCallback((items: string[]): string[] => {
@@ -1744,12 +2248,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         });
         if (!options?.silent) {
           pushToast('success', 'Shop machine roster updated.');
+          void logUserActivity({
+            action: 'settings',
+            targetType: 'settings',
+            targetId: 'machines',
+            targetName: 'Shop Machine Roster',
+            summary: `Updated shop machines (${clean.length})`,
+          });
         }
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, path);
       }
     },
-    [user, pushToast, sanitizeSettingList]
+    [user, pushToast, sanitizeSettingList, logUserActivity]
   );
 
   const saveCatalogLists = useCallback(
@@ -1769,12 +2280,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         });
         if (!options?.silent) {
           pushToast('success', 'Shop catalog lists updated.');
+          void logUserActivity({
+            action: 'settings',
+            targetType: 'settings',
+            targetId: 'catalog',
+            targetName: 'Catalog Lists',
+            summary: 'Updated vendors and material catalog lists',
+          });
         }
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, path);
       }
     },
-    [user, pushToast, sanitizeSettingList]
+    [user, pushToast, sanitizeSettingList, logUserActivity]
   );
 
   const saveModePasskeys = useCallback(
@@ -1798,12 +2316,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         });
         if (!options?.silent) {
           pushToast('success', 'Workspace mode passkeys updated.');
+          void logUserActivity({
+            action: 'settings',
+            targetType: 'settings',
+            targetId: 'passkeys',
+            targetName: 'Workspace Passkeys',
+            summary: 'Updated team, spending, or admin passkey',
+          });
         }
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, path);
       }
     },
-    [user, pushToast]
+    [user, pushToast, logUserActivity]
   );
 
   const updateProjectPassword = useCallback(
@@ -1818,6 +2343,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         throw new Error('Project editor password cannot be empty.');
       }
       const path = `projects/${projectId}`;
+      const projName =
+        projectsRef.current.find((p) => p.id === projectId)?.name || projectId;
       try {
         await updateDoc(doc(db, 'projects', projectId), {
           editorPassword: cleanPassword,
@@ -1825,12 +2352,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         });
         if (!options?.silent) {
           pushToast('success', 'Project editor password updated.');
+          void logUserActivity({
+            action: 'settings',
+            targetType: 'project',
+            targetId: projectId,
+            targetName: projName,
+            projectId,
+            projectName: projName,
+            summary: 'Updated project editor password',
+          });
         }
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [user, pushToast]
+    [user, pushToast, logUserActivity]
   );
 
   const recalculateStorageUsage = useCallback(async () => {
@@ -1892,10 +2428,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         updatedAt: serverTimestamp(),
       });
       pushToast('success', 'Storage usage recalculated.');
+      void logUserActivity({
+        action: 'settings',
+        targetType: 'settings',
+        targetId: 'usage',
+        targetName: 'Storage Usage Ledger',
+        summary: `Recalculated storage usage (${fileCount} files)`,
+      });
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, path);
     }
-  }, [user, pushToast]);
+  }, [user, pushToast, logUserActivity]);
 
   return (
     <AppContext.Provider
@@ -1913,6 +2456,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         catalogLists,
         modePasskeys,
         storageUsage,
+        userPreferences,
+        preferencesLoading,
         toasts,
         undoBusy,
         signInGoogle,
@@ -1922,6 +2467,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         unlockSpending,
         unlockProjectEditor,
         toggleDarkMode,
+        saveUserPreferences,
+        fetchUserActivity,
+        clearUserActivity,
+        registerProjectMetadata,
         pushToast,
         dismissToast,
         recordUndo,
@@ -1961,7 +2510,7 @@ export function useApp() {
 }
 
 export function useProjectDetails(projectId: string | null) {
-  const { user, authReady } = useApp();
+  const { user, authReady, registerProjectMetadata } = useApp();
   const [subassemblies, setSubassemblies] = useState<Subassembly[]>([]);
   const [partsBySub, setPartsBySub] = useState<Record<string, Part[]>>({});
   const [loading, setLoading] = useState<boolean>(false);
@@ -1996,6 +2545,7 @@ export function useProjectDetails(projectId: string | null) {
         }));
         list.sort((a, b) => a.assemblyNumber.localeCompare(b.assemblyNumber));
         setSubassemblies(list);
+        registerProjectMetadata(list, {});
 
         // Clean up old part listeners and attach fresh listeners per subassembly
         partUnsubs.forEach((fn) => fn());
@@ -2022,7 +2572,9 @@ export function useProjectDetails(projectId: string | null) {
                 ...(pd.data() as Omit<Part, 'id'>),
                 id: pd.id,
               }));
-              setPartsBySub({ ...nextPartsMap });
+              const mapCopy = { ...nextPartsMap };
+              setPartsBySub(mapCopy);
+              registerProjectMetadata(list, mapCopy);
               resolvedSubIds.add(sub.id);
               if (resolvedSubIds.size >= list.length) {
                 setLoading(false);
@@ -2054,7 +2606,7 @@ export function useProjectDetails(projectId: string | null) {
       unsubSubs();
       partUnsubs.forEach((fn) => fn());
     };
-  }, [authReady, user, projectId, refreshNonce]);
+  }, [authReady, user, projectId, refreshNonce, registerProjectMetadata]);
 
   const allParts = Object.values(partsBySub).flat();
 

@@ -7,6 +7,7 @@
 4. **Immutable Ownership & Timestamps**: `createdBy` must equal `request.auth.uid` on create and cannot change on update. `createdAt` must equal `request.time` on create and cannot change on update. `updatedAt` must equal `request.time` on create and update.
 5. **Strict Schema & Bounds**: All strings, numbers, booleans, enums, maps, and arrays have strict `.size()` and value limits; unknown/shadow fields are rejected via `keys().hasOnly(...)` and `affectedKeys().hasOnly(...)`.
 6. **Privilege Escalation Prevention**: Users cannot write to `/admins/{uid}` unless already an admin.
+7. **Owner-Isolated User State**: Reads and writes under `/users/{uid}/preferences/{prefId}` and `/users/{uid}/activity/{activityId}` strictly require `request.auth.uid == uid`, `isValidId(uid)`, and validated enum/size bounds.
 
 ## 2. Adversarial "Dirty Dozen" Test Payloads
 1. **Unauthenticated Read/Write**: Read `/projects` with `auth == null` -> `PERMISSION_DENIED`.

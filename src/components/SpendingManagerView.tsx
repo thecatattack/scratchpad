@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   DollarSign,
@@ -31,14 +31,25 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
   selectedProjectId,
   onSelectProject,
 }) => {
-  const { projects, projectsLoading, spendingUnlocked, unlockSpending } =
-    useApp();
+  const {
+    projects,
+    projectsLoading,
+    spendingUnlocked,
+    unlockSpending,
+    userPreferences,
+  } = useApp();
   const [passInput, setPassInput] = useState('');
   const [passError, setPassError] = useState('');
   const [selectedSubId, setSelectedSubId] = useState<'main' | string>('main');
-  const [viewMode, setViewMode] = useState<'cards' | 'kanban'>('cards');
+  const [viewMode, setViewMode] = useState<'cards' | 'kanban'>(
+    userPreferences.defaultQueueView
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [detailModal, setDetailModal] = useState<ActiveDetailModal>(null);
+
+  useEffect(() => {
+    setViewMode(userPreferences.defaultQueueView);
+  }, [userPreferences.defaultQueueView]);
 
   const selectedProject = useMemo(
     () => projects.find((p) => p.id === selectedProjectId) ?? null,

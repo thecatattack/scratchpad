@@ -53,6 +53,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
     projects,
     machines,
     catalogLists,
+    userPreferences,
     createPart,
     updatePart,
     deletePart,
@@ -94,7 +95,9 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
   const [picturePreview, setPicturePreview] = useState('');
 
   // Step 2: Pathway (COTS / In-House / Outsourced)
-  const [pathway, setPathway] = useState<'COTS' | 'In-House' | 'Outsourced'>('In-House');
+  const [pathway, setPathway] = useState<'COTS' | 'In-House' | 'Outsourced'>(
+    userPreferences.defaultPartPathway
+  );
   const [cotsPathway, setCotsPathway] = useState<'Purchased' | 'Inventory' | 'Split'>('Purchased');
   const [inventoryQty, setInventoryQty] = useState(1);
   const [sparesToPurchase, setSparesToPurchase] = useState(0);
@@ -124,7 +127,9 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
   const [identicalPartId, setIdenticalPartId] = useState('');
 
   // Step 4: Priority & Notes
-  const [priority, setPriority] = useState<PartPriority>('Regular Priority');
+  const [priority, setPriority] = useState<PartPriority>(
+    userPreferences.defaultPartPriority
+  );
   const [notes, setNotes] = useState('');
 
   const resetForm = () => {
@@ -137,7 +142,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
     setPictureUrl('');
     setPictureFile(null);
     setPicturePreview('');
-    setPathway('In-House');
+    setPathway(userPreferences.defaultPartPathway);
     setCotsPathway('Purchased');
     setInventoryQty(1);
     setSparesToPurchase(0);
@@ -161,7 +166,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
     setNewAttachmentFiles([]);
     setHasIdentical(false);
     setIdenticalPartId('');
-    setPriority('Regular Priority');
+    setPriority(userPreferences.defaultPartPriority);
     setNotes('');
   };
 

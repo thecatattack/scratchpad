@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { AppMode } from '../types';
+import { ProfileModal } from './modals/ProfileModal';
 import { ScratchpadLogo } from './ui/ScratchpadLogo';
 
 interface TopBarProps {
@@ -29,6 +30,7 @@ const MODE_LABELS: Record<AppMode, string> = {
 export const TopBar: React.FC<TopBarProps> = ({ currentMode, onNavigate }) => {
   const { darkMode, toggleDarkMode, teamUnlocked, user, signOutUser } = useApp();
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
 
   useEffect(() => {
     setAvatarFailed(false);
@@ -116,9 +118,12 @@ export const TopBar: React.FC<TopBarProps> = ({ currentMode, onNavigate }) => {
 
           {user ? (
             <div className="flex items-center gap-2 pl-1 sm:pl-2 border-l border-zinc-200 dark:border-zinc-800">
-              <div
-                title={userTitle}
-                className="flex items-center gap-2 px-2 py-1 rounded-lg bg-zinc-100/80 dark:bg-[#131317] border border-zinc-200 dark:border-zinc-800 min-w-0"
+              <button
+                type="button"
+                onClick={() => setProfileOpen(true)}
+                aria-label="Open profile, defaults, and activity log"
+                title={`${userTitle} — Profile, Defaults & Activity Log`}
+                className="flex items-center gap-2 px-2 py-1 rounded-lg bg-zinc-100/80 dark:bg-[#131317] border border-zinc-200 dark:border-zinc-800 hover:border-red-500/70 transition-colors min-w-0 cursor-pointer active:scale-[0.98]"
               >
                 {user.photoURL && !avatarFailed ? (
                   <img
@@ -140,7 +145,7 @@ export const TopBar: React.FC<TopBarProps> = ({ currentMode, onNavigate }) => {
                 <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-100 truncate max-w-[110px] sm:max-w-[160px]">
                   {userName}
                 </span>
-              </div>
+              </button>
 
               <button
                 type="button"
@@ -156,6 +161,14 @@ export const TopBar: React.FC<TopBarProps> = ({ currentMode, onNavigate }) => {
           ) : null}
         </div>
       </div>
+
+      {user ? (
+        <ProfileModal
+          open={profileOpen}
+          onClose={() => setProfileOpen(false)}
+          onNavigate={onNavigate}
+        />
+      ) : null}
     </header>
   );
 };

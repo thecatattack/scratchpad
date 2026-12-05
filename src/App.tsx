@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { useHashRoute } from './utils/hashRouter';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
@@ -11,11 +11,38 @@ import { SpendingManagerView } from './components/SpendingManagerView';
 import { AdminView } from './components/AdminView';
 
 const AppShell: React.FC = () => {
-  const { user, authReady, teamUnlocked } = useApp();
+  const { user, authReady, teamUnlocked, userPreferences, preferencesLoading } =
+    useApp();
   const { route, navigate } = useHashRoute();
+  const appliedLandingRef = useRef(false);
 
   const isGateOpen = !authReady || !user || !user.emailVerified || !teamUnlocked;
-  const activeMode = isGateOpen ? 'gate' : route.mode === 'gate' ? 'modes' : route.mode;
+
+  useEffect(() => {
+    if (isGateOpen) {
+      appliedLandingRef.current = false;
+      return;
+    }
+    if (preferencesLoading || appliedLandingRef.current) return;
+    appliedLandingRef.current = true;
+    const rawHash = window.location.hash.replace(/^#\/?/, '').trim();
+    if (!rawHash || rawHash === 'gate') {
+      if (userPreferences.defaultLandingMode !== 'modes') {
+        navigate(userPreferences.defaultLandingMode);
+      }
+    }
+  }, [
+    isGateOpen,
+    preferencesLoading,
+    userPreferences.defaultLandingMode,
+    navigate,
+  ]);
+
+  const activeMode = isGateOpen
+    ? 'gate'
+    : route.mode === 'gate'
+    ? userPreferences.defaultLandingMode
+    : route.mode;
 
   return (
     <div className="min-h-screen flex flex-col bg-zinc-50 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100">
@@ -25,8 +52,9 @@ const AppShell: React.FC = () => {
         {isGateOpen ? (
           <TeamGate
             onUnlocked={() => {
-              if (route.mode === 'gate') {
-                navigate('modes');
+              const rawHash = window.location.hash.replace(/^#\/?/, '').trim();
+              if (route.mode === 'gate' || !rawHash) {
+                navigate(userPreferences.defaultLandingMode);
               }
             }}
           />

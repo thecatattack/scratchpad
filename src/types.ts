@@ -235,3 +235,63 @@ export type AppMode =
   | 'admin';
 
 export type ProjectTab = 'bom' | 'in-house' | 'purchased' | 'outsourced' | 'spares';
+
+export type UserWorkspaceView = 'table' | 'kanban';
+export type UserQueueView = 'cards' | 'kanban';
+export type UserLandingMode =
+  | 'modes'
+  | 'bom'
+  | 'parts-manager'
+  | 'machining'
+  | 'spending';
+export type UserPathwayDefault = 'In-House' | 'Outsourced' | 'COTS';
+
+export interface UserPreferences {
+  darkMode: boolean;
+  defaultWorkspaceView: UserWorkspaceView;
+  defaultQueueView: UserQueueView;
+  defaultProjectTab: ProjectTab;
+  defaultLandingMode: UserLandingMode;
+  defaultPartPathway: UserPathwayDefault;
+  defaultPartPriority: PartPriority;
+  updatedAt?: unknown;
+}
+
+export const DEFAULT_USER_PREFERENCES: UserPreferences = {
+  darkMode: true,
+  defaultWorkspaceView: 'table',
+  defaultQueueView: 'cards',
+  defaultProjectTab: 'bom',
+  defaultLandingMode: 'modes',
+  defaultPartPathway: 'In-House',
+  defaultPartPriority: 'Regular Priority',
+};
+
+export type UserActivityAction =
+  | 'created'
+  | 'updated'
+  | 'requested'
+  | 'deleted'
+  | 'restored'
+  | 'settings';
+
+export type UserActivityTargetType =
+  | 'part'
+  | 'subassembly'
+  | 'project'
+  | 'settings'
+  | 'preferences';
+
+export interface UserActivityEntry {
+  id: string;
+  uid: string;
+  action: UserActivityAction;
+  targetType: UserActivityTargetType;
+  targetId: string;
+  targetName: string;
+  projectId: string;
+  projectName: string;
+  summary: string;
+  createdAt?: unknown;
+}
+

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   FileText,
   History,
@@ -31,11 +31,17 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
   selectedProjectId,
   onSelectProject,
 }) => {
-  const { projects, projectsLoading } = useApp();
+  const { projects, projectsLoading, userPreferences } = useApp();
   const [selectedSubId, setSelectedSubId] = useState<'main' | string>('main');
-  const [viewMode, setViewMode] = useState<'cards' | 'kanban'>('cards');
+  const [viewMode, setViewMode] = useState<'cards' | 'kanban'>(
+    userPreferences.defaultQueueView
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [detailModal, setDetailModal] = useState<ActiveDetailModal>(null);
+
+  useEffect(() => {
+    setViewMode(userPreferences.defaultQueueView);
+  }, [userPreferences.defaultQueueView]);
 
   const selectedProject = useMemo(
     () => projects.find((p) => p.id === selectedProjectId) ?? null,

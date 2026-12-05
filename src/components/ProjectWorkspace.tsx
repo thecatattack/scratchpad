@@ -61,6 +61,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     projects,
     projectsLoading,
     unlockedProjectIds,
+    userPreferences,
     unlockProjectEditor,
     createProject,
     updateProject,
@@ -116,8 +117,20 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
 
   // Active workspace selection
   const [selectedSubId, setSelectedSubId] = useState<'main' | string>('main');
-  const [activeTab, setActiveTab] = useState<ProjectTab>('bom');
-  const [viewMode, setViewMode] = useState<'table' | 'kanban'>('table');
+  const [activeTab, setActiveTab] = useState<ProjectTab>(
+    userPreferences.defaultProjectTab
+  );
+  const [viewMode, setViewMode] = useState<'table' | 'kanban'>(
+    userPreferences.defaultWorkspaceView
+  );
+
+  useEffect(() => {
+    setViewMode(userPreferences.defaultWorkspaceView);
+  }, [userPreferences.defaultWorkspaceView]);
+
+  useEffect(() => {
+    setActiveTab(userPreferences.defaultProjectTab);
+  }, [userPreferences.defaultProjectTab]);
 
   // Search & filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -1892,9 +1905,6 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               type="button"
               onClick={() => {
                 setActiveTab(tabKey);
-                if (tabKey === 'bom' || tabKey === 'spares') {
-                  setViewMode('table');
-                }
               }}
               className={`px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-all ${
                 activeTab === tabKey
