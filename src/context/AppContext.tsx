@@ -13,9 +13,9 @@ import {
   signOut,
 } from 'firebase/auth';
 import {
+  Timestamp,
   collection,
   deleteDoc,
-  deleteField,
   doc,
   getDoc,
   getDocFromServer,
@@ -543,13 +543,8 @@ const ALLOWED_PART_DOC_KEYS = new Set([
   'updatedAt',
 ]);
 
-function isFirestoreTimestampLike(val: unknown): boolean {
-  if (!val || typeof val !== 'object') return false;
-  const v = val as { toMillis?: unknown; seconds?: unknown; nanoseconds?: unknown };
-  return (
-    typeof v.toMillis === 'function' ||
-    (typeof v.seconds === 'number' && typeof v.nanoseconds === 'number')
-  );
+function isRealFirestoreTimestamp(val: unknown): val is Timestamp {
+  return val instanceof Timestamp;
 }
 
 function isPermDeniedError(err: unknown): boolean {
@@ -562,209 +557,229 @@ function isPermDeniedError(err: unknown): boolean {
   );
 }
 
-function buildPartRepairPayload(
+function summarizeDocForDiagnostic(data: Record<string, unknown>): Record<string, unknown> {
+  const summary: Record<string, unknown> = {};
+  const unknownKeys: string[] = [];
+  for (const [k, v] of Object.entries(data)) {
+    if (!ALLOWED_PART_DOC_KEYS.has(k)) {
+      unknownKeys.push(k);
+      continue;
+    }
+    if (v === null) summary[k] = 'null';
+    else if (v instanceof Timestamp) summary[k] = 'Timestamp';
+    else if (Array.isArray(v)) summary[k] = `Array(${v.length})`;
+    else if (typeof v === 'object') summary[k] = `Object(${Object.keys(v as object).join(',')})`;
+    else if (typeof v === 'string') summary[k] = `string(${v.length})`;
+    else summary[k] = `${typeof v}(${String(v)})`;
+  }
+  if (unknownKeys.length > 0) summary._unknownKeys = unknownKeys;
+  return summary;
+}
+
+function buildSanitizedFullPartDoc(
   existing: Record<string, unknown>,
   intendedPayload: Record<string, unknown>,
   projectId: string,
   subassemblyId: string,
-  actorUid: string
+  actorUid: string,
+  actorLabel: string
 ): Record<string, unknown> {
   const merged: Record<string, unknown> = { ...existing, ...intendedPayload };
-  const repair: Record<string, unknown> = { ...intendedPayload };
 
-  // Remove any unknown deprecated keys that fail incoming().keys().hasOnly(...)
-  for (const k of Object.keys(existing)) {
-    if (!ALLOWED_PART_DOC_KEYS.has(k)) {
-      repair[k] = deleteField();
-    }
-  }
-
-  // Repair immutable identifiers only if missing or invalid on the stored document
-  if (existing.projectId !== projectId) repair.projectId = projectId;
-  if (existing.subassemblyId !== subassemblyId) repair.subassemblyId = subassemblyId;
-  if (existing.teamCode !== 'FRC451') repair.teamCode = 'FRC451';
-  if (
-    typeof existing.createdBy !== 'string' ||
-    existing.createdBy.length > 128
-  ) {
-    repair.createdBy = actorUid;
-  }
-  if (!isFirestoreTimestampLike(existing.createdAt)) {
-    repair.createdAt = serverTimestamp();
-  }
-
-  const ensureString = (key: string, maxBytes: number, fallback = '') => {
-    if (key in intendedPayload) return;
+  const cleanStr = (key: string, maxBytes: number, fallback = ''): string => {
     const raw = merged[key];
-    if (typeof raw !== 'string') {
-      repair[key] = clampUtf8(fallback, maxBytes);
-      return;
-    }
+    if (typeof raw !== 'string') return clampUtf8(fallback, maxBytes);
     const clamped = clampUtf8(raw, maxBytes);
-    if (clamped !== raw || (fallback && clamped.length === 0)) {
-      repair[key] = clamped.length > 0 ? clamped : clampUtf8(fallback, maxBytes);
-    }
+    return fallback && clamped.length === 0
+      ? clampUtf8(fallback, maxBytes)
+      : clamped;
   };
 
-  ensureString('name', 120, 'Part');
-  ensureString('partNumber', 60, 'PN-000');
-  if (!('revision' in intendedPayload) && 'revision' in existing && existing.revision !== null) {
-    ensureString('revision', 20, '');
-  }
-  ensureString('vendor', 80, '');
-  ensureString('manufacturer', 80, '');
-  ensureString('materialName', 80, '');
-  ensureString('pictureUrl', 2000, '');
-  ensureString('identicalGroupId', 128, '');
-  ensureString('notes', 2000, '');
-  ensureString('assignedMachinist', 80, '');
-  ensureString('vendorLink', 1000, '');
-  if (!('machiningNotes' in intendedPayload) && 'machiningNotes' in existing && existing.machiningNotes !== null) {
-    ensureString('machiningNotes', 1000, '');
-  }
-  if (!('createdByName' in intendedPayload) && 'createdByName' in existing && existing.createdByName !== null) {
-    ensureString('createdByName', 120, '');
-  }
-  if (!('requestedBy' in intendedPayload) && 'requestedBy' in existing && existing.requestedBy !== null) {
-    ensureString('requestedBy', 128, '');
-  }
-  if (!('requestedByName' in intendedPayload) && 'requestedByName' in existing && existing.requestedByName !== null) {
-    ensureString('requestedByName', 120, '');
-  }
-
-  const clampNum = (
+  const cleanInt = (
     key: string,
     min: number,
     max: number,
     fallback: number
-  ) => {
-    if (key in intendedPayload) return;
+  ): number => {
     const raw = merged[key];
-    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < min || raw > max) {
-      const coerced = typeof raw === 'number' && Number.isFinite(raw) ? raw : Number(raw);
-      repair[key] = Number.isFinite(coerced)
-        ? Math.max(min, Math.min(max, Math.round(coerced)))
-        : fallback;
-    }
+    const num = typeof raw === 'number' ? raw : Number(raw);
+    if (!Number.isFinite(num)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(num)));
   };
 
-  clampNum('quantity', 1, 100000, 1);
-  clampNum('sparesRequested', 0, 10000, 0);
-  clampNum('sparesCount', 0, 10000, 0);
-  clampNum('totalMachined', 0, 100000, 0);
-  clampNum('totalOrdered', 0, 100000, 0);
+  const rawSource = String(merged.source ?? '');
+  const source = VALID_PART_SOURCES.has(rawSource)
+    ? rawSource
+    : merged.type === 'COTS'
+    ? 'Purchased'
+    : 'In-House';
 
-  if (!('costsMoney' in intendedPayload) && typeof merged.costsMoney !== 'boolean') {
-    repair.costsMoney = Boolean(merged.costsMoney);
-  }
+  const rawType = String(merged.type ?? '');
+  const type = VALID_PART_TYPES.has(rawType)
+    ? rawType
+    : source === 'Purchased' || source === 'Inventory'
+    ? 'COTS'
+    : 'Custom';
 
-  if (!('source' in intendedPayload) && !VALID_PART_SOURCES.has(String(merged.source))) {
-    repair.source = merged.type === 'COTS' ? 'Purchased' : 'In-House';
-  }
-  const effectiveSource = String(repair.source ?? merged.source);
-  if (!('type' in intendedPayload) && !VALID_PART_TYPES.has(String(merged.type))) {
-    repair.type =
-      effectiveSource === 'Purchased' || effectiveSource === 'Inventory'
-        ? 'COTS'
-        : 'Custom';
-  }
+  const status = VALID_PART_STATUSES.has(String(merged.status ?? ''))
+    ? String(merged.status)
+    : 'Not Started';
 
-  if (!('status' in intendedPayload) && !VALID_PART_STATUSES.has(String(merged.status))) {
-    repair.status = 'Not Started';
-  }
-  if (!('priority' in intendedPayload) && !VALID_PART_PRIORITIES.has(String(merged.priority))) {
-    repair.priority = 'Regular Priority';
-  }
+  const priority = VALID_PART_PRIORITIES.has(String(merged.priority ?? ''))
+    ? String(merged.priority)
+    : 'Regular Priority';
+
+  const materialCategory = VALID_MATERIAL_CATEGORIES.has(
+    String(merged.materialCategory ?? '')
+  )
+    ? String(merged.materialCategory)
+    : '';
+
+  const stockShape = VALID_STOCK_SHAPES.has(String(merged.stockShape ?? ''))
+    ? String(merged.stockShape)
+    : '';
+
+  const machines = Array.isArray(merged.machines)
+    ? merged.machines
+        .slice(0, 25)
+        .filter((m): m is string => typeof m === 'string')
+        .map((m) => clampUtf8(m, 60))
+    : [];
+
+  const machinesUsed = Array.isArray(merged.machinesUsed)
+    ? merged.machinesUsed
+        .slice(0, 25)
+        .filter((m): m is string => typeof m === 'string')
+        .map((m) => clampUtf8(m, 60))
+    : [];
+
+  const allowedDimKeys = new Set([
+    'length',
+    'width',
+    'height',
+    'thickness',
+    'innerDiameter',
+    'outerDiameter',
+  ]);
+  const dimensions: Record<string, string> = {};
   if (
-    !('materialCategory' in intendedPayload) &&
-    !VALID_MATERIAL_CATEGORIES.has(String(merged.materialCategory))
+    merged.dimensions &&
+    typeof merged.dimensions === 'object' &&
+    !Array.isArray(merged.dimensions)
   ) {
-    repair.materialCategory = '';
-  }
-  if (!('stockShape' in intendedPayload) && !VALID_STOCK_SHAPES.has(String(merged.stockShape))) {
-    repair.stockShape = '';
-  }
-
-  if (!('machines' in intendedPayload)) {
-    const rawMachines = Array.isArray(merged.machines) ? merged.machines : [];
-    repair.machines = rawMachines
-      .slice(0, 25)
-      .filter((m): m is string => typeof m === 'string')
-      .map((m) => clampUtf8(m, 60));
-  }
-  if (!('machinesUsed' in intendedPayload)) {
-    const rawUsed = Array.isArray(merged.machinesUsed) ? merged.machinesUsed : [];
-    repair.machinesUsed = rawUsed
-      .slice(0, 25)
-      .filter((m): m is string => typeof m === 'string')
-      .map((m) => clampUtf8(m, 60));
-  }
-
-  if (!('dimensions' in intendedPayload)) {
-    const allowedDimKeys = new Set([
-      'length',
-      'width',
-      'height',
-      'thickness',
-      'innerDiameter',
-      'outerDiameter',
-    ]);
-    const cleanDims: Record<string, string> = {};
-    if (merged.dimensions && typeof merged.dimensions === 'object' && !Array.isArray(merged.dimensions)) {
-      for (const [k, v] of Object.entries(merged.dimensions as Record<string, unknown>)) {
-        if (allowedDimKeys.has(k) && v !== null && v !== undefined) {
-          const str = typeof v === 'string' ? v : String(v);
-          cleanDims[k] = clampUtf8(str, 30);
-        }
+    for (const [k, v] of Object.entries(
+      merged.dimensions as Record<string, unknown>
+    )) {
+      if (allowedDimKeys.has(k) && v !== null && v !== undefined) {
+        const str = typeof v === 'string' ? v : String(v);
+        dimensions[k] = clampUtf8(str, 30);
       }
     }
-    repair.dimensions = cleanDims;
   }
 
-  if (!('drawingPdf' in intendedPayload)) {
-    repair.drawingPdf =
-      merged.drawingPdf === null || merged.drawingPdf === undefined
-        ? null
-        : sanitizeStoredFileRefInternal(merged.drawingPdf, true);
-  }
-  if (!('drawingPdfs' in intendedPayload)) {
-    const rawList = Array.isArray(merged.drawingPdfs) ? merged.drawingPdfs : [];
-    repair.drawingPdfs = rawList
-      .slice(0, 15)
-      .map((f) => sanitizeStoredFileRefInternal(f, true))
-      .filter((f): f is Record<string, unknown> => f !== null);
-  }
-  if (!('attachedFiles' in intendedPayload)) {
-    const rawFiles = Array.isArray(merged.attachedFiles) ? merged.attachedFiles : [];
-    repair.attachedFiles = rawFiles
-      .slice(0, 15)
-      .map((f) => sanitizeStoredFileRefInternal(f, true))
-      .filter((f): f is Record<string, unknown> => f !== null);
-  }
+  const drawingPdfs = Array.isArray(merged.drawingPdfs)
+    ? merged.drawingPdfs
+        .slice(0, 15)
+        .map((f) => sanitizeStoredFileRefInternal(f, true))
+        .filter((f): f is Record<string, unknown> => f !== null)
+    : [];
 
-  if (!('price' in intendedPayload) && 'price' in merged && merged.price !== null) {
-    if (
-      typeof merged.price !== 'number' ||
-      !Number.isFinite(merged.price) ||
-      merged.price < 0 ||
-      merged.price > 1000000
-    ) {
-      repair.price = null;
-    }
-  }
+  const drawingPdf =
+    merged.drawingPdf === null || merged.drawingPdf === undefined
+      ? drawingPdfs[0] ?? null
+      : sanitizeStoredFileRefInternal(merged.drawingPdf, true) ??
+        drawingPdfs[0] ??
+        null;
 
+  const attachedFiles = Array.isArray(merged.attachedFiles)
+    ? merged.attachedFiles
+        .slice(0, 15)
+        .map((f) => sanitizeStoredFileRefInternal(f, true))
+        .filter((f): f is Record<string, unknown> => f !== null)
+    : [];
+
+  let price: number | null = null;
   if (
-    !('requestedAt' in intendedPayload) &&
-    'requestedAt' in existing &&
-    existing.requestedAt !== null &&
-    !isFirestoreTimestampLike(existing.requestedAt)
+    typeof merged.price === 'number' &&
+    Number.isFinite(merged.price) &&
+    merged.price >= 0 &&
+    merged.price <= 1000000
   ) {
-    repair.requestedAt = null;
-    repair.requestedBy = '';
-    repair.requestedByName = '';
+    price = Math.round(merged.price * 100) / 100;
   }
 
-  return repair;
+  const createdBy =
+    typeof existing.createdBy === 'string' &&
+    [...existing.createdBy].length <= 128
+      ? existing.createdBy
+      : actorUid;
+
+  const createdAt = isRealFirestoreTimestamp(existing.createdAt)
+    ? existing.createdAt
+    : serverTimestamp();
+
+  const hasIntendedRequestedAt = 'requestedAt' in intendedPayload;
+  let requestedAt: unknown = null;
+  let requestedBy = '';
+  let requestedByName = '';
+
+  if (hasIntendedRequestedAt) {
+    requestedAt = intendedPayload.requestedAt ?? null;
+    if (requestedAt !== null) {
+      requestedBy = cleanStr('requestedBy', 128, actorUid);
+      requestedByName = cleanStr('requestedByName', 120, actorLabel);
+    }
+  } else if (isRealFirestoreTimestamp(existing.requestedAt)) {
+    requestedAt = existing.requestedAt;
+    requestedBy = cleanStr('requestedBy', 128, '');
+    requestedByName = cleanStr('requestedByName', 120, '');
+  }
+
+  return {
+    projectId,
+    subassemblyId,
+    teamCode: 'FRC451',
+    name: cleanStr('name', 120, 'Part'),
+    partNumber: cleanStr('partNumber', 60, 'PN-000'),
+    revision: cleanStr('revision', 20, ''),
+    quantity: cleanInt('quantity', 1, 100000, 1),
+    type,
+    source,
+    vendor: cleanStr('vendor', 80, ''),
+    manufacturer: cleanStr('manufacturer', 80, ''),
+    costsMoney: Boolean(merged.costsMoney),
+    machines,
+    materialCategory,
+    materialName: cleanStr('materialName', 80, ''),
+    stockShape,
+    dimensions,
+    pictureUrl: cleanStr('pictureUrl', 2000, ''),
+    drawingPdf,
+    drawingPdfs,
+    attachedFiles,
+    identicalGroupId: cleanStr('identicalGroupId', 128, ''),
+    notes: cleanStr('notes', 2000, ''),
+    status,
+    priority,
+    assignedMachinist: cleanStr('assignedMachinist', 80, ''),
+    vendorLink: cleanStr('vendorLink', 1000, ''),
+    price,
+    sparesRequested: cleanInt('sparesRequested', 0, 10000, 0),
+    sparesCount: cleanInt('sparesCount', 0, 10000, 0),
+    totalMachined: cleanInt('totalMachined', 0, 100000, 0),
+    totalOrdered: cleanInt('totalOrdered', 0, 100000, 0),
+    machinesUsed,
+    machiningNotes: cleanStr('machiningNotes', 1000, ''),
+    createdBy,
+    createdByName: cleanStr('createdByName', 120, ''),
+    updatedBy: actorUid,
+    updatedByName: clampUtf8(actorLabel, 120),
+    requestedBy,
+    requestedByName,
+    requestedAt,
+    createdAt,
+    updatedAt: serverTimestamp(),
+  };
 }
 
 function safeSessionGet(key: string): string | null {
@@ -2158,18 +2173,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           try {
             const snap = await getDocFromServer(partRef).catch(() => getDoc(partRef));
             if (snap.exists()) {
-              const repairPayload = buildPartRepairPayload(
-                snap.data() as Record<string, unknown>,
+              const existingData = snap.data() as Record<string, unknown>;
+              const fullDoc = buildSanitizedFullPartDoc(
+                existingData,
                 payload,
                 projectId,
                 subassemblyId,
-                user.uid
+                user.uid,
+                actorLabel
               );
-              await updateDoc(partRef, repairPayload);
+              await setDoc(partRef, fullDoc);
               return;
             }
-          } catch {
-            // Fall through to structured Firestore error handler
+            console.error('Part document does not exist during restorePartSnapshot:', path);
+          } catch (retryErr) {
+            console.error(
+              'Part repair setDoc failed during restorePartSnapshot:',
+              path,
+              retryErr
+            );
+            handleFirestoreError(retryErr, OperationType.UPDATE, path);
           }
         }
         handleFirestoreError(err, OperationType.UPDATE, path);
@@ -2838,19 +2861,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           try {
             const snap = await getDocFromServer(partRef).catch(() => getDoc(partRef));
             if (snap.exists()) {
-              const repairPayload = buildPartRepairPayload(
-                snap.data() as Record<string, unknown>,
+              const existingData = snap.data() as Record<string, unknown>;
+              const fullDoc = buildSanitizedFullPartDoc(
+                existingData,
                 payload,
                 projectId,
                 subassemblyId,
-                user.uid
+                user.uid,
+                actorLabel
               );
-              await updateDoc(partRef, repairPayload);
+              await setDoc(partRef, fullDoc);
               recordPartUpdateActivity();
               return;
             }
-          } catch {
-            // Fall through to structured Firestore error handler
+            console.error('Part document does not exist during updatePart:', path);
+          } catch (retryErr) {
+            try {
+              const snapCheck = await getDoc(partRef).catch(() => null);
+              if (snapCheck?.exists()) {
+                console.error(
+                  'Part repair setDoc failed; existing doc shape:',
+                  JSON.stringify(
+                    summarizeDocForDiagnostic(snapCheck.data() as Record<string, unknown>)
+                  )
+                );
+              }
+            } catch {
+              // Ignore secondary diagnostic error
+            }
+            handleFirestoreError(retryErr, OperationType.UPDATE, path);
           }
         }
 
