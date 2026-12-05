@@ -35,11 +35,13 @@ import {
   DEFAULT_MACHINES,
   DEFAULT_MODE_PASSKEYS,
   DEFAULT_USER_PREFERENCES,
+  MAIN_BOM_SUBASSEMBLY_ID,
   MAX_TOTAL_STORAGE_BYTES,
   ModePasskeys,
   Part,
   Project,
   StorageUsage,
+  StoredFileRef,
   Subassembly,
   UserActivityAction,
   UserActivityEntry,
@@ -57,6 +59,7 @@ import {
   handleFirestoreError,
   uploadTeamFile,
 } from '../firebase';
+import { getPartDrawingPdfs } from '../utils/bomAggregator';
 
 export interface ToastMessage {
   id: string;
@@ -80,8 +83,9 @@ export interface ProjectTreeSnapshot {
 }
 
 export interface SubassemblyTreeSnapshot {
-  subassembly: Subassembly;
-  parts: Part[];
+  rootId: string;
+  subassemblies: Subassembly[];
+  partsBySub: Record<string, Part[]>;
 }
 
 export interface UndoStateSnapshot {
@@ -152,6 +156,9 @@ interface AppContextValue {
   createProject: (input: {
     name: string;
     description?: string;
+    mainBomName?: string;
+    mainBomNumber?: string;
+    mainBomDescription?: string;
     editorPassword: string;
     coverImageFile?: File | null;
   }) => Promise<string>;
@@ -160,6 +167,9 @@ interface AppContextValue {
     input: {
       name: string;
       description?: string;
+      mainBomName?: string;
+      mainBomNumber?: string;
+      mainBomDescription?: string;
       editorPassword: string;
       coverImageFile?: File | null;
       removeCoverImage?: boolean;
@@ -168,6 +178,16 @@ interface AppContextValue {
       silent?: boolean;
     }
   ) => Promise<string>;
+  updateMainBomMeta: (
+    projectId: string,
+    input: {
+      mainBomName?: string;
+      mainBomNumber?: string;
+      mainBomDescription?: string;
+      mainBomDrawingPdfs?: StoredFileRef[];
+      silent?: boolean;
+    }
+  ) => Promise<void>;
   deleteProject: (
     projectId: string,
     options?: { preserveStorage?: boolean; silent?: boolean }
@@ -176,12 +196,25 @@ interface AppContextValue {
   restoreProjectTree: (snapshot: ProjectTreeSnapshot) => Promise<void>;
   createSubassembly: (
     projectId: string,
-    input: { name: string; assemblyNumber: string }
+    input: {
+      name: string;
+      assemblyNumber: string;
+      parentSubassemblyId?: string;
+      description?: string;
+      drawingPdfs?: StoredFileRef[];
+    }
   ) => Promise<string>;
   updateSubassembly: (
     projectId: string,
     subassemblyId: string,
-    input: { name: string; assemblyNumber: string; silent?: boolean }
+    input: {
+      name?: string;
+      assemblyNumber?: string;
+      parentSubassemblyId?: string;
+      description?: string;
+      drawingPdfs?: StoredFileRef[];
+      silent?: boolean;
+    }
   ) => Promise<void>;
   deleteSubassembly: (
     projectId: string,
@@ -258,6 +291,27 @@ function clampUtf8(value: string, maxBytes: number): string {
     out += ch;
   }
   return out;
+}
+
+function collectDescendantIds(
+  rootId: string,
+  allSubs: Subassembly[]
+): string[] {
+  const result: string[] = [];
+  const visited = new Set<string>();
+  const queue: string[] = [rootId];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (visited.has(current)) continue;
+    visited.add(current);
+    result.push(current);
+    for (const sub of allSubs) {
+      if ((sub.parentSubassemblyId || '') === current && !visited.has(sub.id)) {
+        queue.push(sub.id);
+      }
+    }
+  }
+  return result;
 }
 
 function getUserActorLabel(u: User | null): string {
@@ -343,6 +397,14 @@ function sanitizePartFields(input: Record<string, unknown>): Record<string, unkn
   if ('drawingPdf' in out) {
     out.drawingPdf = out.drawingPdf === null ? null : sanitizeStoredFileRef(out.drawingPdf);
   }
+  if ('drawingPdfs' in out) {
+    out.drawingPdfs = Array.isArray(out.drawingPdfs)
+      ? out.drawingPdfs
+          .slice(0, 15)
+          .map(sanitizeStoredFileRef)
+          .filter((f): f is Record<string, unknown> => f !== null)
+      : [];
+  }
   if (Array.isArray(out.attachedFiles)) {
     out.attachedFiles = out.attachedFiles
       .slice(0, 15)
@@ -373,6 +435,7 @@ const LEGACY_PART_DEFAULT_FIELDS: Record<string, unknown> = {
   dimensions: {},
   pictureUrl: '',
   drawingPdf: null,
+  drawingPdfs: [],
   attachedFiles: [],
   identicalGroupId: '',
   notes: '',
@@ -1185,11 +1248,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     async ({
       name,
       description,
+      mainBomName,
+      mainBomNumber,
+      mainBomDescription,
       editorPassword,
       coverImageFile,
     }: {
       name: string;
       description?: string;
+      mainBomName?: string;
+      mainBomNumber?: string;
+      mainBomDescription?: string;
       editorPassword: string;
       coverImageFile?: File | null;
     }) => {
@@ -1209,6 +1278,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           teamCode: 'FRC451',
           name: name.trim().slice(0, 100),
           description: (description || '').trim().slice(0, 500),
+          mainBomName: (mainBomName || 'Main BOM').trim().slice(0, 100) || 'Main BOM',
+          mainBomNumber: (mainBomNumber || '').trim().slice(0, 40),
+          mainBomDescription: (mainBomDescription || '').trim().slice(0, 500),
+          mainBomDrawingPdfs: [],
           coverImageUrl,
           editorPassword: editorPassword.trim().slice(0, 64),
           createdBy: user.uid,
@@ -1244,6 +1317,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       {
         name,
         description,
+        mainBomName,
+        mainBomNumber,
+        mainBomDescription,
         editorPassword,
         coverImageFile,
         removeCoverImage,
@@ -1253,6 +1329,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       }: {
         name: string;
         description?: string;
+        mainBomName?: string;
+        mainBomNumber?: string;
+        mainBomDescription?: string;
         editorPassword: string;
         coverImageFile?: File | null;
         removeCoverImage?: boolean;
@@ -1286,14 +1365,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         nextCoverImageUrl = '';
       }
 
+      const updatePayload: Record<string, unknown> = {
+        name: name.trim().slice(0, 100),
+        description: (description || '').trim().slice(0, 500),
+        coverImageUrl: nextCoverImageUrl,
+        editorPassword: editorPassword.trim().slice(0, 64),
+        updatedAt: serverTimestamp(),
+      };
+      if (mainBomName !== undefined) {
+        updatePayload.mainBomName =
+          mainBomName.trim().slice(0, 100) || 'Main BOM';
+      }
+      if (mainBomNumber !== undefined) {
+        updatePayload.mainBomNumber = mainBomNumber.trim().slice(0, 40);
+      }
+      if (mainBomDescription !== undefined) {
+        updatePayload.mainBomDescription = mainBomDescription.trim().slice(0, 500);
+      }
+
       try {
-        await updateDoc(doc(db, 'projects', projectId), {
-          name: name.trim().slice(0, 100),
-          description: (description || '').trim().slice(0, 500),
-          coverImageUrl: nextCoverImageUrl,
-          editorPassword: editorPassword.trim().slice(0, 64),
-          updatedAt: serverTimestamp(),
-        });
+        await updateDoc(doc(db, 'projects', projectId), updatePayload);
         if (!silent) {
           pushToast('success', `Project "${name.trim()}" updated.`);
           void logUserActivity({
@@ -1314,6 +1405,86 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     [user, projects, pushToast, logUserActivity]
   );
 
+  const updateMainBomMeta = useCallback(
+    async (
+      projectId: string,
+      {
+        mainBomName,
+        mainBomNumber,
+        mainBomDescription,
+        mainBomDrawingPdfs,
+        silent = false,
+      }: {
+        mainBomName?: string;
+        mainBomNumber?: string;
+        mainBomDescription?: string;
+        mainBomDrawingPdfs?: StoredFileRef[];
+        silent?: boolean;
+      }
+    ) => {
+      if (!user) throw new Error('Must be signed in.');
+      const path = `projects/${projectId}`;
+      const existingProj = projectsRef.current.find((p) => p.id === projectId);
+      const projName = existingProj?.name || projectId;
+      const cleanName =
+        mainBomName !== undefined
+          ? mainBomName.trim().slice(0, 100) || 'Main BOM'
+          : existingProj?.mainBomName || 'Main BOM';
+      const cleanNumber =
+        mainBomNumber !== undefined
+          ? mainBomNumber.trim().slice(0, 40)
+          : existingProj?.mainBomNumber || '';
+
+      const updatePayload: Record<string, unknown> = {
+        updatedAt: serverTimestamp(),
+      };
+      if (mainBomName !== undefined) updatePayload.mainBomName = cleanName;
+      if (mainBomNumber !== undefined) updatePayload.mainBomNumber = cleanNumber;
+      if (mainBomDescription !== undefined) {
+        updatePayload.mainBomDescription = mainBomDescription.trim().slice(0, 500);
+      }
+      if (mainBomDrawingPdfs !== undefined) {
+        updatePayload.mainBomDrawingPdfs = mainBomDrawingPdfs
+          .slice(0, 15)
+          .map(sanitizeStoredFileRef)
+          .filter((f): f is Record<string, unknown> => f !== null);
+      }
+
+      try {
+        await updateDoc(doc(db, 'projects', projectId), updatePayload);
+        if (!silent) {
+          pushToast(
+            'success',
+            mainBomDrawingPdfs !== undefined &&
+              mainBomName === undefined &&
+              mainBomDescription === undefined
+              ? 'Main BOM drawing PDFs updated.'
+              : cleanNumber
+              ? `Main BOM updated (${cleanNumber} · ${cleanName}).`
+              : `Main BOM "${cleanName}" updated.`
+          );
+          void logUserActivity({
+            action: 'updated',
+            targetType: 'project',
+            targetId: projectId,
+            targetName: cleanNumber ? `${cleanNumber} · ${cleanName}` : cleanName,
+            projectId,
+            projectName: projName,
+            summary:
+              mainBomDrawingPdfs !== undefined &&
+              mainBomName === undefined &&
+              mainBomDescription === undefined
+                ? 'Updated Main BOM drawing PDFs'
+                : 'Updated Main BOM details',
+          });
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [user, pushToast, logUserActivity]
+  );
+
   const deleteProject = useCallback(
     async (
       projectId: string,
@@ -1332,6 +1503,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
             if (projData.coverImageUrl) {
               await deleteTeamFileByUrl(projData.coverImageUrl);
             }
+            for (const pdf of projData.mainBomDrawingPdfs || []) {
+              await deleteTeamFile(pdf.storagePath, pdf.size);
+            }
           }
         }
         const subsSnap = await getDocs(
@@ -1340,7 +1514,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
             where('teamCode', '==', 'FRC451')
           )
         );
-        for (const subDoc of subsSnap.docs) {
+        if (!preserveStorage) {
+          for (const subDoc of subsSnap.docs) {
+            const subData = subDoc.data() as Subassembly;
+            for (const pdf of subData.drawingPdfs || []) {
+              await deleteTeamFile(pdf.storagePath, pdf.size);
+            }
+          }
+        }
+        const subIdsToClear = [
+          MAIN_BOM_SUBASSEMBLY_ID,
+          ...subsSnap.docs.map((d) => d.id),
+        ];
+        for (const subId of subIdsToClear) {
           const partsSnap = await getDocs(
             query(
               collection(
@@ -1348,7 +1534,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
                 'projects',
                 projectId,
                 'subassemblies',
-                subDoc.id,
+                subId,
                 'parts'
               ),
               where('teamCode', '==', 'FRC451')
@@ -1358,8 +1544,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
             for (const partDoc of partsSnap.docs) {
               const p = partDoc.data() as Part;
               if (p.pictureUrl) await deleteTeamFileByUrl(p.pictureUrl);
-              if (p.drawingPdf) {
-                await deleteTeamFile(p.drawingPdf.storagePath, p.drawingPdf.size);
+              for (const pdf of getPartDrawingPdfs(p)) {
+                await deleteTeamFile(pdf.storagePath, pdf.size);
               }
               for (const f of p.attachedFiles || []) {
                 await deleteTeamFile(f.storagePath, f.size);
@@ -1372,6 +1558,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
             partRefs.slice(i, i + 450).forEach((r) => batch.delete(r));
             await batch.commit();
           }
+        }
+        for (const subDoc of subsSnap.docs) {
           await deleteDoc(subDoc.ref);
         }
         await deleteDoc(doc(db, 'projects', projectId));
@@ -1421,7 +1609,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           id: d.id,
         }));
         const partsBySub: Record<string, Part[]> = {};
-        for (const sub of subassemblies) {
+        const subIds = [
+          MAIN_BOM_SUBASSEMBLY_ID,
+          ...subassemblies.map((s) => s.id),
+        ];
+        for (const subId of subIds) {
           const partsSnap = await getDocs(
             query(
               collection(
@@ -1429,13 +1621,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
                 'projects',
                 projectId,
                 'subassemblies',
-                sub.id,
+                subId,
                 'parts'
               ),
               where('teamCode', '==', 'FRC451')
             )
           );
-          partsBySub[sub.id] = partsSnap.docs.map((pd) => ({
+          partsBySub[subId] = partsSnap.docs.map((pd) => ({
             ...(pd.data() as Omit<Part, 'id'>),
             id: pd.id,
           }));
@@ -1474,7 +1666,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         stockShape: partData.stockShape ?? '',
         dimensions: partData.dimensions || {},
         pictureUrl: partData.pictureUrl || '',
-        drawingPdf: partData.drawingPdf ?? null,
+        ...(() => {
+          const pdfs = getPartDrawingPdfs({
+            drawingPdf: partData.drawingPdf ?? null,
+            drawingPdfs: partData.drawingPdfs,
+          }).slice(0, 15);
+          return {
+            drawingPdf: pdfs[0] ?? null,
+            drawingPdfs: pdfs,
+          };
+        })(),
         attachedFiles: Array.isArray(partData.attachedFiles)
           ? partData.attachedFiles
           : [],
@@ -1581,7 +1782,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         stockShape: target.stockShape ?? '',
         dimensions: target.dimensions || {},
         pictureUrl: target.pictureUrl || '',
-        drawingPdf: target.drawingPdf ?? null,
+        ...(() => {
+          const pdfs = getPartDrawingPdfs({
+            drawingPdf: target.drawingPdf ?? null,
+            drawingPdfs: target.drawingPdfs,
+          }).slice(0, 15);
+          return {
+            drawingPdf: pdfs[0] ?? null,
+            drawingPdfs: pdfs,
+          };
+        })(),
         attachedFiles: Array.isArray(target.attachedFiles)
           ? target.attachedFiles
           : [],
@@ -1641,6 +1851,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           teamCode: 'FRC451',
           name: (project.name || 'Project').trim().slice(0, 100),
           description: (project.description || '').trim().slice(0, 500),
+          mainBomName: (project.mainBomName || 'Main BOM').trim().slice(0, 100) || 'Main BOM',
+          mainBomNumber: (project.mainBomNumber || '').trim().slice(0, 40),
+          mainBomDescription: (project.mainBomDescription || '').trim().slice(0, 500),
+          mainBomDrawingPdfs: (project.mainBomDrawingPdfs || [])
+            .slice(0, 15)
+            .map(sanitizeStoredFileRef)
+            .filter((f): f is Record<string, unknown> => f !== null),
           coverImageUrl: (project.coverImageUrl || '').slice(0, 2000),
           editorPassword: (project.editorPassword || '451').trim().slice(0, 64),
           createdBy: user.uid,
@@ -1652,6 +1869,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           safeSessionSet('ca451_unlocked_projects', JSON.stringify(next));
           return next;
         });
+        const directMainParts = partsBySub[MAIN_BOM_SUBASSEMBLY_ID] || [];
+        if (directMainParts.length > 0) {
+          await Promise.all(
+            directMainParts.map((part) =>
+              restorePartSnapshot(
+                project.id,
+                MAIN_BOM_SUBASSEMBLY_ID,
+                part.id,
+                part,
+                'create'
+              )
+            )
+          );
+        }
         for (const sub of subassemblies) {
           await setDoc(
             doc(db, 'projects', project.id, 'subassemblies', sub.id),
@@ -1660,6 +1891,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
               teamCode: 'FRC451',
               name: (sub.name || 'Subassembly').trim().slice(0, 100),
               assemblyNumber: (sub.assemblyNumber || '000').trim().slice(0, 40),
+              parentSubassemblyId: (sub.parentSubassemblyId || '')
+                .trim()
+                .slice(0, 128),
+              description: (sub.description || '').trim().slice(0, 500),
+              drawingPdfs: (sub.drawingPdfs || [])
+                .slice(0, 15)
+                .map(sanitizeStoredFileRef)
+                .filter((f): f is Record<string, unknown> => f !== null),
               createdBy: user.uid,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
@@ -1691,17 +1930,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const createSubassembly = useCallback(
     async (
       projectId: string,
-      { name, assemblyNumber }: { name: string; assemblyNumber: string }
+      {
+        name,
+        assemblyNumber,
+        parentSubassemblyId,
+        description,
+        drawingPdfs,
+      }: {
+        name: string;
+        assemblyNumber: string;
+        parentSubassemblyId?: string;
+        description?: string;
+        drawingPdfs?: StoredFileRef[];
+      }
     ) => {
       if (!user) throw new Error('Must be signed in.');
       const subId = makeId('sub');
       const path = `projects/${projectId}/subassemblies/${subId}`;
+      const cleanParent = (parentSubassemblyId || '').trim().slice(0, 128);
+      const cleanDescription = (description || '').trim().slice(0, 500);
+      const cleanPdfs = (drawingPdfs || [])
+        .slice(0, 15)
+        .map(sanitizeStoredFileRef)
+        .filter((f): f is Record<string, unknown> => f !== null);
       try {
         await setDoc(doc(db, 'projects', projectId, 'subassemblies', subId), {
           projectId,
           teamCode: 'FRC451',
           name: name.trim().slice(0, 100),
           assemblyNumber: assemblyNumber.trim().slice(0, 40),
+          parentSubassemblyId: cleanParent,
+          description: cleanDescription,
+          drawingPdfs: cleanPdfs,
           createdBy: user.uid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -1717,7 +1977,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           targetId: subId,
           targetName: `${assemblyNumber.trim()} · ${name.trim()}`,
           projectId,
-          summary: 'Created subassembly',
+          summary: cleanParent
+            ? 'Created nested subassembly'
+            : 'Created subassembly',
         });
         return subId;
       } catch (err) {
@@ -1734,33 +1996,85 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       {
         name,
         assemblyNumber,
+        parentSubassemblyId,
+        description,
+        drawingPdfs,
         silent = false,
-      }: { name: string; assemblyNumber: string; silent?: boolean }
+      }: {
+        name?: string;
+        assemblyNumber?: string;
+        parentSubassemblyId?: string;
+        description?: string;
+        drawingPdfs?: StoredFileRef[];
+        silent?: boolean;
+      }
     ) => {
       if (!user) throw new Error('Must be signed in.');
       const path = `projects/${projectId}/subassemblies/${subassemblyId}`;
+      const updates: Record<string, unknown> = {
+        updatedAt: serverTimestamp(),
+      };
+      if (name !== undefined) {
+        updates.name = name.trim().slice(0, 100);
+      }
+      if (assemblyNumber !== undefined) {
+        updates.assemblyNumber = assemblyNumber.trim().slice(0, 40);
+      }
+      if (parentSubassemblyId !== undefined) {
+        const cleanParent = parentSubassemblyId.trim().slice(0, 128);
+        updates.parentSubassemblyId =
+          cleanParent === subassemblyId ? '' : cleanParent;
+      }
+      if (description !== undefined) {
+        updates.description = description.trim().slice(0, 500);
+      }
+      if (drawingPdfs !== undefined) {
+        updates.drawingPdfs = drawingPdfs
+          .slice(0, 15)
+          .map(sanitizeStoredFileRef)
+          .filter((f): f is Record<string, unknown> => f !== null);
+      }
+      const prevKnown = knownSubNamesRef.current.get(subassemblyId);
+      const effectiveName = (name ?? prevKnown?.name ?? 'Subassembly').trim();
+      const effectiveNumber = (
+        assemblyNumber ??
+        prevKnown?.assemblyNumber ??
+        ''
+      ).trim();
       try {
         await updateDoc(
           doc(db, 'projects', projectId, 'subassemblies', subassemblyId),
-          {
-            name: name.trim().slice(0, 100),
-            assemblyNumber: assemblyNumber.trim().slice(0, 40),
-            updatedAt: serverTimestamp(),
-          }
+          updates
         );
-        knownSubNamesRef.current.set(subassemblyId, {
-          name: name.trim(),
-          assemblyNumber: assemblyNumber.trim(),
-        });
+        if (name !== undefined || assemblyNumber !== undefined) {
+          knownSubNamesRef.current.set(subassemblyId, {
+            name: effectiveName,
+            assemblyNumber: effectiveNumber,
+          });
+        }
         if (!silent) {
-          pushToast('success', `Subassembly "${name.trim()}" updated.`);
+          pushToast(
+            'success',
+            drawingPdfs !== undefined &&
+              name === undefined &&
+              description === undefined
+              ? `Updated drawing PDFs for "${effectiveName}".`
+              : `Subassembly "${effectiveName}" updated.`
+          );
           void logUserActivity({
             action: 'updated',
             targetType: 'subassembly',
             targetId: subassemblyId,
-            targetName: `${assemblyNumber.trim()} · ${name.trim()}`,
+            targetName: effectiveNumber
+              ? `${effectiveNumber} · ${effectiveName}`
+              : effectiveName,
             projectId,
-            summary: 'Updated subassembly details',
+            summary:
+              drawingPdfs !== undefined &&
+              name === undefined &&
+              description === undefined
+                ? 'Updated subassembly drawing PDFs'
+                : 'Updated subassembly details',
           });
         }
       } catch (err) {
@@ -1784,44 +2098,73 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         ? `${knownSub.assemblyNumber} · ${knownSub.name}`
         : subassemblyId;
       try {
-        const partsSnap = await getDocs(
+        const subsSnap = await getDocs(
           query(
-            collection(
-              db,
-              'projects',
-              projectId,
-              'subassemblies',
-              subassemblyId,
-              'parts'
-            ),
+            collection(db, 'projects', projectId, 'subassemblies'),
             where('teamCode', '==', 'FRC451')
           )
         );
-        if (!preserveStorage) {
-          for (const partDoc of partsSnap.docs) {
-            const p = partDoc.data() as Part;
-            if (p.pictureUrl) await deleteTeamFileByUrl(p.pictureUrl);
-            if (p.drawingPdf) {
-              await deleteTeamFile(p.drawingPdf.storagePath, p.drawingPdf.size);
-            }
-            for (const f of p.attachedFiles || []) {
-              await deleteTeamFile(f.storagePath, f.size);
+        const allSubs: Subassembly[] = subsSnap.docs.map((d) => ({
+          ...(d.data() as Omit<Subassembly, 'id'>),
+          id: d.id,
+        }));
+        const subMap = new Map(allSubs.map((s) => [s.id, s]));
+        const targetSubIds = collectDescendantIds(subassemblyId, allSubs);
+        let totalDeletedParts = 0;
+
+        for (const targetSubId of targetSubIds) {
+          if (!preserveStorage) {
+            const subObj = subMap.get(targetSubId);
+            for (const pdf of subObj?.drawingPdfs || []) {
+              await deleteTeamFile(pdf.storagePath, pdf.size);
             }
           }
+          const partsSnap = await getDocs(
+            query(
+              collection(
+                db,
+                'projects',
+                projectId,
+                'subassemblies',
+                targetSubId,
+                'parts'
+              ),
+              where('teamCode', '==', 'FRC451')
+            )
+          );
+          totalDeletedParts += partsSnap.docs.length;
+          if (!preserveStorage) {
+            for (const partDoc of partsSnap.docs) {
+              const p = partDoc.data() as Part;
+              if (p.pictureUrl) await deleteTeamFileByUrl(p.pictureUrl);
+              for (const pdf of getPartDrawingPdfs(p)) {
+                await deleteTeamFile(pdf.storagePath, pdf.size);
+              }
+              for (const f of p.attachedFiles || []) {
+                await deleteTeamFile(f.storagePath, f.size);
+              }
+            }
+          }
+          const partRefs = partsSnap.docs.map((p) => p.ref);
+          for (let i = 0; i < partRefs.length; i += 450) {
+            const batch = writeBatch(db);
+            partRefs.slice(i, i + 450).forEach((r) => batch.delete(r));
+            await batch.commit();
+          }
+          await deleteDoc(
+            doc(db, 'projects', projectId, 'subassemblies', targetSubId)
+          );
         }
-        const partRefs = partsSnap.docs.map((p) => p.ref);
-        for (let i = 0; i < partRefs.length; i += 450) {
-          const batch = writeBatch(db);
-          partRefs.slice(i, i + 450).forEach((r) => batch.delete(r));
-          await batch.commit();
-        }
-        await deleteDoc(
-          doc(db, 'projects', projectId, 'subassemblies', subassemblyId)
-        );
+
         if (!silent) {
+          const nestedCount = targetSubIds.length - 1;
           pushToast(
             'success',
-            preserveStorage
+            nestedCount > 0
+              ? `Removed subassembly and ${nestedCount} nested subassembl${
+                  nestedCount === 1 ? 'y' : 'ies'
+                }.`
+              : preserveStorage
               ? 'Subassembly removed.'
               : 'Subassembly and stored files deleted.'
           );
@@ -1831,7 +2174,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
             targetId: subassemblyId,
             targetName: subLabel,
             projectId,
-            summary: `Deleted subassembly (${partsSnap.docs.length} parts)`,
+            summary: `Deleted subassembly (${totalDeletedParts} parts${
+              nestedCount > 0 ? `, ${nestedCount} nested` : ''
+            })`,
           });
         }
       } catch (err) {
@@ -1848,32 +2193,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     ): Promise<SubassemblyTreeSnapshot | null> => {
       const path = `projects/${projectId}/subassemblies/${subassemblyId}`;
       try {
-        const subSnap = await getDoc(
-          doc(db, 'projects', projectId, 'subassemblies', subassemblyId)
-        );
-        if (!subSnap.exists()) return null;
-        const subassembly: Subassembly = {
-          ...(subSnap.data() as Omit<Subassembly, 'id'>),
-          id: subSnap.id,
-        };
-        const partsSnap = await getDocs(
+        const subsSnap = await getDocs(
           query(
-            collection(
-              db,
-              'projects',
-              projectId,
-              'subassemblies',
-              subassemblyId,
-              'parts'
-            ),
+            collection(db, 'projects', projectId, 'subassemblies'),
             where('teamCode', '==', 'FRC451')
           )
         );
-        const parts: Part[] = partsSnap.docs.map((pd) => ({
-          ...(pd.data() as Omit<Part, 'id'>),
-          id: pd.id,
+        const allSubs: Subassembly[] = subsSnap.docs.map((d) => ({
+          ...(d.data() as Omit<Subassembly, 'id'>),
+          id: d.id,
         }));
-        return { subassembly, parts };
+        const targetIds = new Set(collectDescendantIds(subassemblyId, allSubs));
+        const subassemblies = allSubs.filter((s) => targetIds.has(s.id));
+        if (subassemblies.length === 0) return null;
+
+        const partsBySub: Record<string, Part[]> = {};
+        for (const sub of subassemblies) {
+          const partsSnap = await getDocs(
+            query(
+              collection(
+                db,
+                'projects',
+                projectId,
+                'subassemblies',
+                sub.id,
+                'parts'
+              ),
+              where('teamCode', '==', 'FRC451')
+            )
+          );
+          partsBySub[sub.id] = partsSnap.docs.map((pd) => ({
+            ...(pd.data() as Omit<Part, 'id'>),
+            id: pd.id,
+          }));
+        }
+        return { rootId: subassemblyId, subassemblies, partsBySub };
       } catch (err) {
         handleFirestoreError(err, OperationType.GET, path);
       }
@@ -1884,42 +2238,59 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const restoreSubassemblyTree = useCallback(
     async (projectId: string, snapshot: SubassemblyTreeSnapshot) => {
       if (!user) throw new Error('Must be signed in.');
-      const { subassembly, parts } = snapshot;
-      const path = `projects/${projectId}/subassemblies/${subassembly.id}`;
+      const { rootId, subassemblies, partsBySub } = snapshot;
+      const path = `projects/${projectId}/subassemblies/${rootId}`;
+      const rootSub =
+        subassemblies.find((s) => s.id === rootId) || subassemblies[0];
+      let totalParts = 0;
       try {
-        await setDoc(
-          doc(db, 'projects', projectId, 'subassemblies', subassembly.id),
-          {
-            projectId,
-            teamCode: 'FRC451',
-            name: (subassembly.name || 'Subassembly').trim().slice(0, 100),
-            assemblyNumber: (subassembly.assemblyNumber || '000')
-              .trim()
-              .slice(0, 40),
-            createdBy: user.uid,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          }
-        );
-        await Promise.all(
-          parts.map((part) =>
-            restorePartSnapshot(
+        for (const subassembly of subassemblies) {
+          await setDoc(
+            doc(db, 'projects', projectId, 'subassemblies', subassembly.id),
+            {
               projectId,
-              subassembly.id,
-              part.id,
-              part,
-              'create'
+              teamCode: 'FRC451',
+              name: (subassembly.name || 'Subassembly').trim().slice(0, 100),
+              assemblyNumber: (subassembly.assemblyNumber || '000')
+                .trim()
+                .slice(0, 40),
+              parentSubassemblyId: (subassembly.parentSubassemblyId || '')
+                .trim()
+                .slice(0, 128),
+              description: (subassembly.description || '').trim().slice(0, 500),
+              drawingPdfs: (subassembly.drawingPdfs || [])
+                .slice(0, 15)
+                .map(sanitizeStoredFileRef)
+                .filter((f): f is Record<string, unknown> => f !== null),
+              createdBy: user.uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }
+          );
+          const parts = partsBySub[subassembly.id] || [];
+          totalParts += parts.length;
+          await Promise.all(
+            parts.map((part) =>
+              restorePartSnapshot(
+                projectId,
+                subassembly.id,
+                part.id,
+                part,
+                'create'
+              )
             )
-          )
-        );
-        void logUserActivity({
-          action: 'restored',
-          targetType: 'subassembly',
-          targetId: subassembly.id,
-          targetName: `${subassembly.assemblyNumber} · ${subassembly.name}`,
-          projectId,
-          summary: `Restored subassembly (${parts.length} parts)`,
-        });
+          );
+        }
+        if (rootSub) {
+          void logUserActivity({
+            action: 'restored',
+            targetType: 'subassembly',
+            targetId: rootSub.id,
+            targetName: `${rootSub.assemblyNumber} · ${rootSub.name}`,
+            projectId,
+            summary: `Restored subassembly (${totalParts} parts)`,
+          });
+        }
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, path);
       }
@@ -2089,10 +2460,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           summary = `Logged order (${cleanUpdates.totalOrdered} ordered · ${updates.status || 'Updated'})`;
         } else if (typeof updates.status === 'string') {
           summary = `Changed status to ${updates.status}`;
-        } else if ('drawingPdf' in cleanUpdates) {
-          summary = cleanUpdates.drawingPdf
-            ? 'Updated drawing PDF'
-            : 'Removed drawing PDF';
+        } else if ('drawingPdfs' in cleanUpdates || 'drawingPdf' in cleanUpdates) {
+          const pdfCount = Array.isArray(cleanUpdates.drawingPdfs)
+            ? cleanUpdates.drawingPdfs.length
+            : cleanUpdates.drawingPdf
+            ? 1
+            : 0;
+          summary =
+            pdfCount > 0
+              ? `Updated drawing PDFs (${pdfCount})`
+              : 'Removed drawing PDFs';
         } else if ('attachedFiles' in cleanUpdates) {
           summary = `Updated attached files (${Array.isArray(cleanUpdates.attachedFiles) ? cleanUpdates.attachedFiles.length : 0})`;
         } else if ('notes' in cleanUpdates) {
@@ -2189,8 +2566,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
             const p = partSnap.data() as Part;
             partLabel = p.partNumber ? `${p.partNumber} · ${p.name}` : p.name;
             if (p.pictureUrl) await deleteTeamFileByUrl(p.pictureUrl);
-            if (p.drawingPdf) {
-              await deleteTeamFile(p.drawingPdf.storagePath, p.drawingPdf.size);
+            for (const pdf of getPartDrawingPdfs(p)) {
+              await deleteTeamFile(pdf.storagePath, pdf.size);
             }
             for (const f of p.attachedFiles || []) {
               await deleteTeamFile(f.storagePath, f.size);
@@ -2379,6 +2756,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         query(collection(db, 'projects'), where('teamCode', '==', 'FRC451'))
       );
       for (const projDoc of projectsSnap.docs) {
+        const projData = projDoc.data() as Project;
+        for (const pdf of projData.mainBomDrawingPdfs || []) {
+          totalBytes += pdf.size || 0;
+          fileCount += 1;
+        }
         const subsSnap = await getDocs(
           query(
             collection(db, 'projects', projDoc.id, 'subassemblies'),
@@ -2386,6 +2768,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           )
         );
         for (const subDoc of subsSnap.docs) {
+          const subData = subDoc.data() as Subassembly;
+          for (const pdf of subData.drawingPdfs || []) {
+            totalBytes += pdf.size || 0;
+            fileCount += 1;
+          }
+        }
+        const subIdsToScan = [
+          MAIN_BOM_SUBASSEMBLY_ID,
+          ...subsSnap.docs.map((d) => d.id),
+        ];
+        for (const subId of subIdsToScan) {
           const partsSnap = await getDocs(
             query(
               collection(
@@ -2393,7 +2786,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
                 'projects',
                 projDoc.id,
                 'subassemblies',
-                subDoc.id,
+                subId,
                 'parts'
               ),
               where('teamCode', '==', 'FRC451')
@@ -2401,8 +2794,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           );
           for (const partDoc of partsSnap.docs) {
             const p = partDoc.data() as Part;
-            if (p.drawingPdf) {
-              totalBytes += p.drawingPdf.size || 0;
+            for (const pdf of getPartDrawingPdfs(p)) {
+              totalBytes += pdf.size || 0;
               fileCount += 1;
             }
             for (const f of p.attachedFiles || []) {
@@ -2479,6 +2872,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         getUndoState,
         createProject,
         updateProject,
+        updateMainBomMeta,
         deleteProject,
         snapshotProjectTree,
         restoreProjectTree,
@@ -2529,6 +2923,54 @@ export function useProjectDetails(projectId: string | null) {
     }
 
     setLoading(true);
+    const nextPartsMap: Record<string, Part[]> = {};
+    let mainResolved = false;
+    let subsResolved = false;
+    let currentSubs: Subassembly[] = [];
+    const resolvedSubIds = new Set<string>();
+
+    const checkFinished = () => {
+      if (mainResolved && subsResolved && resolvedSubIds.size >= currentSubs.length) {
+        setLoading(false);
+      }
+    };
+
+    // Listen to direct Main BOM parts (main_bom)
+    const mainPartsQ = query(
+      collection(
+        db,
+        'projects',
+        projectId,
+        'subassemblies',
+        MAIN_BOM_SUBASSEMBLY_ID,
+        'parts'
+      ),
+      where('teamCode', '==', 'FRC451')
+    );
+    const unsubMainParts = onSnapshot(
+      mainPartsQ,
+      (pSnap) => {
+        nextPartsMap[MAIN_BOM_SUBASSEMBLY_ID] = pSnap.docs.map((pd) => ({
+          ...(pd.data() as Omit<Part, 'id'>),
+          id: pd.id,
+        }));
+        const mapCopy = { ...nextPartsMap };
+        setPartsBySub(mapCopy);
+        registerProjectMetadata(currentSubs, mapCopy);
+        mainResolved = true;
+        checkFinished();
+      },
+      (err) => {
+        mainResolved = true;
+        checkFinished();
+        handleFirestoreError(
+          err,
+          OperationType.LIST,
+          `projects/${projectId}/subassemblies/${MAIN_BOM_SUBASSEMBLY_ID}/parts`
+        );
+      }
+    );
+
     const subsQ = query(
       collection(db, 'projects', projectId, 'subassemblies'),
       where('teamCode', '==', 'FRC451')
@@ -2544,21 +2986,29 @@ export function useProjectDetails(projectId: string | null) {
           id: d.id,
         }));
         list.sort((a, b) => a.assemblyNumber.localeCompare(b.assemblyNumber));
+        currentSubs = list;
+        subsResolved = true;
         setSubassemblies(list);
-        registerProjectMetadata(list, {});
+        registerProjectMetadata(list, { ...nextPartsMap });
+
+        // Remove stale subassembly part entries (keep main_bom)
+        const validSubSet = new Set(list.map((s) => s.id));
+        Object.keys(nextPartsMap).forEach((k) => {
+          if (k !== MAIN_BOM_SUBASSEMBLY_ID && !validSubSet.has(k)) {
+            delete nextPartsMap[k];
+          }
+        });
 
         // Clean up old part listeners and attach fresh listeners per subassembly
         partUnsubs.forEach((fn) => fn());
         partUnsubs.length = 0;
+        resolvedSubIds.clear();
 
         if (list.length === 0) {
-          setPartsBySub({});
-          setLoading(false);
+          setPartsBySub({ ...nextPartsMap });
+          checkFinished();
           return;
         }
-
-        const nextPartsMap: Record<string, Part[]> = {};
-        const resolvedSubIds = new Set<string>();
 
         list.forEach((sub) => {
           const partsQ = query(
@@ -2576,12 +3026,11 @@ export function useProjectDetails(projectId: string | null) {
               setPartsBySub(mapCopy);
               registerProjectMetadata(list, mapCopy);
               resolvedSubIds.add(sub.id);
-              if (resolvedSubIds.size >= list.length) {
-                setLoading(false);
-              }
+              checkFinished();
             },
             (err) => {
-              setLoading(false);
+              resolvedSubIds.add(sub.id);
+              checkFinished();
               handleFirestoreError(
                 err,
                 OperationType.LIST,
@@ -2603,6 +3052,7 @@ export function useProjectDetails(projectId: string | null) {
     );
 
     return () => {
+      unsubMainParts();
       unsubSubs();
       partUnsubs.forEach((fn) => fn());
     };

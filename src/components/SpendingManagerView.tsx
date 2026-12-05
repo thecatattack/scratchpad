@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   DollarSign,
+  GripVertical,
   History,
   Image as ImageIcon,
   Kanban,
@@ -14,9 +15,12 @@ import {
 import { useApp, useProjectDetails } from '../context/AppContext';
 import { AggregatedPart, PRIORITIES, PartPriority, PartStatus } from '../types';
 import {
-  buildFlattenedMainParts,
-  buildSubassemblyViewParts,
+  buildFlattenedScopeParts,
+  buildSubassemblyTreeList,
+  formatMainBomLabel,
+  getDescendantSubassemblyIds,
 } from '../utils/bomAggregator';
+import { computeNextPartSnapshot } from '../utils/undoHelpers';
 import { StatusProgressBar } from './ui/StatusProgressBar';
 import { PriorityLabel, StatusLabel } from './ui/StatusText';
 import { SubassemblyLabels } from './ui/SubassemblyLabels';
@@ -38,6 +42,10 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
     spendingUnlocked,
     unlockSpending,
     userPreferences,
+    updatePart,
+    restorePartSnapshot,
+    recordUndo,
+    pushToast,
   } = useApp();
   const [passInput, setPassInput] = useState('');
   const [passError, setPassError] = useState('');
@@ -53,6 +61,8 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
   const [priorityFilter, setPriorityFilter] = useState<'ALL' | PartPriority>('ALL');
   const [supplierFilter, setSupplierFilter] = useState<'ALL' | string>('ALL');
   const [detailModal, setDetailModal] = useState<ActiveDetailModal>(null);
+  const [draggedPartId, setDraggedPartId] = useState<string | null>(null);
+  const [dragOverStatus, setDragOverStatus] = useState<PartStatus | null>(null);
 
   useEffect(() => {
     setViewMode(userPreferences.defaultQueueView);
@@ -63,13 +73,20 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
     [projects, selectedProjectId]
   );
 
-  const { subassemblies, partsBySub, allParts, loading } = useProjectDetails(
+  const { subassemblies, allParts, loading } = useProjectDetails(
     spendingUnlocked ? selectedProjectId : null
   );
 
-  const activeSub = useMemo(
-    () => subassemblies.find((s) => s.id === selectedSubId) ?? null,
-    [subassemblies, selectedSubId]
+  const subTreeList = useMemo(
+    () => buildSubassemblyTreeList(subassemblies),
+    [subassemblies]
+  );
+
+  const showProvenanceLabels = useMemo(
+    () =>
+      selectedSubId === 'main' ||
+      getDescendantSubassemblyIds(selectedSubId, subassemblies).length > 1,
+    [selectedSubId, subassemblies]
   );
 
   const getEffectiveStatus = (p: AggregatedPart): PartStatus => {
@@ -86,15 +103,12 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
   };
 
   const basePurchaseRequests: AggregatedPart[] = useMemo(() => {
-    const base =
-      selectedSubId === 'main'
-        ? buildFlattenedMainParts(allParts, subassemblies)
-        : activeSub
-        ? buildSubassemblyViewParts(
-            partsBySub[activeSub.id] || [],
-            activeSub
-          )
-        : [];
+    const base = buildFlattenedScopeParts(
+      allParts,
+      subassemblies,
+      selectedSubId,
+      selectedProject
+    );
 
     return base.filter((p) => {
       const isBuyableCots = p.type === 'COTS';
@@ -115,7 +129,100 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
         (p.sparesRequested > 0 || p.totalOrdered > 0);
       return isActiveStatus || isInventorySparesPurchase;
     });
-  }, [selectedSubId, allParts, subassemblies, activeSub, partsBySub]);
+  }, [selectedSubId, allParts, subassemblies, selectedProject]);
+
+  const handleKanbanDrop = async (targetStatus: PartStatus) => {
+    const partId = draggedPartId;
+    setDraggedPartId(null);
+    setDragOverStatus(null);
+    if (!spendingUnlocked || !partId || !selectedProject) return;
+
+    const part =
+      purchaseRequests.find((p) => p.id === partId) ||
+      basePurchaseRequests.find((p) => p.id === partId);
+    if (!part) return;
+
+    const currentEffectiveStatus = getEffectiveStatus(part);
+    if (currentEffectiveStatus === targetStatus) return;
+
+    if (
+      part.type === 'COTS' &&
+      (targetStatus === 'Needs Drawing' ||
+        targetStatus === 'Needs CAM' ||
+        targetStatus === 'Ready for Machine' ||
+        targetStatus === 'In-Progress')
+    ) {
+      pushToast(
+        'info',
+        'COTS parts only move between Requested, Shipping, Denied, and Obtained.'
+      );
+      return;
+    }
+
+    const projId = selectedProject.id;
+    const refs = part.sourceParts;
+    const entries = refs.map((ref) => {
+      const updates =
+        part.source === 'Inventory'
+          ? targetStatus === 'Requested'
+            ? { status: 'Obtained' as PartStatus, totalOrdered: 0 }
+            : targetStatus === 'Obtained'
+            ? {
+                status: 'Obtained' as PartStatus,
+                totalOrdered:
+                  ref.part.sparesRequested || ref.part.totalOrdered || 0,
+                sparesCount:
+                  (ref.part.sparesCount || 0) +
+                  (ref.part.totalOrdered === 0
+                    ? ref.part.sparesRequested || 0
+                    : 0),
+              }
+            : { status: targetStatus }
+          : { status: targetStatus };
+
+      return {
+        subId: ref.subassemblyId,
+        partId: ref.part.id,
+        updates,
+        before: ref.part,
+        after: computeNextPartSnapshot(ref.part, updates),
+      };
+    });
+
+    try {
+      await Promise.all(
+        entries.map((e) => updatePart(projId, e.subId, e.partId, e.updates))
+      );
+
+      recordUndo('spending', {
+        label: `Moved ${part.partNumber} to ${targetStatus}`,
+        undo: async () => {
+          await Promise.all(
+            entries.map((e) =>
+              restorePartSnapshot(projId, e.subId, e.partId, e.before, 'update', {
+                currentHasRequest: Boolean(e.after.requestedAt),
+              })
+            )
+          );
+        },
+        redo: async () => {
+          await Promise.all(
+            entries.map((e) =>
+              restorePartSnapshot(projId, e.subId, e.partId, e.after, 'update', {
+                currentHasRequest: Boolean(e.before.requestedAt),
+              })
+            )
+          );
+        },
+      });
+      pushToast('success', `Moved ${part.partNumber} to ${targetStatus}.`);
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to update purchase status.'
+      );
+    }
+  };
 
   const availableSuppliers = useMemo(() => {
     const set = new Set<string>();
@@ -350,7 +457,8 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
     'Obtained',
   ];
 
-  const renderCard = (p: AggregatedPart) => {
+  const renderCard = (p: AggregatedPart, isKanbanCard = false) => {
+    const canDragCard = isKanbanCard && spendingUnlocked;
     const isInventorySparesOnly = p.source === 'Inventory';
     const pathway =
       p.source === 'Outsourced'
@@ -366,21 +474,39 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
     return (
       <div
         key={p.id}
-        className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] p-4 space-y-3.5 flex flex-col justify-between"
+        draggable={canDragCard}
+        onDragStart={(e) => {
+          if (!canDragCard) return;
+          setDraggedPartId(p.id);
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', p.id);
+        }}
+        onDragEnd={() => {
+          setDraggedPartId(null);
+          setDragOverStatus(null);
+        }}
+        className={`rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] p-4 space-y-3.5 flex flex-col justify-between transition-all ${
+          canDragCard ? 'cursor-grab active:cursor-grabbing hover:border-red-500/60' : ''
+        } ${draggedPartId === p.id ? 'opacity-50' : ''}`}
       >
         <div className="space-y-2.5">
           <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <h3 className="text-base font-bold text-zinc-900 dark:text-white leading-snug">
-                {p.name}
-              </h3>
-              <div className="text-xs font-mono-tabular text-zinc-500">
-                {p.partNumber}
-                {p.type === 'Custom' && p.revision ? ` · Rev ${p.revision}` : ''}
-              </div>
-              {selectedSubId === 'main' ? (
-                <SubassemblyLabels part={p} compact />
+            <div className="min-w-0 flex items-start gap-1.5">
+              {canDragCard ? (
+                <GripVertical className="w-3.5 h-3.5 text-zinc-400 shrink-0 mt-1" />
               ) : null}
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-zinc-900 dark:text-white leading-snug">
+                  {p.name}
+                </h3>
+                <div className="text-xs font-mono-tabular text-zinc-500">
+                  {p.partNumber}
+                  {p.type === 'Custom' && p.revision ? ` · Rev ${p.revision}` : ''}
+                </div>
+                {showProvenanceLabels ? (
+                  <SubassemblyLabels part={p} compact />
+                ) : null}
+              </div>
             </div>
             <StatusLabel status={effectiveStatus} />
           </div>
@@ -564,22 +690,27 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
           }`}
         >
           <Layers className="w-3.5 h-3.5 inline mr-1.5" />
-          Main (All Subassemblies)
+          {formatMainBomLabel(selectedProject)} (All)
         </button>
-        {subassemblies.map((sub) => (
-          <button
-            key={sub.id}
-            type="button"
-            onClick={() => setSelectedSubId(sub.id)}
-            className={`px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors ${
-              selectedSubId === sub.id
-                ? 'border-red-600 bg-red-600 text-white'
-                : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317]'
-            }`}
-          >
-            {sub.assemblyNumber} · {sub.name}
-          </button>
-        ))}
+        {subTreeList.map((item) => {
+          const sub = item.subassembly;
+          const prefix = item.depth > 0 ? `${'↳ '.repeat(Math.min(item.depth, 3))}` : '';
+          return (
+            <button
+              key={sub.id}
+              type="button"
+              onClick={() => setSelectedSubId(sub.id)}
+              className={`px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors ${
+                selectedSubId === sub.id
+                  ? 'border-red-600 bg-red-600 text-white'
+                  : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317]'
+              }`}
+            >
+              {prefix}
+              {sub.assemblyNumber} · {sub.name}
+            </button>
+          );
+        })}
       </div>
 
       {/* Search + Filter Toolbar */}
@@ -717,7 +848,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
         </div>
       ) : viewMode === 'cards' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {purchaseRequests.map(renderCard)}
+          {purchaseRequests.map((p) => renderCard(p, false))}
         </div>
       ) : (
         <div
@@ -740,10 +871,33 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
             const colHasPrice = col.some(
               (p) => typeof p.price === 'number' && Number.isFinite(p.price)
             );
+            const isOver = dragOverStatus === statusKey;
             return (
               <div
                 key={statusKey}
-                className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/60 dark:bg-[#0E0E12] p-3.5 space-y-3"
+                onDragOver={(e) => {
+                  if (!spendingUnlocked || !draggedPartId) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (dragOverStatus !== statusKey) {
+                    setDragOverStatus(statusKey);
+                  }
+                }}
+                onDragLeave={() => {
+                  if (dragOverStatus === statusKey) {
+                    setDragOverStatus(null);
+                  }
+                }}
+                onDrop={(e) => {
+                  if (!spendingUnlocked) return;
+                  e.preventDefault();
+                  handleKanbanDrop(statusKey);
+                }}
+                className={`rounded-xl border p-3.5 space-y-3 transition-colors ${
+                  isOver
+                    ? 'border-red-500 ring-2 ring-red-500/30 bg-red-500/5'
+                    : 'border-zinc-200 dark:border-zinc-800 bg-zinc-100/60 dark:bg-[#0E0E12]'
+                }`}
               >
                 <div className="flex items-center justify-between gap-2 px-1">
                   <StatusLabel status={statusKey} />
@@ -756,13 +910,13 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
                     <span>{col.length}</span>
                   </div>
                 </div>
-                <div className="space-y-3">
+                <div className="space-y-3 min-h-[72px]">
                   {col.length === 0 ? (
                     <div className="text-xs text-zinc-500 text-center py-6">
-                      None
+                      {isOver ? 'Drop to move here' : 'None'}
                     </div>
                   ) : (
-                    col.map(renderCard)
+                    col.map((p) => renderCard(p, true))
                   )}
                 </div>
               </div>

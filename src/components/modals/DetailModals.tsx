@@ -30,6 +30,7 @@ import {
   formatActorDisplay,
   formatTimestamp,
 } from '../../utils/dateFormat';
+import { getPartDrawingPdfs } from '../../utils/bomAggregator';
 import { computeNextPartSnapshot } from '../../utils/undoHelpers';
 import { notifyDiscordPurchaseRequests } from '../../utils/discordWebhook';
 import { Modal } from '../ui/Modal';
@@ -138,8 +139,13 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
   const [statusDraft, setStatusDraft] = useState<PartStatus>('Requested');
   const [totalCountInput, setTotalCountInput] = useState('0');
   const [priceInput, setPriceInput] = useState('');
+  const [selectedDrawingIndex, setSelectedDrawingIndex] = useState(0);
   const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setSelectedDrawingIndex(0);
+  }, [modal?.type, modal?.part.id]);
 
   useEffect(() => {
     if (!modal) return;
@@ -694,23 +700,102 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
     );
   }
 
-  // 7. Drawing PDF Pop-up
+  // 7. Drawing PDFs Pop-up (multi-PDF)
   if (modal.type === 'drawing') {
-    const handleUploadDrawing = async (file: File | null) => {
-      if (!file) return;
+    const MAX_PART_PDFS = 15;
+    const partPdfs = getPartDrawingPdfs(part);
+    const clampedIndex =
+      partPdfs.length > 0
+        ? Math.min(selectedDrawingIndex, partPdfs.length - 1)
+        : 0;
+    const activePdf = partPdfs[clampedIndex] || null;
+
+    const syncModalPdfs = (nextList: StoredFileRef[]) => {
+      const nextPrimary = nextList[0] ?? null;
+      onSwitchModal({
+        ...modal,
+        part: {
+          ...part,
+          drawingPdfs: nextList,
+          drawingPdf: nextPrimary,
+          sourceParts: part.sourceParts.map((ref) => ({
+            ...ref,
+            part: {
+              ...ref.part,
+              drawingPdfs: nextList,
+              drawingPdf: nextPrimary,
+            },
+          })),
+        },
+      });
+    };
+
+    const handleUploadDrawings = async (fileList: FileList | null) => {
+      if (!fileList || fileList.length === 0) return;
+      const files = Array.from(fileList);
+      const remainingSlots = MAX_PART_PDFS - partPdfs.length;
+      if (remainingSlots <= 0) {
+        pushToast(
+          'error',
+          `Maximum ${MAX_PART_PDFS} drawing PDFs allowed per part.`
+        );
+        return;
+      }
+
+      const pdfFiles = files.filter(
+        (f) =>
+          f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
+      );
+      if (pdfFiles.length === 0) {
+        pushToast('error', 'Please select PDF files (.pdf).');
+        return;
+      }
+
+      const batch = pdfFiles.slice(0, remainingSlots);
+      if (pdfFiles.length > remainingSlots) {
+        pushToast(
+          'info',
+          `Only ${remainingSlots} slot${
+            remainingSlots === 1 ? '' : 's'
+          } remaining; uploading first ${batch.length} PDF${
+            batch.length === 1 ? '' : 's'
+          }.`
+        );
+      }
+
       setBusy(true);
       try {
-        validateFileSize(file);
-        const uploaded = await uploadTeamFile(
-          file,
-          `projects/${projectId}/subassemblies/${part.subassemblyId}/parts/${part.id}/drawing_${Date.now()}_${file.name}`
-        );
+        for (const f of batch) {
+          validateFileSize(f);
+        }
+        const stamp = Date.now();
+        const uploaded: StoredFileRef[] = [];
+        for (let i = 0; i < batch.length; i++) {
+          const f = batch[i];
+          const ref = await uploadTeamFile(
+            f,
+            `projects/${projectId}/subassemblies/${part.subassemblyId}/parts/${part.id}/drawing_${stamp}_${i}_${f.name}`
+          );
+          uploaded.push(ref);
+        }
+        const nextList = [...partPdfs, ...uploaded];
         await updateAllContributingParts(
-          { drawingPdf: uploaded },
-          `Update drawing PDF for "${part.name}"`
+          {
+            drawingPdfs: nextList,
+            drawingPdf: nextList[0] ?? null,
+          },
+          `Attach ${uploaded.length} drawing PDF${
+            uploaded.length === 1 ? '' : 's'
+          } to "${part.name}"`
         );
-        pushToast('success', 'Drawing PDF updated.');
-        onClose();
+        setSelectedDrawingIndex(partPdfs.length);
+        syncModalPdfs(nextList);
+        pushToast(
+          'success',
+          `Attached ${uploaded.length} drawing PDF${
+            uploaded.length === 1 ? '' : 's'
+          }.`
+        );
       } catch (err) {
         pushToast(
           'error',
@@ -721,64 +806,127 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
       }
     };
 
+    const handleRemoveDrawing = async (idx: number) => {
+      const removed = partPdfs[idx];
+      if (!removed) return;
+      try {
+        const nextList = partPdfs.filter((_, i) => i !== idx);
+        await updateAllContributingParts(
+          {
+            drawingPdfs: nextList,
+            drawingPdf: nextList[0] ?? null,
+          },
+          `Remove "${removed.name}" from "${part.name}"`
+        );
+        if (clampedIndex >= nextList.length && nextList.length > 0) {
+          setSelectedDrawingIndex(nextList.length - 1);
+        }
+        syncModalPdfs(nextList);
+        pushToast('success', `Removed "${removed.name}".`);
+      } catch (err) {
+        pushToast(
+          'error',
+          err instanceof Error ? err.message : 'Failed to remove drawing PDF.'
+        );
+      }
+    };
+
     return (
       <Modal
         open
         onClose={onClose}
-        title="Drawing PDF"
-        subtitle={`${partTag} · ${part.name}`}
+        title="Drawing PDFs"
+        subtitle={`${partTag} · ${part.name} · ${partPdfs.length} / ${MAX_PART_PDFS} PDFs`}
         maxWidth="3xl"
       >
         <div className="space-y-4">
-          {part.drawingPdf ? (
-            <>
-              <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-                <span className="inline-flex items-center gap-1.5 font-medium">
-                  <FileText className="w-4 h-4 text-red-500" />
-                  <span>
-                    {part.drawingPdf.name} ({formatFileSize(part.drawingPdf.size)})
-                  </span>
-                </span>
-                <div className="flex items-center gap-2">
-                  <a
-                    href={part.drawingPdf.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white font-semibold"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Open / Download PDF</span>
-                  </a>
-                  {modal.canEdit ? (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={async () => {
-                        await updateAllContributingParts(
-                          { drawingPdf: null },
-                          `Remove drawing PDF from "${part.name}"`
-                        );
-                        pushToast('success', 'Drawing PDF removed from BOM.');
-                        onClose();
-                      }}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-red-500/40 text-red-500 hover:bg-red-500/10 font-semibold"
+          {partPdfs.length > 0 ? (
+            <div className="space-y-3">
+              <div className="flex flex-wrap gap-2">
+                {partPdfs.map((pdf, idx) => {
+                  const isSelected = idx === clampedIndex;
+                  return (
+                    <div
+                      key={`${pdf.storagePath || pdf.url}-${idx}`}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border text-xs transition-colors ${
+                        isSelected
+                          ? 'border-red-600 bg-red-600 text-white'
+                          : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] text-zinc-800 dark:text-zinc-200 hover:border-red-500/60'
+                      }`}
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Delete</span>
-                    </button>
-                  ) : null}
-                </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedDrawingIndex(idx)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 font-semibold max-w-[230px]"
+                      >
+                        <FileText className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{pdf.name}</span>
+                        <span className="opacity-75 font-mono-tabular text-[10px] shrink-0">
+                          ({formatFileSize(pdf.size)})
+                        </span>
+                      </button>
+                      {modal.canEdit ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleRemoveDrawing(idx)}
+                          title={`Remove ${pdf.name}`}
+                          className={`p-1.5 pr-2 transition-colors ${
+                            isSelected
+                              ? 'text-white/80 hover:text-white'
+                              : 'text-zinc-400 hover:text-red-500'
+                          }`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      ) : null}
+                    </div>
+                  );
+                })}
               </div>
-              <iframe
-                src={part.drawingPdf.url}
-                title={`Drawing ${part.partNumber}`}
-                className="w-full h-[60vh] rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white"
-              />
-            </>
+
+              {activePdf ? (
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-zinc-900 dark:text-white min-w-0">
+                      <FileText className="w-4 h-4 text-red-500 shrink-0" />
+                      <span className="truncate">{activePdf.name}</span>
+                      <span className="text-zinc-500 font-mono-tabular shrink-0">
+                        ({formatFileSize(activePdf.size)})
+                      </span>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <a
+                        href={activePdf.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white font-semibold"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Open / Download PDF</span>
+                      </a>
+                      <a
+                        href={activePdf.url}
+                        download={activePdf.name}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-red-500 font-semibold text-zinc-700 dark:text-zinc-200"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Download</span>
+                      </a>
+                    </div>
+                  </div>
+                  <iframe
+                    src={activePdf.url}
+                    title={`Drawing ${part.partNumber} — ${activePdf.name}`}
+                    className="w-full h-[55vh] rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white"
+                  />
+                </div>
+              ) : null}
+            </div>
           ) : (
-            <p className="text-sm text-zinc-500 py-6 text-center">
-              No drawing PDF attached to this part yet.
-            </p>
+            <div className="rounded-lg border border-dashed border-zinc-300 dark:border-zinc-800 py-8 text-center text-sm text-zinc-500">
+              No drawing PDFs attached to this part yet.
+            </div>
           )}
 
           {modal.canEdit ? (
@@ -786,19 +934,22 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
               <Upload className="w-4 h-4 text-red-500" />
               <span>
                 {busy
-                  ? 'Uploading...'
-                  : part.drawingPdf
-                  ? 'Replace Drawing PDF (max 10 MB)'
-                  : 'Attach Drawing PDF (max 10 MB)'}
+                  ? 'Uploading PDFs...'
+                  : `Attach Drawing PDFs (select 1 or more, max 10 MB each · ${
+                      MAX_PART_PDFS - partPdfs.length
+                    } remaining)`}
               </span>
               <input
                 type="file"
                 accept=".pdf,application/pdf"
-                disabled={busy}
+                multiple
+                disabled={busy || partPdfs.length >= MAX_PART_PDFS}
                 className="sr-only"
-                onChange={(e) =>
-                  void handleUploadDrawing(e.target.files?.[0] ?? null)
-                }
+                onChange={(e) => {
+                  const files = e.target.files;
+                  void handleUploadDrawings(files);
+                  e.target.value = '';
+                }}
               />
             </label>
           ) : null}

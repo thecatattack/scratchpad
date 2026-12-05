@@ -146,11 +146,18 @@ export interface StoredFileRef {
   contentType?: string;
 }
 
+export const MAIN_BOM_SUBASSEMBLY_ID = 'main_bom';
+export type BomHierarchyMode = 'flattened' | 'structured';
+
 export interface Project {
   id: string;
   teamCode: 'FRC451';
   name: string;
   description?: string;
+  mainBomName?: string;
+  mainBomNumber?: string;
+  mainBomDescription?: string;
+  mainBomDrawingPdfs?: StoredFileRef[];
   coverImageUrl: string;
   editorPassword: string;
   createdBy: string;
@@ -164,6 +171,9 @@ export interface Subassembly {
   teamCode: 'FRC451';
   name: string;
   assemblyNumber: string;
+  parentSubassemblyId?: string;
+  description?: string;
+  drawingPdfs?: StoredFileRef[];
   createdBy: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -190,6 +200,7 @@ export interface Part {
   dimensions: StockDimensions;
   pictureUrl: string;
   drawingPdf: StoredFileRef | null;
+  drawingPdfs?: StoredFileRef[];
   attachedFiles: StoredFileRef[];
   identicalGroupId: string;
   notes: string;

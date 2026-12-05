@@ -134,10 +134,14 @@ service cloud.firestore {
 
     function isValidProject(data) {
       return data.keys().hasAll(['teamCode', 'name', 'coverImageUrl', 'editorPassword', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['teamCode', 'name', 'description', 'coverImageUrl', 'editorPassword', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['teamCode', 'name', 'description', 'mainBomName', 'mainBomNumber', 'mainBomDescription', 'mainBomDrawingPdfs', 'coverImageUrl', 'editorPassword', 'createdBy', 'createdAt', 'updatedAt'])
         && data.teamCode == 'FRC451'
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && (!('description' in data) || (data.description is string && data.description.size() <= 500))
+        && (!('mainBomName' in data) || data.mainBomName == null || (data.mainBomName is string && data.mainBomName.size() <= 100))
+        && (!('mainBomNumber' in data) || data.mainBomNumber == null || (data.mainBomNumber is string && data.mainBomNumber.size() <= 40))
+        && (!('mainBomDescription' in data) || data.mainBomDescription == null || (data.mainBomDescription is string && data.mainBomDescription.size() <= 500))
+        && (!('mainBomDrawingPdfs' in data) || data.mainBomDrawingPdfs == null || isValidPdfList(data.mainBomDrawingPdfs))
         && data.coverImageUrl is string && data.coverImageUrl.size() <= 2000
         && data.editorPassword is string && data.editorPassword.size() >= 1 && data.editorPassword.size() <= 64
         && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
@@ -147,12 +151,15 @@ service cloud.firestore {
 
     function isValidSubassembly(data, projectId) {
       return data.keys().hasAll(['projectId', 'teamCode', 'name', 'assemblyNumber', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['projectId', 'teamCode', 'name', 'assemblyNumber', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['projectId', 'teamCode', 'name', 'assemblyNumber', 'parentSubassemblyId', 'description', 'drawingPdfs', 'createdBy', 'createdAt', 'updatedAt'])
         && isValidId(data.projectId)
         && data.projectId == projectId
         && data.teamCode == 'FRC451'
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && data.assemblyNumber is string && data.assemblyNumber.size() >= 1 && data.assemblyNumber.size() <= 40
+        && (!('parentSubassemblyId' in data) || data.parentSubassemblyId == null || (data.parentSubassemblyId is string && data.parentSubassemblyId.size() <= 128 && (data.parentSubassemblyId == '' || isValidId(data.parentSubassemblyId))))
+        && (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 500))
+        && (!('drawingPdfs' in data) || data.drawingPdfs == null || isValidPdfList(data.drawingPdfs))
         && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -185,12 +192,18 @@ service cloud.firestore {
       );
     }
 
+    function isValidPdfList(pdfs) {
+      return pdfs is list
+        && pdfs.size() <= 15
+        && (pdfs.size() == 0 || (pdfs[0] != null && isValidDrawingPdf(pdfs[0])));
+    }
+
     function isValidPart(data, projectId, subassemblyId) {
       return data.keys().hasOnly([
           'projectId', 'subassemblyId', 'teamCode', 'name', 'partNumber', 'revision', 'quantity',
           'type', 'source', 'vendor', 'manufacturer', 'costsMoney', 'machines',
           'materialCategory', 'materialName', 'stockShape', 'dimensions', 'pictureUrl',
-          'drawingPdf', 'attachedFiles', 'identicalGroupId', 'notes', 'status',
+          'drawingPdf', 'drawingPdfs', 'attachedFiles', 'identicalGroupId', 'notes', 'status',
           'priority', 'assignedMachinist', 'vendorLink', 'price', 'sparesRequested', 'sparesCount',
           'totalMachined', 'totalOrdered', 'machinesUsed', 'machiningNotes',
           'createdBy', 'createdByName', 'updatedBy', 'updatedByName',
@@ -216,6 +229,7 @@ service cloud.firestore {
         && isValidDimensions(data.dimensions)
         && data.pictureUrl is string && data.pictureUrl.size() <= 2000
         && (!('drawingPdf' in data) || isValidDrawingPdf(data.drawingPdf))
+        && (!('drawingPdfs' in data) || data.drawingPdfs == null || isValidPdfList(data.drawingPdfs))
         && data.attachedFiles is list && data.attachedFiles.size() <= 15
         && (data.attachedFiles.size() == 0 || (data.attachedFiles[0] is map && data.attachedFiles[0].keys().hasOnly(['name', 'size', 'url', 'storagePath', 'contentType'])))
         && data.identicalGroupId is string && data.identicalGroupId.size() <= 128
@@ -386,7 +400,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'coverImageUrl', 'editorPassword', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'mainBomName', 'mainBomNumber', 'mainBomDescription', 'mainBomDrawingPdfs', 'coverImageUrl', 'editorPassword', 'updatedAt'])
           || isAdmin()
         );
       allow delete: if isVerifiedUser() && isValidId(projectId);
@@ -398,6 +412,7 @@ service cloud.firestore {
         allow create: if isVerifiedUser()
           && isValidId(projectId)
           && isValidId(subassemblyId)
+          && subassemblyId != 'main_bom'
           && isValidSubassembly(incoming(), projectId)
           && incoming().createdBy == request.auth.uid
           && incoming().createdAt == request.time
@@ -411,7 +426,7 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'assemblyNumber', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'assemblyNumber', 'parentSubassemblyId', 'description', 'drawingPdfs', 'updatedAt'])
             || isAdmin()
           );
         allow delete: if isVerifiedUser() && isValidId(projectId) && isValidId(subassemblyId);
@@ -430,7 +445,10 @@ service cloud.firestore {
             && incoming().createdAt == request.time
             && incoming().updatedAt == request.time
             && (!('requestedAt' in incoming()) || incoming().requestedAt == null || (incoming().requestedAt == request.time && incoming().requestedBy == request.auth.uid))
-            && exists(/databases/$(database)/documents/projects/$(projectId)/subassemblies/$(subassemblyId));
+            && (
+              (subassemblyId == 'main_bom' && exists(/databases/$(database)/documents/projects/$(projectId))) ||
+              exists(/databases/$(database)/documents/projects/$(projectId)/subassemblies/$(subassemblyId))
+            );
           allow update: if isVerifiedUser()
             && isValidId(projectId)
             && isValidId(subassemblyId)
@@ -448,7 +466,7 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'name', 'partNumber', 'revision', 'quantity', 'type', 'source', 'vendor', 'manufacturer',
                 'costsMoney', 'machines', 'materialCategory', 'materialName', 'stockShape',
-                'dimensions', 'pictureUrl', 'drawingPdf', 'attachedFiles', 'identicalGroupId',
+                'dimensions', 'pictureUrl', 'drawingPdf', 'drawingPdfs', 'attachedFiles', 'identicalGroupId',
                 'notes', 'status', 'priority', 'assignedMachinist', 'vendorLink', 'price',
                 'sparesRequested', 'sparesCount', 'totalMachined', 'totalOrdered', 'machinesUsed',
                 'machiningNotes', 'requestedBy', 'requestedByName', 'requestedAt',

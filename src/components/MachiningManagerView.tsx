@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   FileText,
+  GripVertical,
   History,
   Image as ImageIcon,
   Kanban,
@@ -14,9 +15,13 @@ import {
 import { useApp, useProjectDetails } from '../context/AppContext';
 import { AggregatedPart, PRIORITIES, PartPriority, PartStatus } from '../types';
 import {
-  buildFlattenedMainParts,
-  buildSubassemblyViewParts,
+  buildFlattenedScopeParts,
+  buildSubassemblyTreeList,
+  formatMainBomLabel,
+  getDescendantSubassemblyIds,
+  getPartDrawingPdfs,
 } from '../utils/bomAggregator';
+import { computeNextPartSnapshot } from '../utils/undoHelpers';
 import { StatusProgressBar } from './ui/StatusProgressBar';
 import { PriorityLabel, StatusLabel } from './ui/StatusText';
 import { SubassemblyLabels } from './ui/SubassemblyLabels';
@@ -32,7 +37,19 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
   selectedProjectId,
   onSelectProject,
 }) => {
-  const { projects, projectsLoading, machines, userPreferences } = useApp();
+  const {
+    projects,
+    projectsLoading,
+    machines,
+    userPreferences,
+    user,
+    teamUnlocked,
+    updatePart,
+    restorePartSnapshot,
+    recordUndo,
+    pushToast,
+  } = useApp();
+  const canEditQueue = Boolean(user && user.emailVerified && teamUnlocked);
   const [selectedSubId, setSelectedSubId] = useState<'main' | string>('main');
   const [viewMode, setViewMode] = useState<'cards' | 'kanban'>(
     userPreferences.defaultQueueView
@@ -42,6 +59,8 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
   const [priorityFilter, setPriorityFilter] = useState<'ALL' | PartPriority>('ALL');
   const [machineFilter, setMachineFilter] = useState<'ALL' | string>('ALL');
   const [detailModal, setDetailModal] = useState<ActiveDetailModal>(null);
+  const [draggedPartId, setDraggedPartId] = useState<string | null>(null);
+  const [dragOverStatus, setDragOverStatus] = useState<PartStatus | null>(null);
 
   useEffect(() => {
     setViewMode(userPreferences.defaultQueueView);
@@ -52,24 +71,28 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
     [projects, selectedProjectId]
   );
 
-  const { subassemblies, partsBySub, allParts, loading } =
+  const { subassemblies, allParts, loading } =
     useProjectDetails(selectedProjectId);
 
-  const activeSub = useMemo(
-    () => subassemblies.find((s) => s.id === selectedSubId) ?? null,
-    [subassemblies, selectedSubId]
+  const subTreeList = useMemo(
+    () => buildSubassemblyTreeList(subassemblies),
+    [subassemblies]
+  );
+
+  const showProvenanceLabels = useMemo(
+    () =>
+      selectedSubId === 'main' ||
+      getDescendantSubassemblyIds(selectedSubId, subassemblies).length > 1,
+    [selectedSubId, subassemblies]
   );
 
   const baseRequestedParts: AggregatedPart[] = useMemo(() => {
-    const base =
-      selectedSubId === 'main'
-        ? buildFlattenedMainParts(allParts, subassemblies)
-        : activeSub
-        ? buildSubassemblyViewParts(
-            partsBySub[activeSub.id] || [],
-            activeSub
-          )
-        : [];
+    const base = buildFlattenedScopeParts(
+      allParts,
+      subassemblies,
+      selectedSubId,
+      selectedProject
+    );
 
     return base.filter((p) => {
       if (p.source !== 'In-House') return false;
@@ -83,7 +106,66 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
         p.sparesRequested > 0
       );
     });
-  }, [selectedSubId, allParts, subassemblies, activeSub, partsBySub]);
+  }, [selectedSubId, allParts, subassemblies, selectedProject]);
+
+  const handleKanbanDrop = async (targetStatus: PartStatus) => {
+    const partId = draggedPartId;
+    setDraggedPartId(null);
+    setDragOverStatus(null);
+    if (!canEditQueue || !partId || !selectedProject) return;
+
+    const part =
+      requestedParts.find((p) => p.id === partId) ||
+      baseRequestedParts.find((p) => p.id === partId);
+    if (!part || part.status === targetStatus) return;
+
+    const refs = part.sourceParts;
+    const entries = refs.map((r) => ({
+      subId: r.subassemblyId,
+      partId: r.part.id,
+      before: r.part,
+      after: computeNextPartSnapshot(r.part, { status: targetStatus }),
+    }));
+    const projId = selectedProject.id;
+
+    try {
+      await Promise.all(
+        entries.map((e) =>
+          updatePart(projId, e.subId, e.partId, {
+            status: targetStatus,
+          })
+        )
+      );
+
+      recordUndo('machining', {
+        label: `Moved ${part.partNumber} to ${targetStatus}`,
+        undo: async () => {
+          await Promise.all(
+            entries.map((e) =>
+              restorePartSnapshot(projId, e.subId, e.partId, e.before, 'update', {
+                currentHasRequest: Boolean(e.after.requestedAt),
+              })
+            )
+          );
+        },
+        redo: async () => {
+          await Promise.all(
+            entries.map((e) =>
+              restorePartSnapshot(projId, e.subId, e.partId, e.after, 'update', {
+                currentHasRequest: Boolean(e.before.requestedAt),
+              })
+            )
+          );
+        },
+      });
+      pushToast('success', `Moved ${part.partNumber} to ${targetStatus}.`);
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to update machining status.'
+      );
+    }
+  };
 
   const availableMachines = useMemo(() => {
     const set = new Set<string>(machines);
@@ -204,27 +286,47 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
     );
   }
 
-  const renderCard = (p: AggregatedPart) => (
-    <div
-      key={p.id}
-      className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] p-4 space-y-3.5 flex flex-col justify-between"
-    >
-      <div className="space-y-2.5">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <h3 className="text-base font-bold text-zinc-900 dark:text-white leading-snug">
-              {p.name}
-            </h3>
-            <div className="text-xs font-mono-tabular text-zinc-500 dark:text-zinc-400">
-              {p.partNumber}
-              {p.type === 'Custom' && p.revision ? ` · Rev ${p.revision}` : ''}
+  const renderCard = (p: AggregatedPart, isKanbanCard = false) => {
+    const canDragCard = isKanbanCard && canEditQueue;
+    return (
+      <div
+        key={p.id}
+        draggable={canDragCard}
+        onDragStart={(e) => {
+          if (!canDragCard) return;
+          setDraggedPartId(p.id);
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', p.id);
+        }}
+        onDragEnd={() => {
+          setDraggedPartId(null);
+          setDragOverStatus(null);
+        }}
+        className={`rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] p-4 space-y-3.5 flex flex-col justify-between transition-all ${
+          canDragCard ? 'cursor-grab active:cursor-grabbing hover:border-red-500/60' : ''
+        } ${draggedPartId === p.id ? 'opacity-50' : ''}`}
+      >
+        <div className="space-y-2.5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 flex items-start gap-1.5">
+              {canDragCard ? (
+                <GripVertical className="w-3.5 h-3.5 text-zinc-400 shrink-0 mt-1" />
+              ) : null}
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-zinc-900 dark:text-white leading-snug">
+                  {p.name}
+                </h3>
+                <div className="text-xs font-mono-tabular text-zinc-500 dark:text-zinc-400">
+                  {p.partNumber}
+                  {p.type === 'Custom' && p.revision ? ` · Rev ${p.revision}` : ''}
+                </div>
+                {showProvenanceLabels ? (
+                  <SubassemblyLabels part={p} compact />
+                ) : null}
+              </div>
             </div>
-            {selectedSubId === 'main' ? (
-              <SubassemblyLabels part={p} compact />
-            ) : null}
+            <StatusLabel status={p.status} />
           </div>
-          <StatusLabel status={p.status} />
-        </div>
 
         <div className="grid grid-cols-2 gap-2 text-xs pt-1">
           <div className="p-2 rounded-lg bg-zinc-50 dark:bg-[#09090B] border border-zinc-200/70 dark:border-zinc-800/80">
@@ -291,18 +393,32 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
 
       <div className="pt-3 border-t border-zinc-100 dark:border-zinc-800 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() =>
-              setDetailModal({ type: 'drawing', part: p, canEdit: false })
-            }
-            title="View Drawing PDF"
-            className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-red-500 ${
-              p.drawingPdf ? 'text-red-500' : 'text-zinc-500'
-            }`}
-          >
-            <FileText className="w-4 h-4" />
-          </button>
+          {(() => {
+            const pdfCount = getPartDrawingPdfs(p).length;
+            return (
+              <button
+                type="button"
+                onClick={() =>
+                  setDetailModal({ type: 'drawing', part: p, canEdit: false })
+                }
+                title={
+                  pdfCount > 0
+                    ? `View Drawing PDFs (${pdfCount})`
+                    : 'View Drawing PDFs'
+                }
+                className={`min-h-[40px] min-w-[40px] px-2 inline-flex items-center justify-center gap-1 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-red-500 ${
+                  pdfCount > 0 ? 'text-red-500' : 'text-zinc-500'
+                }`}
+              >
+                <FileText className="w-4 h-4" />
+                {pdfCount > 0 ? (
+                  <span className="text-[11px] font-mono-tabular font-bold">
+                    {pdfCount}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })()}
           <button
             type="button"
             onClick={() =>
@@ -355,7 +471,8 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
         </button>
       </div>
     </div>
-  );
+    );
+  };
 
   return (
     <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-6 space-y-5">
@@ -422,22 +539,27 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
           }`}
         >
           <Layers className="w-3.5 h-3.5 inline mr-1.5" />
-          Main (All Subassemblies)
+          {formatMainBomLabel(selectedProject)} (All)
         </button>
-        {subassemblies.map((sub) => (
-          <button
-            key={sub.id}
-            type="button"
-            onClick={() => setSelectedSubId(sub.id)}
-            className={`px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors ${
-              selectedSubId === sub.id
-                ? 'border-red-600 bg-red-600 text-white'
-                : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317]'
-            }`}
-          >
-            {sub.assemblyNumber} · {sub.name}
-          </button>
-        ))}
+        {subTreeList.map((item) => {
+          const sub = item.subassembly;
+          const prefix = item.depth > 0 ? `${'↳ '.repeat(Math.min(item.depth, 3))}` : '';
+          return (
+            <button
+              key={sub.id}
+              type="button"
+              onClick={() => setSelectedSubId(sub.id)}
+              className={`px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors ${
+                selectedSubId === sub.id
+                  ? 'border-red-600 bg-red-600 text-white'
+                  : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317]'
+              }`}
+            >
+              {prefix}
+              {sub.assemblyNumber} · {sub.name}
+            </button>
+          );
+        })}
       </div>
 
       {/* Search + Filter Toolbar */}
@@ -553,7 +675,7 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
         </div>
       ) : viewMode === 'cards' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {requestedParts.map(renderCard)}
+          {requestedParts.map((p) => renderCard(p, false))}
         </div>
       ) : (
         <div
@@ -571,33 +693,54 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
                 'In-Progress',
                 'Obtained',
               ] as PartStatus[])
-          ).map(
-            (statusKey) => {
-              const col = requestedParts.filter((p) => p.status === statusKey);
-              return (
-                <div
-                  key={statusKey}
-                  className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/60 dark:bg-[#0E0E12] p-3.5 space-y-3"
-                >
-                  <div className="flex items-center justify-between px-1">
-                    <StatusLabel status={statusKey} />
-                    <span className="text-xs font-mono-tabular text-zinc-500">
-                      {col.length}
-                    </span>
-                  </div>
-                  <div className="space-y-3">
-                    {col.length === 0 ? (
-                      <div className="text-xs text-zinc-500 text-center py-6">
-                        None
-                      </div>
-                    ) : (
-                      col.map(renderCard)
-                    )}
-                  </div>
+          ).map((statusKey) => {
+            const col = requestedParts.filter((p) => p.status === statusKey);
+            const isOver = dragOverStatus === statusKey;
+            return (
+              <div
+                key={statusKey}
+                onDragOver={(e) => {
+                  if (!canEditQueue || !draggedPartId) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (dragOverStatus !== statusKey) {
+                    setDragOverStatus(statusKey);
+                  }
+                }}
+                onDragLeave={() => {
+                  if (dragOverStatus === statusKey) {
+                    setDragOverStatus(null);
+                  }
+                }}
+                onDrop={(e) => {
+                  if (!canEditQueue) return;
+                  e.preventDefault();
+                  handleKanbanDrop(statusKey);
+                }}
+                className={`rounded-xl border p-3.5 space-y-3 transition-colors ${
+                  isOver
+                    ? 'border-red-500 ring-2 ring-red-500/30 bg-red-500/5'
+                    : 'border-zinc-200 dark:border-zinc-800 bg-zinc-100/60 dark:bg-[#0E0E12]'
+                }`}
+              >
+                <div className="flex items-center justify-between px-1">
+                  <StatusLabel status={statusKey} />
+                  <span className="text-xs font-mono-tabular text-zinc-500">
+                    {col.length}
+                  </span>
                 </div>
-              );
-            }
-          )}
+                <div className="space-y-3 min-h-[72px]">
+                  {col.length === 0 ? (
+                    <div className="text-xs text-zinc-500 text-center py-6">
+                      {isOver ? 'Drop to move here' : 'None'}
+                    </div>
+                  ) : (
+                    col.map((p) => renderCard(p, true))
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
 

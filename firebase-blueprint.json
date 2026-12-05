@@ -190,6 +190,22 @@
           "type": "string",
           "maxLength": 500
         },
+        "mainBomName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "mainBomNumber": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "mainBomDescription": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "mainBomDrawingPdfs": {
+          "type": "array",
+          "description": "Up to 15 drawing PDF StoredFileRef attachments for the Main BOM assembly."
+        },
         "coverImageUrl": {
           "type": "string",
           "maxLength": 2000
@@ -217,7 +233,7 @@
     },
     "Subassembly": {
       "title": "Subassembly",
-      "description": "Named robot subassembly within a project.",
+      "description": "Named robot subassembly within a project, optionally nested inside a parent subassembly.",
       "type": "object",
       "properties": {
         "projectId": {
@@ -239,6 +255,18 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 40
+        },
+        "parentSubassemblyId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "drawingPdfs": {
+          "type": "array",
+          "description": "Up to 15 drawing PDF StoredFileRef attachments for this subassembly."
         },
         "createdBy": {
           "type": "string",
@@ -337,6 +365,10 @@
         },
         "drawingPdf": {
           "type": "object"
+        },
+        "drawingPdfs": {
+          "type": "array",
+          "description": "Optional list of attached drawing PDFs (up to 15, max 10 MB each)."
         },
         "attachedFiles": {
           "type": "array"

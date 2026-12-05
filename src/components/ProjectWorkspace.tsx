@@ -1,12 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckSquare,
+  ChevronDown,
+  ChevronRight,
   FileText,
   FolderOpen,
+  GripVertical,
   History,
   Image as ImageIcon,
   Kanban,
   Layers,
+  ListTree,
   Lock,
   Paperclip,
   Pencil,
@@ -23,25 +27,42 @@ import {
 import { useApp, useProjectDetails } from '../context/AppContext';
 import {
   AggregatedPart,
+  BomHierarchyMode,
+  MAIN_BOM_SUBASSEMBLY_ID,
   PRIORITIES,
   Part,
   PartPriority,
   PartStatus,
   Project,
   ProjectTab,
+  StoredFileRef,
   Subassembly,
 } from '../types';
 import {
+  StructuredBomNode,
   buildFlattenedMainParts,
-  buildSubassemblyViewParts,
+  buildFlattenedScopeParts,
+  buildStructuredBomTree,
+  buildSubassemblyTreeList,
+  formatMainBomLabel,
+  getDescendantSubassemblyIds,
+  getMainBomName,
+  getMainBomNumber,
+  getPartDrawingPdfs,
+  getSubassemblyBreadcrumb,
 } from '../utils/bomAggregator';
+import { notifyDiscordPurchaseRequests } from '../utils/discordWebhook';
 import { computeNextPartSnapshot } from '../utils/undoHelpers';
-import { validateFileSize } from '../firebase';
+import { uploadTeamFile, validateFileSize } from '../firebase';
 import { Modal } from './ui/Modal';
 import { StatusProgressBar } from './ui/StatusProgressBar';
 import { PriorityLabel, StatusLabel } from './ui/StatusText';
 import { SubassemblyLabels } from './ui/SubassemblyLabels';
 import { UndoRedoButtons } from './ui/UndoRedoButtons';
+import {
+  AssemblyDrawingsModal,
+  AssemblyDrawingsTarget,
+} from './modals/AssemblyDrawingsModal';
 import { BulkEditModal } from './modals/BulkEditModal';
 import { ActiveDetailModal, DetailModals } from './modals/DetailModals';
 import { PartWizardModal } from './modals/PartWizardModal';
@@ -58,6 +79,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   onSelectProject,
 }) => {
   const {
+    user,
     projects,
     projectsLoading,
     unlockedProjectIds,
@@ -65,6 +87,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     unlockProjectEditor,
     createProject,
     updateProject,
+    updateMainBomMeta,
     deleteProject,
     snapshotProjectTree,
     restoreProjectTree,
@@ -89,6 +112,9 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   const [createProjOpen, setCreateProjOpen] = useState(false);
   const [newProjName, setNewProjName] = useState('');
   const [newProjDesc, setNewProjDesc] = useState('');
+  const [newProjMainBomName, setNewProjMainBomName] = useState('Main BOM');
+  const [newProjMainBomNumber, setNewProjMainBomNumber] = useState('');
+  const [newProjMainBomDesc, setNewProjMainBomDesc] = useState('');
   const [newProjPassword, setNewProjPassword] = useState('');
   const [newProjCover, setNewProjCover] = useState<File | null>(null);
   const [creatingProj, setCreatingProj] = useState(false);
@@ -97,32 +123,59 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   const [editingProject, setEditingProject] = useState<Project | null>(null);
   const [editProjName, setEditProjName] = useState('');
   const [editProjDesc, setEditProjDesc] = useState('');
+  const [editProjMainBomName, setEditProjMainBomName] = useState('Main BOM');
+  const [editProjMainBomNumber, setEditProjMainBomNumber] = useState('');
+  const [editProjMainBomDesc, setEditProjMainBomDesc] = useState('');
   const [editProjPassword, setEditProjPassword] = useState('');
   const [editProjCoverFile, setEditProjCoverFile] = useState<File | null>(null);
   const [editProjCoverPreview, setEditProjCoverPreview] = useState('');
   const [editProjRemoveCover, setEditProjRemoveCover] = useState(false);
   const [savingProjEdit, setSavingProjEdit] = useState(false);
 
+  // Edit Main BOM modal
+  const [editMainBomOpen, setEditMainBomOpen] = useState(false);
+  const [editMainBomName, setEditMainBomName] = useState('Main BOM');
+  const [editMainBomNumber, setEditMainBomNumber] = useState('');
+  const [editMainBomDesc, setEditMainBomDesc] = useState('');
+  const [savingMainBom, setSavingMainBom] = useState(false);
+
   // Create Subassembly modal
   const [createSubOpen, setCreateSubOpen] = useState(false);
   const [newSubName, setNewSubName] = useState('');
   const [newSubNumber, setNewSubNumber] = useState('');
+  const [newSubParentId, setNewSubParentId] = useState('');
+  const [newSubDesc, setNewSubDesc] = useState('');
+  const [newSubPdfFiles, setNewSubPdfFiles] = useState<File[]>([]);
   const [creatingSub, setCreatingSub] = useState(false);
 
   // Edit Subassembly modal
   const [editingSub, setEditingSub] = useState<Subassembly | null>(null);
   const [editSubName, setEditSubName] = useState('');
   const [editSubNumber, setEditSubNumber] = useState('');
+  const [editSubParentId, setEditSubParentId] = useState('');
+  const [editSubDesc, setEditSubDesc] = useState('');
   const [savingSubEdit, setSavingSubEdit] = useState(false);
+
+  // Assembly Drawing PDFs modal target
+  const [assemblyDrawingsTarget, setAssemblyDrawingsTarget] = useState<
+    { kind: 'main' } | { kind: 'subassembly'; subId: string } | null
+  >(null);
 
   // Active workspace selection
   const [selectedSubId, setSelectedSubId] = useState<'main' | string>('main');
+  const [bomMode, setBomMode] = useState<BomHierarchyMode>('flattened');
+  const [collapsedTreeIds, setCollapsedTreeIds] = useState<Record<string, boolean>>({});
+  const [collapsedBomNodeIds, setCollapsedBomNodeIds] = useState<Record<string, boolean>>({});
   const [activeTab, setActiveTab] = useState<ProjectTab>(
     userPreferences.defaultProjectTab
   );
   const [viewMode, setViewMode] = useState<'table' | 'kanban'>(
     userPreferences.defaultWorkspaceView
   );
+
+  // Kanban drag-and-drop state (edit mode only)
+  const [draggedKanbanPart, setDraggedKanbanPart] = useState<AggregatedPart | null>(null);
+  const [dragOverStatus, setDragOverStatus] = useState<PartStatus | null>(null);
 
   useEffect(() => {
     setViewMode(userPreferences.defaultWorkspaceView);
@@ -142,10 +195,14 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
 
   // Wizard & Detail modals
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardTargetSubId, setWizardTargetSubId] = useState<string>(MAIN_BOM_SUBASSEMBLY_ID);
   const [editingPart, setEditingPart] = useState<Part | null>(null);
   const [detailModal, setDetailModal] = useState<ActiveDetailModal>(null);
   const [confirmDeletePart, setConfirmDeletePart] =
     useState<AggregatedPart | null>(null);
+  const [confirmDeleteSub, setConfirmDeleteSub] =
+    useState<Subassembly | null>(null);
+  const [deletingSub, setDeletingSub] = useState(false);
 
   // Delete Project confirmation modal
   const [confirmDeleteProject, setConfirmDeleteProject] = useState<Project | null>(
@@ -187,16 +244,78 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     [subassemblies, selectedSubId]
   );
 
-  const displayParts: AggregatedPart[] = useMemo(() => {
-    if (selectedSubId === 'main') {
-      return buildFlattenedMainParts(allParts, subassemblies);
+  const resolvedAssemblyDrawingsTarget: AssemblyDrawingsTarget | null = useMemo(() => {
+    if (!assemblyDrawingsTarget || !selectedProject) return null;
+    if (assemblyDrawingsTarget.kind === 'main') {
+      return { kind: 'main', project: selectedProject };
     }
-    if (!activeSubassembly) return [];
-    return buildSubassemblyViewParts(
-      partsBySub[activeSubassembly.id] || [],
-      activeSubassembly
+    const sub = subassemblies.find((s) => s.id === assemblyDrawingsTarget.subId);
+    if (!sub) return null;
+    return {
+      kind: 'subassembly',
+      projectId: selectedProject.id,
+      subassembly: sub,
+    };
+  }, [assemblyDrawingsTarget, selectedProject, subassemblies]);
+
+  const subTreeList = useMemo(
+    () => buildSubassemblyTreeList(subassemblies),
+    [subassemblies]
+  );
+
+  const breadcrumbChain = useMemo(() => {
+    if (selectedSubId === 'main') return [];
+    return getSubassemblyBreadcrumb(selectedSubId, subassemblies);
+  }, [selectedSubId, subassemblies]);
+
+  const activeSubHasChildren = useMemo(() => {
+    if (selectedSubId === 'main') return subassemblies.length > 0;
+    return getDescendantSubassemblyIds(selectedSubId, subassemblies).length > 1;
+  }, [selectedSubId, subassemblies]);
+
+  const showSubassemblyCol =
+    bomMode === 'flattened' && (selectedSubId === 'main' || activeSubHasChildren);
+
+  const structuredRoot: StructuredBomNode | null = useMemo(
+    () =>
+      buildStructuredBomTree(
+        partsBySub,
+        subassemblies,
+        selectedSubId,
+        selectedProject
+      ),
+    [partsBySub, subassemblies, selectedSubId, selectedProject]
+  );
+
+  const structuredFlatDirectParts: AggregatedPart[] = useMemo(() => {
+    if (!structuredRoot) return [];
+    const list: AggregatedPart[] = [];
+    const walk = (node: StructuredBomNode) => {
+      list.push(...node.directParts);
+      node.children.forEach(walk);
+    };
+    walk(structuredRoot);
+    return list;
+  }, [structuredRoot]);
+
+  const displayParts: AggregatedPart[] = useMemo(() => {
+    if (bomMode === 'structured') {
+      return structuredFlatDirectParts;
+    }
+    return buildFlattenedScopeParts(
+      allParts,
+      subassemblies,
+      selectedSubId,
+      selectedProject
     );
-  }, [selectedSubId, allParts, subassemblies, activeSubassembly, partsBySub]);
+  }, [
+    bomMode,
+    structuredFlatDirectParts,
+    allParts,
+    subassemblies,
+    selectedSubId,
+    selectedProject,
+  ]);
 
   const matchesSearch = (p: AggregatedPart) => {
     const q = searchQuery.trim().toLowerCase();
@@ -381,6 +500,9 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       const id = await createProject({
         name: newProjName,
         description: newProjDesc,
+        mainBomName: newProjMainBomName,
+        mainBomNumber: newProjMainBomNumber,
+        mainBomDescription: newProjMainBomDesc,
         editorPassword: newProjPassword,
         coverImageFile: newProjCover,
       });
@@ -402,6 +524,9 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       setCreateProjOpen(false);
       setNewProjName('');
       setNewProjDesc('');
+      setNewProjMainBomName('Main BOM');
+      setNewProjMainBomNumber('');
+      setNewProjMainBomDesc('');
       setNewProjPassword('');
       setNewProjCover(null);
       setSelectedSubId('main');
@@ -420,6 +545,9 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     setEditingProject(proj);
     setEditProjName(proj.name);
     setEditProjDesc(proj.description || '');
+    setEditProjMainBomName(getMainBomName(proj));
+    setEditProjMainBomNumber(getMainBomNumber(proj));
+    setEditProjMainBomDesc(proj.mainBomDescription || '');
     setEditProjPassword(proj.editorPassword);
     setEditProjCoverFile(null);
     setEditProjCoverPreview(proj.coverImageUrl || '');
@@ -433,12 +561,18 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     const before = {
       name: editingProject.name,
       description: editingProject.description || '',
+      mainBomName: getMainBomName(editingProject),
+      mainBomNumber: getMainBomNumber(editingProject),
+      mainBomDescription: editingProject.mainBomDescription || '',
       editorPassword: editingProject.editorPassword,
       coverImageUrl: editingProject.coverImageUrl || '',
     };
     const afterBase = {
       name: editProjName.trim().slice(0, 100),
       description: editProjDesc.trim().slice(0, 500),
+      mainBomName: (editProjMainBomName.trim() || 'Main BOM').slice(0, 100),
+      mainBomNumber: editProjMainBomNumber.trim().slice(0, 40),
+      mainBomDescription: editProjMainBomDesc.trim().slice(0, 500),
       editorPassword: editProjPassword.trim().slice(0, 64),
     };
     setSavingProjEdit(true);
@@ -446,6 +580,9 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       const nextCoverUrl = await updateProject(targetId, {
         name: editProjName,
         description: editProjDesc,
+        mainBomName: editProjMainBomName,
+        mainBomNumber: editProjMainBomNumber,
+        mainBomDescription: editProjMainBomDesc,
         editorPassword: editProjPassword,
         coverImageFile: editProjCoverFile,
         removeCoverImage: editProjRemoveCover,
@@ -458,6 +595,9 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           await updateProject(targetId, {
             name: before.name,
             description: before.description,
+            mainBomName: before.mainBomName,
+            mainBomNumber: before.mainBomNumber,
+            mainBomDescription: before.mainBomDescription,
             editorPassword: before.editorPassword,
             coverImageUrlOverride: before.coverImageUrl,
             preserveStorage: true,
@@ -468,6 +608,9 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           await updateProject(targetId, {
             name: after.name,
             description: after.description,
+            mainBomName: after.mainBomName,
+            mainBomNumber: after.mainBomNumber,
+            mainBomDescription: after.mainBomDescription,
             editorPassword: after.editorPassword,
             coverImageUrlOverride: after.coverImageUrl,
             preserveStorage: true,
@@ -483,6 +626,51 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       );
     } finally {
       setSavingProjEdit(false);
+    }
+  };
+
+  const openEditMainBomModal = () => {
+    if (!selectedProject) return;
+    setEditMainBomName(getMainBomName(selectedProject));
+    setEditMainBomNumber(getMainBomNumber(selectedProject));
+    setEditMainBomDesc(selectedProject.mainBomDescription || '');
+    setEditMainBomOpen(true);
+  };
+
+  const handleUpdateMainBom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedProject || !editMainBomName.trim()) return;
+    const projId = selectedProject.id;
+    const before = {
+      mainBomName: getMainBomName(selectedProject),
+      mainBomNumber: getMainBomNumber(selectedProject),
+      mainBomDescription: selectedProject.mainBomDescription || '',
+    };
+    const after = {
+      mainBomName: (editMainBomName.trim() || 'Main BOM').slice(0, 100),
+      mainBomNumber: editMainBomNumber.trim().slice(0, 40),
+      mainBomDescription: editMainBomDesc.trim().slice(0, 500),
+    };
+    setSavingMainBom(true);
+    try {
+      await updateMainBomMeta(projId, after);
+      recordUndo('parts-manager', {
+        label: `Update main BOM "${after.mainBomName}"`,
+        undo: async () => {
+          await updateMainBomMeta(projId, { ...before, silent: true });
+        },
+        redo: async () => {
+          await updateMainBomMeta(projId, { ...after, silent: true });
+        },
+      });
+      setEditMainBomOpen(false);
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to update Main BOM.'
+      );
+    } finally {
+      setSavingMainBom(false);
     }
   };
 
@@ -524,28 +712,67 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     }
   };
 
+  const openCreateSubassemblyModal = (parentId = '') => {
+    setNewSubName('');
+    setNewSubNumber('');
+    setNewSubParentId(parentId);
+    setNewSubDesc('');
+    setNewSubPdfFiles([]);
+    setCreateSubOpen(true);
+  };
+
   const handleCreateSubassembly = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedProject || !newSubName.trim() || !newSubNumber.trim()) return;
     const projId = selectedProject.id;
     const trimmedName = newSubName.trim().slice(0, 100);
     const trimmedNumber = newSubNumber.trim().slice(0, 40);
+    const trimmedDesc = newSubDesc.trim().slice(0, 500);
+    const parentId = newSubParentId.trim();
+    const queuedFiles = [...newSubPdfFiles].slice(0, 15);
     setCreatingSub(true);
     try {
+      for (const f of queuedFiles) {
+        validateFileSize(f);
+      }
       const subId = await createSubassembly(projId, {
         name: newSubName,
         assemblyNumber: newSubNumber,
+        parentSubassemblyId: parentId,
+        description: trimmedDesc,
       });
+      const uploadedPdfs: StoredFileRef[] = [];
+      if (queuedFiles.length > 0) {
+        const stamp = Date.now();
+        for (let i = 0; i < queuedFiles.length; i++) {
+          const f = queuedFiles[i];
+          const ref = await uploadTeamFile(
+            f,
+            `projects/${projId}/subassemblies/${subId}/drawing_${stamp}_${i}_${f.name}`
+          );
+          uploadedPdfs.push(ref);
+        }
+        await updateSubassembly(projId, subId, {
+          drawingPdfs: uploadedPdfs,
+          silent: true,
+        });
+      }
       const subSnap = {
-        subassembly: {
-          id: subId,
-          projectId: projId,
-          teamCode: 'FRC451' as const,
-          name: trimmedName,
-          assemblyNumber: trimmedNumber,
-          createdBy: '',
-        },
-        parts: [],
+        rootId: subId,
+        subassemblies: [
+          {
+            id: subId,
+            projectId: projId,
+            teamCode: 'FRC451' as const,
+            name: trimmedName,
+            assemblyNumber: trimmedNumber,
+            parentSubassemblyId: parentId,
+            description: trimmedDesc,
+            drawingPdfs: uploadedPdfs,
+            createdBy: user?.uid || '',
+          },
+        ],
+        partsBySub: { [subId]: [] },
       };
       recordUndo('parts-manager', {
         label: `Create subassembly "${trimmedName}"`,
@@ -562,9 +789,15 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           await restoreSubassemblyTree(projId, subSnap);
         },
       });
+      if (parentId) {
+        setCollapsedTreeIds((prev) => ({ ...prev, [parentId]: false }));
+      }
       setCreateSubOpen(false);
       setNewSubName('');
       setNewSubNumber('');
+      setNewSubParentId('');
+      setNewSubDesc('');
+      setNewSubPdfFiles([]);
       setSelectedSubId(subId);
       setActiveTab('bom');
     } catch (err) {
@@ -581,6 +814,8 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     setEditingSub(sub);
     setEditSubName(sub.name);
     setEditSubNumber(sub.assemblyNumber);
+    setEditSubParentId(sub.parentSubassemblyId || '');
+    setEditSubDesc(sub.description || '');
   };
 
   const handleUpdateSubassembly = async (e: React.FormEvent) => {
@@ -595,20 +830,29 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     }
     const projId = selectedProject.id;
     const subId = editingSub.id;
+    const nextParentId = editSubParentId.trim();
+    const invalidParentIds = new Set(
+      getDescendantSubassemblyIds(subId, subassemblies)
+    );
+    const safeNextParentId = invalidParentIds.has(nextParentId)
+      ? ''
+      : nextParentId;
+
     const before = {
       name: editingSub.name,
       assemblyNumber: editingSub.assemblyNumber,
+      parentSubassemblyId: editingSub.parentSubassemblyId || '',
+      description: editingSub.description || '',
     };
     const after = {
       name: editSubName.trim().slice(0, 100),
       assemblyNumber: editSubNumber.trim().slice(0, 40),
+      parentSubassemblyId: safeNextParentId,
+      description: editSubDesc.trim().slice(0, 500),
     };
     setSavingSubEdit(true);
     try {
-      await updateSubassembly(projId, subId, {
-        name: editSubName,
-        assemblyNumber: editSubNumber,
-      });
+      await updateSubassembly(projId, subId, after);
       recordUndo('parts-manager', {
         label: `Edit subassembly "${after.name}"`,
         undo: async () => {
@@ -629,12 +873,15 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     }
   };
 
-  const handleDeleteSubassembly = async (sub: Subassembly) => {
+  const executeDeleteSubassembly = async (sub: Subassembly) => {
     if (!selectedProject) return;
     const projId = selectedProject.id;
+    const removedIds = new Set(
+      getDescendantSubassemblyIds(sub.id, subassemblies)
+    );
     try {
       const snap = await snapshotSubassemblyTree(projId, sub.id);
-      if (selectedSubId === sub.id) setSelectedSubId('main');
+      if (removedIds.has(selectedSubId)) setSelectedSubId('main');
       await deleteSubassembly(projId, sub.id, { preserveStorage: true });
       if (snap) {
         recordUndo('parts-manager', {
@@ -643,7 +890,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             await restoreSubassemblyTree(projId, snap);
           },
           redo: async () => {
-            if (selectedSubIdRef.current === sub.id) {
+            if (removedIds.has(selectedSubIdRef.current)) {
               setSelectedSubId('main');
             }
             await deleteSubassembly(projId, sub.id, {
@@ -659,6 +906,20 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
         err instanceof Error ? err.message : 'Failed to delete subassembly.'
       );
     }
+  };
+
+  const handleDeleteSubassembly = (sub: Subassembly) => {
+    const descendantIds = getDescendantSubassemblyIds(sub.id, subassemblies);
+    const hasNestedChildren = descendantIds.length > 1;
+    const totalPartsInSubtree = descendantIds.reduce(
+      (sum, id) => sum + (partsBySub[id]?.length || 0),
+      0
+    );
+    if (hasNestedChildren || totalPartsInSubtree > 0) {
+      setConfirmDeleteSub(sub);
+      return;
+    }
+    void executeDeleteSubassembly(sub);
   };
 
   const editProjectModal = (
@@ -695,6 +956,49 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             value={editProjDesc}
             onChange={(e) => setEditProjDesc(e.target.value)}
             placeholder="Describe this robot or mechanism project..."
+            className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
+          />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+              Main BOM Name
+            </label>
+            <input
+              type="text"
+              maxLength={100}
+              value={editProjMainBomName}
+              onChange={(e) => setEditProjMainBomName(e.target.value)}
+              placeholder="Main BOM"
+              className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+              Main BOM Assembly #
+            </label>
+            <input
+              type="text"
+              maxLength={40}
+              value={editProjMainBomNumber}
+              onChange={(e) => setEditProjMainBomNumber(e.target.value)}
+              placeholder="e.g., 451-000"
+              className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm font-mono-tabular"
+            />
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+            Main BOM Description (Optional)
+          </label>
+          <textarea
+            rows={2}
+            maxLength={500}
+            value={editProjMainBomDesc}
+            onChange={(e) => setEditProjMainBomDesc(e.target.value)}
+            placeholder="Notes or scope for the Main BOM assembly..."
             className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
           />
         </div>
@@ -1090,6 +1394,49 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               />
             </div>
 
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                  Main BOM Name
+                </label>
+                <input
+                  type="text"
+                  maxLength={100}
+                  value={newProjMainBomName}
+                  onChange={(e) => setNewProjMainBomName(e.target.value)}
+                  placeholder="Main BOM"
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                  Main BOM Assembly # (Optional)
+                </label>
+                <input
+                  type="text"
+                  maxLength={40}
+                  value={newProjMainBomNumber}
+                  onChange={(e) => setNewProjMainBomNumber(e.target.value)}
+                  placeholder="e.g., 451-000"
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm font-mono-tabular"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                Main BOM Description (Optional)
+              </label>
+              <textarea
+                rows={2}
+                maxLength={500}
+                value={newProjMainBomDesc}
+                onChange={(e) => setNewProjMainBomDesc(e.target.value)}
+                placeholder="Notes or scope for the Main BOM assembly..."
+                className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
+              />
+            </div>
+
             <div className="space-y-1.5">
               <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
                 Create Editor Password
@@ -1162,6 +1509,137 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   // ---------------------------------------------------------------------------
   // VIEW B: INSIDE PROJECT WORKSPACE
   // ---------------------------------------------------------------------------
+  const handleKanbanDropStatus = async (
+    p: AggregatedPart,
+    targetStatus: PartStatus
+  ) => {
+    if (!editable || p.status === targetStatus) return;
+
+    if (p.source === 'Inventory') {
+      if (targetStatus === 'Requested') {
+        setDetailModal({ type: 'request-more-spares', part: p });
+        return;
+      }
+      if (
+        targetStatus !== 'Not Started' &&
+        targetStatus !== 'Obtained' &&
+        targetStatus !== 'Denied'
+      ) {
+        pushToast(
+          'info',
+          'Inventory items only move between Obtained, Not Started, and Denied — use Request Spares to order more.'
+        );
+        return;
+      }
+    }
+
+    if (
+      targetStatus === 'Not Started' &&
+      (p.status === 'Requested' || p.sparesRequested > 0)
+    ) {
+      await handleUnsendRequest(p);
+      return;
+    }
+
+    const projId = selectedProject.id;
+    const entries = p.sourceParts.map((ref) => ({
+      subId: ref.subassemblyId,
+      partId: ref.part.id,
+      before: { ...ref.part },
+      after: computeNextPartSnapshot(ref.part, { status: targetStatus }),
+    }));
+
+    try {
+      await Promise.all(
+        entries.map((e) =>
+          updatePart(projId, e.subId, e.partId, { status: targetStatus })
+        )
+      );
+
+      recordUndo('parts-manager', {
+        label: `Move "${p.name}" to ${targetStatus}`,
+        undo: async () => {
+          await Promise.all(
+            entries.map((e) =>
+              restorePartSnapshot(projId, e.subId, e.partId, e.before, 'update', {
+                currentHasRequest: Boolean(e.after.requestedAt),
+              })
+            )
+          );
+        },
+        redo: async () => {
+          await Promise.all(
+            entries.map((e) =>
+              restorePartSnapshot(projId, e.subId, e.partId, e.after, 'update', {
+                currentHasRequest: Boolean(e.before.requestedAt),
+              })
+            )
+          );
+        },
+      });
+
+      const isPaidPurchaseRequest =
+        targetStatus === 'Requested' &&
+        (p.source === 'Purchased' || (p.source === 'Outsourced' && p.costsMoney));
+
+      if (isPaidPurchaseRequest) {
+        const subLabel = p.sourceParts
+          .map((ref) =>
+            ref.assemblyNumber
+              ? `${ref.assemblyNumber} · ${ref.subassemblyName}`
+              : ref.subassemblyName
+          )
+          .filter(Boolean)
+          .join(', ');
+        const discordRes = await notifyDiscordPurchaseRequests({
+          projectId: projId,
+          projectName: selectedProject.name,
+          requestKind: p.source === 'Outsourced' ? 'outsourced' : 'purchase',
+          items: [
+            {
+              partName: p.name,
+              partNumber: p.partNumber,
+              revision: p.type === 'Custom' ? p.revision : '',
+              partType: p.type,
+              status: 'Requested',
+              subassemblyLabel: subLabel,
+              source: p.source === 'Outsourced' ? 'Outsourced' : 'Purchased',
+              vendorOrManufacturer:
+                p.source === 'Outsourced' ? p.manufacturer || '' : p.vendor || '',
+              quantity: p.quantity,
+              sparesRequested: p.sparesRequested,
+              unitPrice: p.price ?? null,
+              priority: p.priority,
+              vendorLink: p.vendorLink,
+              pictureUrl: p.pictureUrl || '',
+              notes: p.notes,
+            },
+          ],
+        });
+        if (discordRes.ok) {
+          pushToast(
+            'success',
+            `Moved "${p.name}" to Requested and posted to Discord.`
+          );
+        } else {
+          pushToast(
+            'info',
+            `Moved "${p.name}" to Requested, but Discord post failed: ${
+              discordRes.error || 'unknown error'
+            }`
+          );
+        }
+      } else {
+        pushToast('success', `Moved "${p.name}" to ${targetStatus}.`);
+      }
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to move part status.'
+      );
+    }
+  };
+
   const renderKanban = (
     items: AggregatedPart[],
     statuses: PartStatus[],
@@ -1170,10 +1648,41 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
       {statuses.map((st) => {
         const colItems = items.filter((i) => i.status === st);
+        const isDropTarget =
+          editable &&
+          draggedKanbanPart !== null &&
+          dragOverStatus === st &&
+          draggedKanbanPart.status !== st;
         return (
           <div
             key={st}
-            className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/60 dark:bg-[#0E0E12] p-3 space-y-3"
+            onDragOver={(e) => {
+              if (!editable || !draggedKanbanPart) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              if (dragOverStatus !== st) setDragOverStatus(st);
+            }}
+            onDragLeave={(e) => {
+              if (!editable) return;
+              if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                setDragOverStatus((prev) => (prev === st ? null : prev));
+              }
+            }}
+            onDrop={(e) => {
+              if (!editable) return;
+              e.preventDefault();
+              const dropped = draggedKanbanPart;
+              setDraggedKanbanPart(null);
+              setDragOverStatus(null);
+              if (dropped) {
+                void handleKanbanDropStatus(dropped, st);
+              }
+            }}
+            className={`rounded-xl border p-3 space-y-3 transition-colors ${
+              isDropTarget
+                ? 'border-red-500 ring-2 ring-red-500/30 bg-red-500/5 dark:bg-red-500/10'
+                : 'border-zinc-200 dark:border-zinc-800 bg-zinc-100/60 dark:bg-[#0E0E12]'
+            }`}
           >
             <div className="flex items-center justify-between px-1">
               <StatusLabel status={st} />
@@ -1181,167 +1690,215 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                 {colItems.length}
               </span>
             </div>
-            <div className="space-y-2.5">
+            <div className="space-y-2.5 min-h-[48px]">
               {colItems.length === 0 ? (
                 <div className="text-xs text-zinc-500 py-6 text-center">
-                  None
+                  {isDropTarget ? 'Drop to move here' : 'None'}
                 </div>
               ) : (
-                colItems.map((p) => (
-                  <div
-                    key={p.id}
-                    className={`rounded-lg border p-3 space-y-2 ${
-                      editable && bulkSelectMode && selectedPartIds.includes(p.id)
-                        ? 'border-red-500 bg-red-500/5 dark:bg-red-500/10'
-                        : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317]'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-start gap-2 min-w-0">
-                        {editable && bulkSelectMode ? (
-                          <input
-                            type="checkbox"
-                            aria-label={`Select ${p.name}`}
-                            checked={selectedPartIds.includes(p.id)}
-                            onChange={() => togglePartSelected(p.id)}
-                            className="mt-0.5 rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer shrink-0"
-                          />
-                        ) : null}
-                        <div className="min-w-0 space-y-1">
-                          <div className="text-sm font-semibold truncate">
-                            {p.name}
-                          </div>
-                          <div className="text-xs font-mono-tabular text-zinc-500">
-                            {p.partNumber}
-                            {p.type === 'Custom' && p.revision ? ` · Rev ${p.revision}` : ''}{' '}
-                            · Qty {p.quantity}
-                          </div>
-                          {selectedSubId === 'main' ? (
-                            <SubassemblyLabels part={p} compact />
+                colItems.map((p) => {
+                  const isBeingDragged =
+                    editable &&
+                    draggedKanbanPart?.id === p.id &&
+                    draggedKanbanPart?.subassemblyId === p.subassemblyId;
+                  return (
+                    <div
+                      key={`${p.subassemblyId}-${p.id}`}
+                      draggable={editable}
+                      onDragStart={(e) => {
+                        if (!editable) return;
+                        setDraggedKanbanPart(p);
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', p.id);
+                      }}
+                      onDragEnd={() => {
+                        setDraggedKanbanPart(null);
+                        setDragOverStatus(null);
+                      }}
+                      className={`rounded-lg border p-3 space-y-2 transition-all ${
+                        editable ? 'cursor-grab active:cursor-grabbing' : ''
+                      } ${isBeingDragged ? 'opacity-45 scale-[0.98]' : ''} ${
+                        editable && bulkSelectMode && selectedPartIds.includes(p.id)
+                          ? 'border-red-500 bg-red-500/5 dark:bg-red-500/10'
+                          : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317]'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2 min-w-0">
+                          {editable ? (
+                            <GripVertical className="w-3.5 h-3.5 text-zinc-400 shrink-0 mt-0.5" />
                           ) : null}
+                          {editable && bulkSelectMode ? (
+                            <input
+                              type="checkbox"
+                              aria-label={`Select ${p.name}`}
+                              checked={selectedPartIds.includes(p.id)}
+                              onChange={() => togglePartSelected(p.id)}
+                              className="mt-0.5 rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer shrink-0"
+                            />
+                          ) : null}
+                          <div className="min-w-0 space-y-1">
+                            <div className="text-sm font-semibold truncate">
+                              {p.name}
+                            </div>
+                            <div className="text-xs font-mono-tabular text-zinc-500">
+                              {p.partNumber}
+                              {p.type === 'Custom' && p.revision
+                                ? ` · Rev ${p.revision}`
+                                : ''}{' '}
+                              · Qty {p.quantity}
+                            </div>
+                            {selectedSubId === 'main' ||
+                            activeSubHasChildren ||
+                            bomMode === 'structured' ? (
+                              <SubassemblyLabels part={p} compact />
+                            ) : null}
+                          </div>
                         </div>
-                      </div>
-                      {p.type === 'Custom' &&
-                      p.source === 'In-House' &&
-                      (p.status === 'In-Progress' ||
-                        Boolean(p.machiningNotes?.trim()) ||
-                        (p.machinesUsed && p.machinesUsed.length > 0) ||
-                        (p.totalMachined || 0) > 0) ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDetailModal({
-                              type: 'in-progress-details',
-                              part: p,
-                            })
-                          }
-                          title="View machinist progress & notes"
-                          className="shrink-0 underline decoration-dotted underline-offset-4 decoration-amber-500/70 hover:opacity-80 cursor-pointer"
-                        >
-                          <StatusLabel status={p.status} />
-                        </button>
-                      ) : null}
-                    </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-600 dark:text-zinc-400">
-                      <span className="truncate">
-                        {p.source === 'In-House'
-                          ? p.machines.join(', ') || 'In-House'
-                          : p.type === 'COTS'
-                          ? `${p.vendor} · ${p.source}${
-                              p.sparesRequested > 0
-                                ? ` (${p.sparesRequested} spares req)`
-                                : ''
-                            }`
-                          : p.manufacturer}
-                      </span>
-                      {renderPriorityCell(p, true)}
-                    </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-100 dark:border-zinc-800">
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDetailModal({
-                              type: 'history',
-                              part: p,
-                            })
-                          }
-                          title="Part Activity & Audit Log"
-                          className="p-1.5 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
-                        >
-                          <History className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDetailModal({
-                              type: 'notes',
-                              part: p,
-                              canEdit: editable,
-                            })
-                          }
-                          title="Notes"
-                          className="p-1.5 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
-                        >
-                          <StickyNote className="w-3.5 h-3.5" />
-                        </button>
-                        {editable || p.pictureUrl ? (
+                        {p.type === 'Custom' &&
+                        p.source === 'In-House' &&
+                        (p.status === 'In-Progress' ||
+                          Boolean(p.machiningNotes?.trim()) ||
+                          (p.machinesUsed && p.machinesUsed.length > 0) ||
+                          (p.totalMachined || 0) > 0) ? (
                           <button
                             type="button"
                             onClick={() =>
                               setDetailModal({
-                                type: 'picture',
+                                type: 'in-progress-details',
+                                part: p,
+                              })
+                            }
+                            title="View machinist progress & notes"
+                            className="shrink-0 underline decoration-dotted underline-offset-4 decoration-amber-500/70 hover:opacity-80 cursor-pointer"
+                          >
+                            <StatusLabel status={p.status} />
+                          </button>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-600 dark:text-zinc-400">
+                        <span className="truncate">
+                          {p.source === 'In-House'
+                            ? p.machines.join(', ') || 'In-House'
+                            : p.type === 'COTS'
+                            ? `${p.vendor} · ${p.source}${
+                                p.sparesRequested > 0
+                                  ? ` (${p.sparesRequested} spares req)`
+                                  : ''
+                              }`
+                            : p.manufacturer}
+                        </span>
+                        {renderPriorityCell(p, true)}
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-100 dark:border-zinc-800">
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDetailModal({
+                                type: 'history',
+                                part: p,
+                              })
+                            }
+                            title="Part Activity & Audit Log"
+                            className="p-1.5 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                          >
+                            <History className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDetailModal({
+                                type: 'notes',
                                 part: p,
                                 canEdit: editable,
                               })
                             }
-                            title={p.pictureUrl ? 'View / Manage Part Picture' : 'Attach Part Picture'}
-                            className={`p-1.5 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 ${
-                              p.pictureUrl
-                                ? 'text-red-500'
-                                : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
-                            }`}
+                            title="Notes"
+                            className="p-1.5 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
                           >
-                            <ImageIcon className="w-3.5 h-3.5" />
+                            <StickyNote className="w-3.5 h-3.5" />
                           </button>
-                        ) : null}
-                        {p.type === 'Custom' ? (
-                          <>
+                          {editable || p.pictureUrl ? (
                             <button
                               type="button"
                               onClick={() =>
                                 setDetailModal({
-                                  type: 'drawing',
+                                  type: 'picture',
                                   part: p,
                                   canEdit: editable,
                                 })
                               }
-                              title="Drawing PDF"
-                              className="p-1.5 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
-                            >
-                              <FileText className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setDetailModal({
-                                  type: 'files',
-                                  part: p,
-                                  canEdit: editable,
-                                })
+                              title={
+                                p.pictureUrl
+                                  ? 'View / Manage Part Picture'
+                                  : 'Attach Part Picture'
                               }
-                              title="Files"
-                              className="p-1.5 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                              className={`p-1.5 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 ${
+                                p.pictureUrl
+                                  ? 'text-red-500'
+                                  : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                              }`}
                             >
-                              <Paperclip className="w-3.5 h-3.5" />
+                              <ImageIcon className="w-3.5 h-3.5" />
                             </button>
-                          </>
-                        ) : null}
+                          ) : null}
+                          {p.type === 'Custom' ? (
+                            <>
+                              {(() => {
+                                const pdfCount = getPartDrawingPdfs(p).length;
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setDetailModal({
+                                        type: 'drawing',
+                                        part: p,
+                                        canEdit: editable,
+                                      })
+                                    }
+                                    title={
+                                      pdfCount > 0
+                                        ? `Drawing PDFs (${pdfCount})`
+                                        : 'Drawing PDFs'
+                                    }
+                                    className={`inline-flex items-center gap-0.5 p-1.5 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 ${
+                                      pdfCount > 0
+                                        ? 'text-red-500'
+                                        : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                                    }`}
+                                  >
+                                    <FileText className="w-3.5 h-3.5" />
+                                    {pdfCount > 0 ? (
+                                      <span className="text-[10px] font-mono-tabular font-bold">
+                                        {pdfCount}
+                                      </span>
+                                    ) : null}
+                                  </button>
+                                );
+                              })()}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDetailModal({
+                                    type: 'files',
+                                    part: p,
+                                    canEdit: editable,
+                                  })
+                                }
+                                title="Files"
+                                className="p-1.5 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                              >
+                                <Paperclip className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          ) : null}
+                        </div>
+                        {extraAction ? extraAction(p) : null}
                       </div>
-                      {extraAction ? extraAction(p) : null}
                     </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>
@@ -1755,27 +2312,62 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           </div>
 
           <div className="space-y-1 pt-2 border-t border-zinc-200 dark:border-zinc-800">
-            <button
-              type="button"
-              onClick={() => setSelectedSubId('main')}
-              className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-semibold transition-colors ${
-                selectedSubId === 'main'
-                  ? 'bg-red-600 text-white'
-                  : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800'
-              }`}
-            >
-              <span className="truncate">Main BOM (Flattened)</span>
-              <span className="font-mono-tabular opacity-80">
-                {buildFlattenedMainParts(allParts, subassemblies).length}
-              </span>
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setSelectedSubId('main')}
+                className={`flex-1 min-w-0 flex items-center justify-between px-3 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                  selectedSubId === 'main'
+                    ? 'bg-red-600 text-white'
+                    : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                }`}
+              >
+                <span className="truncate">{formatMainBomLabel(selectedProject)}</span>
+                <span className="font-mono-tabular opacity-80 ml-2 shrink-0">
+                  {buildFlattenedMainParts(allParts, subassemblies, selectedProject).length}
+                </span>
+              </button>
+              {editable || (selectedProject.mainBomDrawingPdfs?.length || 0) > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setAssemblyDrawingsTarget({ kind: 'main' })}
+                  title={`Assembly Drawing PDFs (${selectedProject.mainBomDrawingPdfs?.length || 0})`}
+                  className={`inline-flex items-center gap-0.5 p-1.5 rounded shrink-0 ${
+                    (selectedProject.mainBomDrawingPdfs?.length || 0) > 0
+                      ? 'text-red-500 hover:bg-red-500/10'
+                      : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
+                  }`}
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  {(selectedProject.mainBomDrawingPdfs?.length || 0) > 0 ? (
+                    <span className="text-[10px] font-mono-tabular font-bold">
+                      {selectedProject.mainBomDrawingPdfs?.length}
+                    </span>
+                  ) : null}
+                </button>
+              ) : null}
+              {editable ? (
+                <button
+                  type="button"
+                  onClick={openEditMainBomModal}
+                  title="Edit Main BOM (name, assembly #, description)"
+                  className="p-1.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-white shrink-0"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
+              ) : null}
+            </div>
 
             <div className="pt-2 pb-1 px-1 flex items-center justify-between text-[11px] font-semibold text-zinc-500">
               <span>Subassemblies ({subassemblies.length})</span>
               {editable ? (
                 <button
                   type="button"
-                  onClick={() => setCreateSubOpen(true)}
+                  onClick={() =>
+                    openCreateSubassemblyModal(
+                      selectedSubId !== 'main' ? selectedSubId : ''
+                    )
+                  }
                   className="inline-flex items-center gap-1 text-red-600 dark:text-red-400 hover:underline"
                 >
                   <Plus className="w-3.5 h-3.5" />
@@ -1784,56 +2376,152 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               ) : null}
             </div>
 
-            {subassemblies.map((sub) => {
-              const count = (partsBySub[sub.id] || []).length;
-              const active = selectedSubId === sub.id;
-              return (
-                <div key={sub.id} className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedSubId(sub.id)}
-                    className={`flex-1 min-w-0 flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
-                      active
-                        ? 'bg-red-600 text-white font-semibold'
-                        : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800'
-                    }`}
-                  >
-                    <span className="truncate">
-                      {sub.assemblyNumber} · {sub.name}
-                    </span>
-                    <span className="font-mono-tabular opacity-75 ml-2">
-                      {count}
-                    </span>
-                  </button>
-                  {editable ? (
-                    <>
+            {(() => {
+              const subMap = new Map(subassemblies.map((s) => [s.id, s]));
+              const sidebarIndentClasses = [
+                'pl-0',
+                'pl-3',
+                'pl-6',
+                'pl-9',
+                'pl-12',
+              ];
+              return subTreeList
+                .filter((item) => {
+                  let curParent = item.parentId;
+                  const seen = new Set<string>();
+                  while (curParent && !seen.has(curParent)) {
+                    seen.add(curParent);
+                    if (collapsedTreeIds[curParent]) return false;
+                    const pSub = subMap.get(curParent);
+                    curParent = pSub?.parentSubassemblyId || '';
+                  }
+                  return true;
+                })
+                .map((item) => {
+                  const sub = item.subassembly;
+                  const descIds = getDescendantSubassemblyIds(sub.id, subassemblies);
+                  const count = descIds.reduce(
+                    (sum, id) => sum + (partsBySub[id]?.length || 0),
+                    0
+                  );
+                  const active = selectedSubId === sub.id;
+                  const hasChildren = item.childrenIds.length > 0;
+                  const isCollapsed = Boolean(collapsedTreeIds[sub.id]);
+                  const pdfCount = sub.drawingPdfs?.length || 0;
+                  const indentCls =
+                    sidebarIndentClasses[
+                      Math.min(item.depth, sidebarIndentClasses.length - 1)
+                    ];
+                  return (
+                    <div
+                      key={sub.id}
+                      className={`flex items-center gap-0.5 ${indentCls}`}
+                    >
+                      {hasChildren ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCollapsedTreeIds((prev) => ({
+                              ...prev,
+                              [sub.id]: !prev[sub.id],
+                            }))
+                          }
+                          title={isCollapsed ? 'Expand child subassemblies' : 'Collapse child subassemblies'}
+                          className="p-1 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-white shrink-0"
+                        >
+                          {isCollapsed ? (
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      ) : item.depth > 0 ? (
+                        <span className="w-5 text-center text-[10px] text-zinc-400 shrink-0 select-none">
+                          └
+                        </span>
+                      ) : null}
                       <button
                         type="button"
-                        onClick={() => openEditSubassemblyModal(sub)}
-                        title="Edit subassembly"
-                        className="p-1.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
+                        onClick={() => setSelectedSubId(sub.id)}
+                        className={`flex-1 min-w-0 flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition-colors ${
+                          active
+                            ? 'bg-red-600 text-white font-semibold'
+                            : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                        }`}
                       >
-                        <Pencil className="w-3.5 h-3.5" />
+                        <span className="truncate">
+                          {sub.assemblyNumber} · {sub.name}
+                        </span>
+                        <span className="font-mono-tabular opacity-75 ml-1.5 shrink-0">
+                          {count}
+                        </span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteSubassembly(sub)}
-                        title="Delete subassembly"
-                        className="p-1.5 rounded text-zinc-400 hover:text-red-500"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </>
-                  ) : null}
-                </div>
-              );
-            })}
+                      {editable || pdfCount > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAssemblyDrawingsTarget({
+                              kind: 'subassembly',
+                              subId: sub.id,
+                            })
+                          }
+                          title={`Assembly Drawing PDFs (${pdfCount})`}
+                          className={`inline-flex items-center gap-0.5 p-1 rounded shrink-0 ${
+                            pdfCount > 0
+                              ? 'text-red-500 hover:bg-red-500/10'
+                              : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
+                          }`}
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          {pdfCount > 0 ? (
+                            <span className="text-[10px] font-mono-tabular font-bold">
+                              {pdfCount}
+                            </span>
+                          ) : null}
+                        </button>
+                      ) : null}
+                      {editable ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openCreateSubassemblyModal(sub.id)}
+                            title="Add nested subassembly inside this subassembly"
+                            className="p-1 rounded text-zinc-400 hover:text-red-500 shrink-0"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditSubassemblyModal(sub)}
+                            title="Edit subassembly"
+                            className="p-1 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-white shrink-0"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSubassembly(sub)}
+                            title="Delete subassembly"
+                            className="p-1 rounded text-zinc-400 hover:text-red-500 shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      ) : null}
+                    </div>
+                  );
+                });
+            })()}
           </div>
 
           {editable ? (
             <button
               type="button"
-              onClick={() => setCreateSubOpen(true)}
+              onClick={() =>
+                openCreateSubassemblyModal(
+                  selectedSubId !== 'main' ? selectedSubId : ''
+                )
+              }
               className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 hover:border-red-500 text-xs font-semibold transition-colors"
             >
               <Plus className="w-3.5 h-3.5 text-red-500" />
@@ -1846,17 +2534,122 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       {/* Main Content Area */}
       <main className="flex-1 min-w-0 space-y-4">
         {/* Top Context Header + Actions */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-2xl font-bold tracking-tight text-zinc-900 dark:text-white">
-              {selectedSubId === 'main'
-                ? 'Main Cumulative BOM'
-                : `${activeSubassembly?.assemblyNumber} — ${activeSubassembly?.name}`}
-            </h2>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            {breadcrumbChain.length > 0 ? (
+              <nav
+                aria-label="Assembly breadcrumb"
+                className="flex flex-wrap items-center gap-1 text-xs text-zinc-500 dark:text-zinc-400"
+              >
+                <button
+                  type="button"
+                  onClick={() => setSelectedSubId('main')}
+                  className="hover:text-red-600 dark:hover:text-red-400 font-medium hover:underline"
+                >
+                  {formatMainBomLabel(selectedProject)}
+                </button>
+                {breadcrumbChain.map((crumb, idx) => {
+                  const isLast = idx === breadcrumbChain.length - 1;
+                  return (
+                    <React.Fragment key={crumb.id}>
+                      <ChevronRight className="w-3 h-3 shrink-0" />
+                      {isLast ? (
+                        <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                          {crumb.assemblyNumber} · {crumb.name}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedSubId(crumb.id)}
+                          className="hover:text-red-600 dark:hover:text-red-400 font-medium hover:underline"
+                        >
+                          {crumb.assemblyNumber} · {crumb.name}
+                        </button>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </nav>
+            ) : null}
+
+            {(() => {
+              const activePdfCount =
+                selectedSubId === 'main'
+                  ? selectedProject.mainBomDrawingPdfs?.length || 0
+                  : activeSubassembly?.drawingPdfs?.length || 0;
+              const activeDesc =
+                selectedSubId === 'main'
+                  ? selectedProject.mainBomDescription?.trim() || ''
+                  : activeSubassembly?.description?.trim() || '';
+              return (
+                <>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h2 className="text-2xl font-bold tracking-tight text-zinc-900 dark:text-white">
+                      {selectedSubId === 'main'
+                        ? formatMainBomLabel(selectedProject)
+                        : `${activeSubassembly?.assemblyNumber} — ${activeSubassembly?.name}`}
+                    </h2>
+                    {editable && selectedSubId === 'main' ? (
+                      <button
+                        type="button"
+                        onClick={openEditMainBomModal}
+                        title="Edit Main BOM (name, assembly #, description)"
+                        className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-zinc-500 hover:text-red-500 hover:border-red-500/60"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    ) : null}
+                    {editable && selectedSubId !== 'main' && activeSubassembly ? (
+                      <button
+                        type="button"
+                        onClick={() => openEditSubassemblyModal(activeSubassembly)}
+                        title="Edit subassembly details & description"
+                        className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-zinc-500 hover:text-red-500 hover:border-red-500/60"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    ) : null}
+                    {editable || activePdfCount > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAssemblyDrawingsTarget(
+                            selectedSubId === 'main'
+                              ? { kind: 'main' }
+                              : { kind: 'subassembly', subId: selectedSubId }
+                          )
+                        }
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+                          activePdfCount > 0
+                            ? 'border-red-500/40 bg-red-600/10 text-red-600 dark:text-red-400 hover:border-red-500'
+                            : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-zinc-600 dark:text-zinc-300 hover:border-red-500'
+                        }`}
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        <span>
+                          {activePdfCount > 0
+                            ? `Drawings (${activePdfCount})`
+                            : 'Attach Drawings'}
+                        </span>
+                      </button>
+                    ) : null}
+                  </div>
+                  {activeDesc ? (
+                    <p className="text-xs text-zinc-700 dark:text-zinc-300 leading-relaxed whitespace-pre-wrap max-w-3xl">
+                      {activeDesc}
+                    </p>
+                  ) : null}
+                </>
+              );
+            })()}
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              {selectedSubId === 'main'
-                ? 'Automatically combines identical parts across all Subassemblies and sums quantities.'
-                : 'Subassembly parts workspace.'}
+              {bomMode === 'flattened'
+                ? selectedSubId === 'main'
+                  ? 'Flattened BOM combines identical parts across the Main BOM and all subassemblies and sums quantities.'
+                  : activeSubHasChildren
+                  ? 'Flattened view combines identical parts across this subassembly and its nested child subassemblies.'
+                  : 'Subassembly parts workspace (flattened quantities).'
+                : 'Structured view groups direct parts and nested child subassemblies in hierarchy.'}
             </p>
           </div>
 
@@ -1873,17 +2666,26 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               </button>
             ) : null}
 
-            {editable && selectedSubId !== 'main' ? (
+            {editable ? (
               <button
                 type="button"
                 onClick={() => {
                   setEditingPart(null);
+                  setWizardTargetSubId(
+                    selectedSubId === 'main'
+                      ? MAIN_BOM_SUBASSEMBLY_ID
+                      : selectedSubId
+                  );
                   setWizardOpen(true);
                 }}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold transition-all active:scale-[0.98]"
               >
                 <Plus className="w-4 h-4" />
-                <span>Add Parts</span>
+                <span>
+                  {selectedSubId === 'main'
+                    ? `Add Part to ${getMainBomName(selectedProject)}`
+                    : 'Add Parts'}
+                </span>
               </button>
             ) : null}
           </div>
@@ -2009,36 +2811,65 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             </select>
           </div>
 
-          {activeTab === 'in-house' ||
-          activeTab === 'purchased' ||
-          activeTab === 'outsourced' ? (
+          <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1 p-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317]">
               <button
                 type="button"
-                onClick={() => setViewMode('table')}
+                onClick={() => setBomMode('flattened')}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-semibold ${
-                  viewMode === 'table'
-                    ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900'
-                    : 'text-zinc-500'
+                  bomMode === 'flattened'
+                    ? 'bg-red-600 text-white'
+                    : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
                 }`}
               >
-                <Table2 className="w-3.5 h-3.5" />
-                <span>Table</span>
+                <Layers className="w-3.5 h-3.5" />
+                <span>Flattened</span>
               </button>
               <button
                 type="button"
-                onClick={() => setViewMode('kanban')}
+                onClick={() => setBomMode('structured')}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-semibold ${
-                  viewMode === 'kanban'
-                    ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900'
-                    : 'text-zinc-500'
+                  bomMode === 'structured'
+                    ? 'bg-red-600 text-white'
+                    : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
                 }`}
               >
-                <Kanban className="w-3.5 h-3.5" />
-                <span>Kanban</span>
+                <ListTree className="w-3.5 h-3.5" />
+                <span>Structured</span>
               </button>
             </div>
-          ) : null}
+
+            {activeTab === 'in-house' ||
+            activeTab === 'purchased' ||
+            activeTab === 'outsourced' ? (
+              <div className="flex items-center gap-1 p-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317]">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('table')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-semibold ${
+                    viewMode === 'table'
+                      ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900'
+                      : 'text-zinc-500'
+                  }`}
+                >
+                  <Table2 className="w-3.5 h-3.5" />
+                  <span>Table</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('kanban')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-semibold ${
+                    viewMode === 'kanban'
+                      ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900'
+                      : 'text-zinc-500'
+                  }`}
+                >
+                  <Kanban className="w-3.5 h-3.5" />
+                  <span>Kanban</span>
+                </button>
+              </div>
+            ) : null}
+          </div>
         </div>
 
         {/* Multi-Select Action Bar */}
@@ -2123,733 +2954,1170 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           </div>
         ) : null}
 
-        {/* TAB 1: BOM TABLE */}
-        {!projectDataLoading && activeTab === 'bom' ? (
-          <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] overflow-x-auto">
-            {bomParts.length === 0 ? (
-              <div className="p-10 text-center space-y-2">
-                <p className="text-sm font-semibold">No parts in this BOM yet.</p>
-                <p className="text-xs text-zinc-500">
-                  {editable
-                    ? selectedSubId === 'main'
-                      ? 'Select or create a Subassembly on the left to add parts.'
-                      : 'Click "Add Parts" above to launch the conditional part wizard.'
-                    : 'Parts added in Parts Manager will appear here in real time.'}
-                </p>
-              </div>
-            ) : (
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400">
-                    {editable && bulkSelectMode ? (
-                      <th className="py-3 pl-4 pr-2 w-9">
-                        <input
-                          type="checkbox"
-                          aria-label="Select all visible parts"
-                          checked={allVisibleSelected}
-                          onChange={toggleSelectAllVisible}
-                          className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
-                        />
-                      </th>
-                    ) : null}
-                    <th className="py-3 px-4 font-semibold">Part Name</th>
-                    {selectedSubId === 'main' ? (
-                      <th className="py-3 px-3 font-semibold">Subassembly</th>
-                    ) : null}
-                    <th className="py-3 px-3 font-semibold">Part Number</th>
-                    <th className="py-3 px-3 font-semibold">Rev</th>
-                    <th className="py-3 px-3 font-semibold text-right">Qty</th>
-                    <th className="py-3 px-3 font-semibold">Type</th>
-                    <th className="py-3 px-3 font-semibold">Source</th>
-                    <th className="py-3 px-3 font-semibold">Material / Vendor</th>
-                    <th className="py-3 px-3 font-semibold">Priority</th>
-                    <th className="py-3 px-3 font-semibold">Status</th>
-                    <th className="py-3 px-3 font-semibold">Files</th>
-                    <th className="py-3 px-4 font-semibold text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
-                  {bomParts.map((p) => (
-                    <tr
-                      key={p.id}
-                      className={`hover:bg-zinc-50 dark:hover:bg-zinc-900/50 transition-colors ${
-                        editable && bulkSelectMode && selectedPartIds.includes(p.id)
-                          ? 'bg-red-500/5 dark:bg-red-500/10'
-                          : ''
-                      }`}
+        {/* Table Renderers (Flattened + Structured Hierarchy) */}
+        {(() => {
+          const tableIndentClasses = [
+            'pl-4',
+            'pl-8',
+            'pl-12',
+            'pl-16',
+            'pl-20',
+            'pl-24',
+          ];
+          const getTableIndent = (depth: number) =>
+            tableIndentClasses[
+              Math.min(Math.max(depth, 0), tableIndentClasses.length - 1)
+            ];
+
+          const partMatchesActiveTab = (p: AggregatedPart): boolean => {
+            if (activeTab === 'bom') {
+              if (typeFilter !== 'ALL' && p.type !== typeFilter) return false;
+              if (sourceFilter !== 'ALL' && p.source !== sourceFilter) return false;
+              if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
+              return matchesSearch(p);
+            }
+            if (activeTab === 'in-house') {
+              if (p.source !== 'In-House') return false;
+              if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
+              return matchesSearch(p);
+            }
+            if (activeTab === 'purchased') {
+              if (p.type !== 'COTS') return false;
+              if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
+              return matchesSearch(p);
+            }
+            if (activeTab === 'outsourced') {
+              if (p.source !== 'Outsourced') return false;
+              if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
+              return matchesSearch(p);
+            }
+            if (p.sparesCount <= 0) return false;
+            if (typeFilter !== 'ALL' && p.type !== typeFilter) return false;
+            if (sourceFilter !== 'ALL' && p.source !== sourceFilter) return false;
+            if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
+            return matchesSearch(p);
+          };
+
+          const hasStructuredFilters =
+            searchQuery.trim() !== '' ||
+            statusFilter !== 'ALL' ||
+            ((activeTab === 'bom' || activeTab === 'spares') &&
+              (typeFilter !== 'ALL' || sourceFilter !== 'ALL'));
+
+          const countSubtreeMatches = (node: StructuredBomNode): number => {
+            const directMatches = node.directParts.filter(partMatchesActiveTab).length;
+            return (
+              directMatches +
+              node.children.reduce((sum, c) => sum + countSubtreeMatches(c), 0)
+            );
+          };
+
+          const renderStructuredTableBody = (
+            colSpan: number,
+            renderRow: (p: AggregatedPart, nameIndentClass: string) => React.ReactNode
+          ): React.ReactNode => {
+            if (!structuredRoot) return null;
+
+            const renderNode = (node: StructuredBomNode): React.ReactNode => {
+              const directMatches = node.directParts.filter(partMatchesActiveTab);
+              const subtreeTotal = countSubtreeMatches(node);
+              if (hasStructuredFilters && subtreeTotal === 0) return null;
+
+              const isCollapsed = Boolean(collapsedBomNodeIds[node.id]);
+              const isFocused =
+                (node.isMain && selectedSubId === 'main') ||
+                (!node.isMain && selectedSubId === node.id);
+
+              return (
+                <React.Fragment key={node.id}>
+                  <tr className="bg-zinc-100/80 dark:bg-[#0E0E13] border-y border-zinc-200 dark:border-zinc-800">
+                    <td
+                      colSpan={colSpan}
+                      className={`py-2 pr-4 ${getTableIndent(node.depth)}`}
                     >
-                      {editable && bulkSelectMode ? (
-                        <td className="py-2.5 pl-4 pr-2">
-                          <input
-                            type="checkbox"
-                            aria-label={`Select ${p.name}`}
-                            checked={selectedPartIds.includes(p.id)}
-                            onChange={() => togglePartSelected(p.id)}
-                            className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
-                          />
-                        </td>
-                      ) : null}
-                      <td className="py-2.5 px-4 font-semibold text-zinc-900 dark:text-white">
-                        {p.name}
-                      </td>
-                      {selectedSubId === 'main' ? (
-                        <td className="py-2.5 px-3">
-                          <SubassemblyLabels part={p} inTable />
-                        </td>
-                      ) : null}
-                      <td className="py-2.5 px-3 font-mono-tabular text-zinc-600 dark:text-zinc-300">
-                        {p.partNumber}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono-tabular text-zinc-600 dark:text-zinc-300">
-                        {p.type === 'Custom' ? p.revision || '—' : '—'}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono-tabular text-right font-semibold">
-                        {p.quantity}
-                      </td>
-                      <td className="py-2.5 px-3">{p.type}</td>
-                      <td className="py-2.5 px-3">{renderSourceCell(p)}</td>
-                      <td className="py-2.5 px-3">
-                        {renderMaterialOrVendorCell(p)}
-                      </td>
-                      <td className="py-2.5 px-3">
-                        {renderPriorityCell(p)}
-                      </td>
-                      <td className="py-2.5 px-3">
-                        {renderStatusCell(p)}
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDetailModal({
-                              type: 'files',
-                              part: p,
-                              canEdit: editable,
-                            })
-                          }
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-zinc-200 dark:border-zinc-700 hover:border-red-500 text-xs font-medium whitespace-nowrap"
-                        >
-                          <Paperclip className="w-3 h-3" />
-                          <span>Files ({p.attachedFiles.length})</span>
-                        </button>
-                      </td>
-                      <td className="py-2.5 px-4">
-                        <div className="flex items-center justify-end gap-1">
-                          {renderActivityButton(p)}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDetailModal({
-                                type: 'notes',
-                                part: p,
-                                canEdit: editable,
-                              })
-                            }
-                            title="Notes"
-                            className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
-                          >
-                            <StickyNote className="w-4 h-4" />
-                          </button>
-                          {editable || p.pictureUrl ? (
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2 min-w-0 flex-wrap">
                             <button
                               type="button"
                               onClick={() =>
-                                setDetailModal({
-                                  type: 'picture',
-                                  part: p,
-                                  canEdit: editable,
-                                })
+                                setCollapsedBomNodeIds((prev) => ({
+                                  ...prev,
+                                  [node.id]: !prev[node.id],
+                                }))
                               }
-                              title={
-                                p.pictureUrl
-                                  ? 'View / Delete Part Picture'
-                                  : 'Attach Part Picture'
+                              className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
+                              title={isCollapsed ? 'Expand assembly' : 'Collapse assembly'}
+                            >
+                              {isCollapsed ? (
+                                <ChevronRight className="w-4 h-4" />
+                              ) : (
+                                <ChevronDown className="w-4 h-4" />
+                              )}
+                            </button>
+                            <span className="text-xs font-bold text-zinc-900 dark:text-white truncate">
+                              {node.assemblyNumber
+                                ? `${node.assemblyNumber} · ${node.name}`
+                                : node.name}
+                            </span>
+                            <span className="text-[11px] font-mono-tabular text-zinc-500">
+                              ({directMatches.length} direct
+                              {node.children.length > 0
+                                ? ` · ${subtreeTotal} total`
+                                : ''}
+                              )
+                            </span>
+                          </div>
+                          {node.description ? (
+                            <p className="pl-6 text-[11px] text-zinc-600 dark:text-zinc-400 line-clamp-2">
+                              {node.description}
+                            </p>
+                          ) : null}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {editable || node.drawingPdfs.length > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setAssemblyDrawingsTarget(
+                                  node.isMain
+                                    ? { kind: 'main' }
+                                    : { kind: 'subassembly', subId: node.id }
+                                )
                               }
-                              className={`p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 ${
-                                p.pictureUrl
-                                  ? 'text-red-500'
-                                  : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                                node.drawingPdfs.length > 0
+                                  ? 'border-red-500/40 bg-red-600/10 text-red-600 dark:text-red-400 hover:border-red-500'
+                                  : 'border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#131317] text-zinc-600 dark:text-zinc-300 hover:border-red-500'
                               }`}
                             >
-                              <ImageIcon className="w-4 h-4" />
+                              <FileText className="w-3 h-3" />
+                              <span>
+                                {node.drawingPdfs.length > 0
+                                  ? `Drawings (${node.drawingPdfs.length})`
+                                  : 'Drawings'}
+                              </span>
                             </button>
                           ) : null}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDetailModal({
-                                type: 'drawing',
-                                part: p,
-                                canEdit: editable,
-                              })
-                            }
-                            title="Drawing PDF"
-                            className={`p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 ${
-                              p.drawingPdf
-                                ? 'text-red-500'
-                                : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
-                            }`}
-                          >
-                            <FileText className="w-4 h-4" />
-                          </button>
+                          {!isFocused ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSelectedSubId(
+                                  node.isMain ? 'main' : node.id
+                                )
+                              }
+                              className="px-2 py-0.5 rounded border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#131317] hover:border-red-500 text-[11px] font-semibold text-zinc-600 dark:text-zinc-300"
+                            >
+                              Focus
+                            </button>
+                          ) : null}
                           {editable ? (
                             <>
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setEditingPart(p.sourceParts[0].part);
+                                  setEditingPart(null);
+                                  setWizardTargetSubId(
+                                    node.isMain
+                                      ? MAIN_BOM_SUBASSEMBLY_ID
+                                      : node.id
+                                  );
                                   setWizardOpen(true);
                                 }}
-                                title="Edit Properties (resets status)"
-                                className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[11px] font-semibold"
                               >
-                                <Pencil className="w-4 h-4" />
+                                <Plus className="w-3 h-3" />
+                                <span>Part</span>
                               </button>
                               <button
                                 type="button"
-                                onClick={() => setConfirmDeletePart(p)}
-                                title="Delete Part"
-                                className="p-1.5 rounded hover:bg-red-500/15 text-red-500"
+                                onClick={() =>
+                                  openCreateSubassemblyModal(
+                                    node.isMain ? '' : node.id
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#131317] hover:border-red-500 text-[11px] font-semibold text-zinc-700 dark:text-zinc-300"
                               >
-                                <Trash2 className="w-4 h-4" />
+                                <Plus className="w-3 h-3" />
+                                <span>Sub</span>
                               </button>
                             </>
                           ) : null}
                         </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
-        ) : null}
+                      </div>
+                    </td>
+                  </tr>
+                  {!isCollapsed ? (
+                    <>
+                      {directMatches.map((p) =>
+                        renderRow(p, getTableIndent(node.depth + 1))
+                      )}
+                      {directMatches.length === 0 &&
+                      node.children.length === 0 &&
+                      !hasStructuredFilters ? (
+                        <tr>
+                          <td
+                            colSpan={colSpan}
+                            className={`py-2.5 pr-4 text-[11px] italic text-zinc-400 ${getTableIndent(
+                              node.depth + 1
+                            )}`}
+                          >
+                            No direct parts in this assembly yet.
+                          </td>
+                        </tr>
+                      ) : null}
+                      {node.children.map((child) => renderNode(child))}
+                    </>
+                  ) : null}
+                </React.Fragment>
+              );
+            };
 
-        {/* TAB 2: IN-HOUSE PARTS */}
-        {!projectDataLoading && activeTab === 'in-house' ? (
-          viewMode === 'kanban' ? (
-            renderKanban(
-              inHouseParts,
-              [
-                'Not Started',
-                'Requested',
-                'Needs Drawing',
-                'Needs CAM',
-                'Ready for Machine',
-                'In-Progress',
-                'Obtained',
-              ],
-              editable
-                ? (p) => renderRequestOrUnsendAction(p, 'request-in-house', true)
-                : undefined
-            )
-          ) : (
-            <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] overflow-x-auto">
-              {inHouseParts.length === 0 ? (
-                <div className="p-10 text-center text-sm text-zinc-500">
-                  No In-House parts found.
-                </div>
-              ) : (
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500">
-                      {editable && bulkSelectMode ? (
-                        <th className="py-3 pl-4 pr-2 w-9">
-                          <input
-                            type="checkbox"
-                            aria-label="Select all visible parts"
-                            checked={allVisibleSelected}
-                            onChange={toggleSelectAllVisible}
-                            className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
-                          />
-                        </th>
-                      ) : null}
-                      <th className="py-3 px-4 font-semibold">Part Name</th>
-                      {selectedSubId === 'main' ? (
-                        <th className="py-3 px-3 font-semibold">Subassembly</th>
-                      ) : null}
-                      <th className="py-3 px-3 font-semibold">Part Number</th>
-                      <th className="py-3 px-3 font-semibold">Rev</th>
-                      <th className="py-3 px-3 font-semibold text-right">Qty</th>
-                      <th className="py-3 px-3 font-semibold text-right">
-                        Spares Req
-                      </th>
-                      <th className="py-3 px-3 font-semibold">Material</th>
-                      <th className="py-3 px-3 font-semibold">Machines</th>
-                      <th className="py-3 px-3 font-semibold">Priority</th>
-                      <th className="py-3 px-3 font-semibold">Status</th>
-                      <th className="py-3 px-4 font-semibold text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
-                    {inHouseParts.map((p) => (
-                      <tr
-                        key={p.id}
-                        className={`hover:bg-zinc-50 dark:hover:bg-zinc-900/50 ${
-                          editable && bulkSelectMode && selectedPartIds.includes(p.id)
-                            ? 'bg-red-500/5 dark:bg-red-500/10'
-                            : ''
+            return <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">{renderNode(structuredRoot)}</tbody>;
+          };
+
+          const renderBomRow = (p: AggregatedPart, nameIndentClass = 'px-4') => (
+            <tr
+              key={`${p.subassemblyId}-${p.id}`}
+              className={`hover:bg-zinc-50 dark:hover:bg-zinc-900/50 transition-colors ${
+                editable && bulkSelectMode && selectedPartIds.includes(p.id)
+                  ? 'bg-red-500/5 dark:bg-red-500/10'
+                  : ''
+              }`}
+            >
+              {editable && bulkSelectMode ? (
+                <td className="py-2.5 pl-4 pr-2">
+                  <input
+                    type="checkbox"
+                    aria-label={`Select ${p.name}`}
+                    checked={selectedPartIds.includes(p.id)}
+                    onChange={() => togglePartSelected(p.id)}
+                    className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
+                  />
+                </td>
+              ) : null}
+              <td
+                className={`py-2.5 pr-4 font-semibold text-zinc-900 dark:text-white ${nameIndentClass}`}
+              >
+                {p.name}
+              </td>
+              {showSubassemblyCol ? (
+                <td className="py-2.5 px-3">
+                  <SubassemblyLabels part={p} inTable />
+                </td>
+              ) : null}
+              <td className="py-2.5 px-3 font-mono-tabular text-zinc-600 dark:text-zinc-300">
+                {p.partNumber}
+              </td>
+              <td className="py-2.5 px-3 font-mono-tabular text-zinc-600 dark:text-zinc-300">
+                {p.type === 'Custom' ? p.revision || '—' : '—'}
+              </td>
+              <td className="py-2.5 px-3 font-mono-tabular text-right font-semibold">
+                {p.quantity}
+              </td>
+              <td className="py-2.5 px-3">{p.type}</td>
+              <td className="py-2.5 px-3">{renderSourceCell(p)}</td>
+              <td className="py-2.5 px-3">{renderMaterialOrVendorCell(p)}</td>
+              <td className="py-2.5 px-3">{renderPriorityCell(p)}</td>
+              <td className="py-2.5 px-3">{renderStatusCell(p)}</td>
+              <td className="py-2.5 px-3">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDetailModal({
+                      type: 'files',
+                      part: p,
+                      canEdit: editable,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-zinc-200 dark:border-zinc-700 hover:border-red-500 text-xs font-medium whitespace-nowrap"
+                >
+                  <Paperclip className="w-3 h-3" />
+                  <span>Files ({p.attachedFiles.length})</span>
+                </button>
+              </td>
+              <td className="py-2.5 px-4">
+                <div className="flex items-center justify-end gap-1">
+                  {renderActivityButton(p)}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDetailModal({
+                        type: 'notes',
+                        part: p,
+                        canEdit: editable,
+                      })
+                    }
+                    title="Notes"
+                    className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                  >
+                    <StickyNote className="w-4 h-4" />
+                  </button>
+                  {editable || p.pictureUrl ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDetailModal({
+                          type: 'picture',
+                          part: p,
+                          canEdit: editable,
+                        })
+                      }
+                      title={
+                        p.pictureUrl
+                          ? 'View / Delete Part Picture'
+                          : 'Attach Part Picture'
+                      }
+                      className={`p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 ${
+                        p.pictureUrl
+                          ? 'text-red-500'
+                          : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                      }`}
+                    >
+                      <ImageIcon className="w-4 h-4" />
+                    </button>
+                  ) : null}
+                  {(() => {
+                    const pdfCount = getPartDrawingPdfs(p).length;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDetailModal({
+                            type: 'drawing',
+                            part: p,
+                            canEdit: editable,
+                          })
+                        }
+                        title={
+                          pdfCount > 0
+                            ? `Drawing PDFs (${pdfCount})`
+                            : 'Drawing PDFs'
+                        }
+                        className={`inline-flex items-center gap-0.5 p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 ${
+                          pdfCount > 0
+                            ? 'text-red-500'
+                            : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
                         }`}
                       >
-                        {editable && bulkSelectMode ? (
-                          <td className="py-2.5 pl-4 pr-2">
-                            <input
-                              type="checkbox"
-                              aria-label={`Select ${p.name}`}
-                              checked={selectedPartIds.includes(p.id)}
-                              onChange={() => togglePartSelected(p.id)}
-                              className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
-                            />
-                          </td>
+                        <FileText className="w-4 h-4" />
+                        {pdfCount > 0 ? (
+                          <span className="text-[10px] font-mono-tabular font-bold">
+                            {pdfCount}
+                          </span>
                         ) : null}
-                        <td className="py-2.5 px-4 font-semibold">
-                          {p.name}
-                        </td>
-                        {selectedSubId === 'main' ? (
-                          <td className="py-2.5 px-3">
-                            <SubassemblyLabels part={p} inTable />
-                          </td>
-                        ) : null}
-                        <td className="py-2.5 px-3 font-mono-tabular">
-                          {p.partNumber}
-                        </td>
-                        <td className="py-2.5 px-3 font-mono-tabular text-zinc-600 dark:text-zinc-300">
-                          {p.revision || '—'}
-                        </td>
-                        <td className="py-2.5 px-3 font-mono-tabular text-right font-semibold">
-                          {p.quantity}
-                        </td>
-                        <td className="py-2.5 px-3 font-mono-tabular text-right">
-                          {p.sparesRequested > 0 ? (
-                            <span className="font-semibold text-amber-600 dark:text-amber-400">
-                              {p.sparesRequested}
-                            </span>
-                          ) : (
-                            <span className="text-zinc-400">—</span>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          {renderMaterialOrVendorCell(p)}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          {p.machines.join(', ') || '—'}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          {renderPriorityCell(p)}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          {renderStatusCell(p)}
-                        </td>
-                        <td className="py-2.5 px-4">
-                          <div className="flex items-center justify-end gap-1.5">
-                            {renderActivityButton(p)}
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setDetailModal({
-                                  type: 'notes',
-                                  part: p,
-                                  canEdit: editable,
-                                })
-                              }
-                              title="Notes"
-                              className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
-                            >
-                              <StickyNote className="w-4 h-4" />
-                            </button>
-                            {editable || p.pictureUrl ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setDetailModal({
-                                    type: 'picture',
-                                    part: p,
-                                    canEdit: editable,
-                                  })
-                                }
-                                title={
-                                  p.pictureUrl
-                                    ? 'View / Delete Part Picture'
-                                    : 'Attach Part Picture'
-                                }
-                                className={`p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 ${
-                                  p.pictureUrl ? 'text-red-500' : 'text-zinc-500'
-                                }`}
-                              >
-                                <ImageIcon className="w-4 h-4" />
-                              </button>
-                            ) : null}
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setDetailModal({
-                                  type: 'files',
-                                  part: p,
-                                  canEdit: editable,
-                                })
-                              }
-                              title="Files"
-                              className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
-                            >
-                              <Paperclip className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setDetailModal({
-                                  type: 'drawing',
-                                  part: p,
-                                  canEdit: editable,
-                                })
-                              }
-                              title="Drawing PDF"
-                              className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
-                            >
-                              <FileText className="w-4 h-4" />
-                            </button>
-                            {editable
-                              ? renderRequestOrUnsendAction(p, 'request-in-house')
-                              : null}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          )
-        ) : null}
-
-        {/* TAB 3: PURCHASED PARTS (COTS) */}
-        {!projectDataLoading && activeTab === 'purchased' ? (
-          viewMode === 'kanban' ? (
-            renderKanban(
-              purchasedParts,
-              purchasedParts.some((p) => p.status === 'Denied')
-                ? ['Not Started', 'Requested', 'Shipping', 'Denied', 'Obtained']
-                : ['Not Started', 'Requested', 'Shipping', 'Obtained'],
-              editable
-                ? (p) => renderRequestOrUnsendAction(p, 'request-purchased', true)
-                : undefined
-            )
-          ) : (
-            <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] overflow-x-auto">
-              {purchasedParts.length === 0 ? (
-                <div className="p-10 text-center text-sm text-zinc-500">
-                  No COTS / Purchased parts found.
+                      </button>
+                    );
+                  })()}
+                  {editable ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingPart(p.sourceParts[0].part);
+                          setWizardTargetSubId(p.sourceParts[0].subassemblyId);
+                          setWizardOpen(true);
+                        }}
+                        title="Edit Properties (resets status)"
+                        className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeletePart(p)}
+                        title="Delete Part"
+                        className="p-1.5 rounded hover:bg-red-500/15 text-red-500"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </>
+                  ) : null}
                 </div>
-              ) : (
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500">
-                      {editable && bulkSelectMode ? (
-                        <th className="py-3 pl-4 pr-2 w-9">
-                          <input
-                            type="checkbox"
-                            aria-label="Select all visible parts"
-                            checked={allVisibleSelected}
-                            onChange={toggleSelectAllVisible}
-                            className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
-                          />
-                        </th>
-                      ) : null}
-                      <th className="py-3 px-4 font-semibold">Part Name</th>
-                      {selectedSubId === 'main' ? (
-                        <th className="py-3 px-3 font-semibold">Subassembly</th>
-                      ) : null}
-                      <th className="py-3 px-3 font-semibold">Part Number</th>
-                      <th className="py-3 px-3 font-semibold text-right">Qty</th>
-                      <th className="py-3 px-3 font-semibold text-right">
-                        Spares Req
-                      </th>
-                      <th className="py-3 px-3 font-semibold">Source</th>
-                      <th className="py-3 px-3 font-semibold">Vendor</th>
-                      <th className="py-3 px-3 font-semibold">Priority</th>
-                      <th className="py-3 px-3 font-semibold">Status</th>
-                      <th className="py-3 px-4 font-semibold text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
-                    {purchasedParts.map((p) => (
-                      <tr
-                        key={p.id}
-                        className={`hover:bg-zinc-50 dark:hover:bg-zinc-900/50 ${
-                          editable && bulkSelectMode && selectedPartIds.includes(p.id)
-                            ? 'bg-red-500/5 dark:bg-red-500/10'
-                            : ''
+              </td>
+            </tr>
+          );
+
+          const renderInHouseRow = (p: AggregatedPart, nameIndentClass = 'px-4') => (
+            <tr
+              key={`${p.subassemblyId}-${p.id}`}
+              className={`hover:bg-zinc-50 dark:hover:bg-zinc-900/50 ${
+                editable && bulkSelectMode && selectedPartIds.includes(p.id)
+                  ? 'bg-red-500/5 dark:bg-red-500/10'
+                  : ''
+              }`}
+            >
+              {editable && bulkSelectMode ? (
+                <td className="py-2.5 pl-4 pr-2">
+                  <input
+                    type="checkbox"
+                    aria-label={`Select ${p.name}`}
+                    checked={selectedPartIds.includes(p.id)}
+                    onChange={() => togglePartSelected(p.id)}
+                    className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
+                  />
+                </td>
+              ) : null}
+              <td className={`py-2.5 pr-4 font-semibold ${nameIndentClass}`}>
+                {p.name}
+              </td>
+              {showSubassemblyCol ? (
+                <td className="py-2.5 px-3">
+                  <SubassemblyLabels part={p} inTable />
+                </td>
+              ) : null}
+              <td className="py-2.5 px-3 font-mono-tabular">{p.partNumber}</td>
+              <td className="py-2.5 px-3 font-mono-tabular text-zinc-600 dark:text-zinc-300">
+                {p.revision || '—'}
+              </td>
+              <td className="py-2.5 px-3 font-mono-tabular text-right font-semibold">
+                {p.quantity}
+              </td>
+              <td className="py-2.5 px-3 font-mono-tabular text-right">
+                {p.sparesRequested > 0 ? (
+                  <span className="font-semibold text-amber-600 dark:text-amber-400">
+                    {p.sparesRequested}
+                  </span>
+                ) : (
+                  <span className="text-zinc-400">—</span>
+                )}
+              </td>
+              <td className="py-2.5 px-3">{renderMaterialOrVendorCell(p)}</td>
+              <td className="py-2.5 px-3">{p.machines.join(', ') || '—'}</td>
+              <td className="py-2.5 px-3">{renderPriorityCell(p)}</td>
+              <td className="py-2.5 px-3">{renderStatusCell(p)}</td>
+              <td className="py-2.5 px-4">
+                <div className="flex items-center justify-end gap-1.5">
+                  {renderActivityButton(p)}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDetailModal({
+                        type: 'notes',
+                        part: p,
+                        canEdit: editable,
+                      })
+                    }
+                    title="Notes"
+                    className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
+                  >
+                    <StickyNote className="w-4 h-4" />
+                  </button>
+                  {editable || p.pictureUrl ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDetailModal({
+                          type: 'picture',
+                          part: p,
+                          canEdit: editable,
+                        })
+                      }
+                      title={
+                        p.pictureUrl
+                          ? 'View / Delete Part Picture'
+                          : 'Attach Part Picture'
+                      }
+                      className={`p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 ${
+                        p.pictureUrl ? 'text-red-500' : 'text-zinc-500'
+                      }`}
+                    >
+                      <ImageIcon className="w-4 h-4" />
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDetailModal({
+                        type: 'files',
+                        part: p,
+                        canEdit: editable,
+                      })
+                    }
+                    title="Files"
+                    className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
+                  >
+                    <Paperclip className="w-4 h-4" />
+                  </button>
+                  {(() => {
+                    const pdfCount = getPartDrawingPdfs(p).length;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDetailModal({
+                            type: 'drawing',
+                            part: p,
+                            canEdit: editable,
+                          })
+                        }
+                        title={
+                          pdfCount > 0
+                            ? `Drawing PDFs (${pdfCount})`
+                            : 'Drawing PDFs'
+                        }
+                        className={`inline-flex items-center gap-0.5 p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 ${
+                          pdfCount > 0 ? 'text-red-500' : 'text-zinc-500'
                         }`}
                       >
-                        {editable && bulkSelectMode ? (
-                          <td className="py-2.5 pl-4 pr-2">
-                            <input
-                              type="checkbox"
-                              aria-label={`Select ${p.name}`}
-                              checked={selectedPartIds.includes(p.id)}
-                              onChange={() => togglePartSelected(p.id)}
-                              className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
-                            />
-                          </td>
+                        <FileText className="w-4 h-4" />
+                        {pdfCount > 0 ? (
+                          <span className="text-[10px] font-mono-tabular font-bold">
+                            {pdfCount}
+                          </span>
                         ) : null}
-                        <td className="py-2.5 px-4 font-semibold">
-                          {p.name}
-                        </td>
-                        {selectedSubId === 'main' ? (
-                          <td className="py-2.5 px-3">
-                            <SubassemblyLabels part={p} inTable />
-                          </td>
-                        ) : null}
-                        <td className="py-2.5 px-3 font-mono-tabular">
-                          {p.partNumber}
-                        </td>
-                        <td className="py-2.5 px-3 font-mono-tabular text-right font-semibold">
-                          {p.quantity}
-                        </td>
-                        <td className="py-2.5 px-3 font-mono-tabular text-right">
-                          {p.sparesRequested > 0 ? (
-                            <span className="font-semibold text-amber-600 dark:text-amber-400">
-                              {p.sparesRequested}
-                            </span>
-                          ) : (
-                            <span className="text-zinc-400">—</span>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-3">{p.source}</td>
-                        <td className="py-2.5 px-3">{p.vendor || '—'}</td>
-                        <td className="py-2.5 px-3">
-                          {renderPriorityCell(p)}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <StatusLabel status={p.status} />
-                        </td>
-                        <td className="py-2.5 px-4">
-                          <div className="flex items-center justify-end gap-1.5">
-                            {renderActivityButton(p)}
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setDetailModal({
-                                  type: 'notes',
-                                  part: p,
-                                  canEdit: editable,
-                                })
-                              }
-                              title="Notes"
-                              className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
-                            >
-                              <StickyNote className="w-4 h-4" />
-                            </button>
-                            {editable || p.pictureUrl ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setDetailModal({
-                                    type: 'picture',
-                                    part: p,
-                                    canEdit: editable,
-                                  })
-                                }
-                                title={
-                                  p.pictureUrl
-                                    ? 'View / Delete Part Picture'
-                                    : 'Attach Part Picture'
-                                }
-                                className={`p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 ${
-                                  p.pictureUrl ? 'text-red-500' : 'text-zinc-500'
-                                }`}
-                              >
-                                <ImageIcon className="w-4 h-4" />
-                              </button>
-                            ) : null}
-                            {editable
-                              ? renderRequestOrUnsendAction(p, 'request-purchased')
-                              : null}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          )
-        ) : null}
+                      </button>
+                    );
+                  })()}
+                  {editable
+                    ? renderRequestOrUnsendAction(p, 'request-in-house')
+                    : null}
+                </div>
+              </td>
+            </tr>
+          );
 
-        {/* TAB 4: OUTSOURCED PARTS */}
-        {!projectDataLoading && activeTab === 'outsourced' ? (
-          viewMode === 'kanban' ? (
-            renderKanban(
-              outsourcedParts,
-              (
-                [
-                  'Not Started',
-                  'Requested',
-                  ...(
+          const renderPurchasedRow = (p: AggregatedPart, nameIndentClass = 'px-4') => (
+            <tr
+              key={`${p.subassemblyId}-${p.id}`}
+              className={`hover:bg-zinc-50 dark:hover:bg-zinc-900/50 ${
+                editable && bulkSelectMode && selectedPartIds.includes(p.id)
+                  ? 'bg-red-500/5 dark:bg-red-500/10'
+                  : ''
+              }`}
+            >
+              {editable && bulkSelectMode ? (
+                <td className="py-2.5 pl-4 pr-2">
+                  <input
+                    type="checkbox"
+                    aria-label={`Select ${p.name}`}
+                    checked={selectedPartIds.includes(p.id)}
+                    onChange={() => togglePartSelected(p.id)}
+                    className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
+                  />
+                </td>
+              ) : null}
+              <td className={`py-2.5 pr-4 font-semibold ${nameIndentClass}`}>
+                {p.name}
+              </td>
+              {showSubassemblyCol ? (
+                <td className="py-2.5 px-3">
+                  <SubassemblyLabels part={p} inTable />
+                </td>
+              ) : null}
+              <td className="py-2.5 px-3 font-mono-tabular">{p.partNumber}</td>
+              <td className="py-2.5 px-3 font-mono-tabular text-right font-semibold">
+                {p.quantity}
+              </td>
+              <td className="py-2.5 px-3 font-mono-tabular text-right">
+                {p.sparesRequested > 0 ? (
+                  <span className="font-semibold text-amber-600 dark:text-amber-400">
+                    {p.sparesRequested}
+                  </span>
+                ) : (
+                  <span className="text-zinc-400">—</span>
+                )}
+              </td>
+              <td className="py-2.5 px-3">{p.source}</td>
+              <td className="py-2.5 px-3">{p.vendor || '—'}</td>
+              <td className="py-2.5 px-3">{renderPriorityCell(p)}</td>
+              <td className="py-2.5 px-3">
+                <StatusLabel status={p.status} />
+              </td>
+              <td className="py-2.5 px-4">
+                <div className="flex items-center justify-end gap-1.5">
+                  {renderActivityButton(p)}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDetailModal({
+                        type: 'notes',
+                        part: p,
+                        canEdit: editable,
+                      })
+                    }
+                    title="Notes"
+                    className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
+                  >
+                    <StickyNote className="w-4 h-4" />
+                  </button>
+                  {editable || p.pictureUrl ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDetailModal({
+                          type: 'picture',
+                          part: p,
+                          canEdit: editable,
+                        })
+                      }
+                      title={
+                        p.pictureUrl
+                          ? 'View / Delete Part Picture'
+                          : 'Attach Part Picture'
+                      }
+                      className={`p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 ${
+                        p.pictureUrl ? 'text-red-500' : 'text-zinc-500'
+                      }`}
+                    >
+                      <ImageIcon className="w-4 h-4" />
+                    </button>
+                  ) : null}
+                  {editable
+                    ? renderRequestOrUnsendAction(p, 'request-purchased')
+                    : null}
+                </div>
+              </td>
+            </tr>
+          );
+
+          const renderOutsourcedRow = (p: AggregatedPart, nameIndentClass = 'px-4') => (
+            <tr
+              key={`${p.subassemblyId}-${p.id}`}
+              className={`hover:bg-zinc-50 dark:hover:bg-zinc-900/50 ${
+                editable && bulkSelectMode && selectedPartIds.includes(p.id)
+                  ? 'bg-red-500/5 dark:bg-red-500/10'
+                  : ''
+              }`}
+            >
+              {editable && bulkSelectMode ? (
+                <td className="py-2.5 pl-4 pr-2">
+                  <input
+                    type="checkbox"
+                    aria-label={`Select ${p.name}`}
+                    checked={selectedPartIds.includes(p.id)}
+                    onChange={() => togglePartSelected(p.id)}
+                    className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
+                  />
+                </td>
+              ) : null}
+              <td className={`py-2.5 pr-4 font-semibold ${nameIndentClass}`}>
+                {p.name}
+              </td>
+              {showSubassemblyCol ? (
+                <td className="py-2.5 px-3">
+                  <SubassemblyLabels part={p} inTable />
+                </td>
+              ) : null}
+              <td className="py-2.5 px-3 font-mono-tabular">{p.partNumber}</td>
+              <td className="py-2.5 px-3 font-mono-tabular text-zinc-600 dark:text-zinc-300">
+                {p.revision || '—'}
+              </td>
+              <td className="py-2.5 px-3 font-mono-tabular text-right font-semibold">
+                {p.quantity}
+              </td>
+              <td className="py-2.5 px-3 font-mono-tabular text-right">
+                {p.sparesRequested > 0 ? (
+                  <span className="font-semibold text-amber-600 dark:text-amber-400">
+                    {p.sparesRequested}
+                  </span>
+                ) : (
+                  <span className="text-zinc-400">—</span>
+                )}
+              </td>
+              <td className="py-2.5 px-3">{renderMaterialOrVendorCell(p)}</td>
+              <td className="py-2.5 px-3">
+                {p.manufacturer || '—'}
+                {!p.costsMoney ? ' (No Cost)' : ''}
+              </td>
+              <td className="py-2.5 px-3">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDetailModal({
+                      type: 'files',
+                      part: p,
+                      canEdit: editable,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-zinc-200 dark:border-zinc-700 hover:border-red-500 text-xs font-medium"
+                >
+                  <Paperclip className="w-3 h-3" />
+                  <span>Files ({p.attachedFiles.length})</span>
+                </button>
+              </td>
+              <td className="py-2.5 px-3">{renderPriorityCell(p)}</td>
+              <td className="py-2.5 px-3">
+                {editable &&
+                !p.costsMoney &&
+                !(
+                  [
+                    'Needs Drawing',
+                    'Needs CAM',
+                    'Ready for Machine',
+                    'Shipping',
+                  ] as PartStatus[]
+                ).includes(p.status) ? (
+                  <select
+                    value={p.status}
+                    onChange={(e) =>
+                      void handleOutsourcedStatusChange(
+                        p,
+                        e.target.value as PartStatus
+                      )
+                    }
+                    className="px-2 py-1 rounded border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-xs"
+                  >
+                    <option value="Not Started">Not Started</option>
+                    <option value="Requested">Requested</option>
+                    <option value="In-Progress">In-Progress</option>
+                    <option value="Obtained">Obtained</option>
+                  </select>
+                ) : (
+                  <StatusLabel status={p.status} />
+                )}
+              </td>
+              <td className="py-2.5 px-4">
+                <div className="flex items-center justify-end gap-1.5">
+                  {renderActivityButton(p)}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDetailModal({
+                        type: 'notes',
+                        part: p,
+                        canEdit: editable,
+                      })
+                    }
+                    title="Notes"
+                    className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
+                  >
+                    <StickyNote className="w-4 h-4" />
+                  </button>
+                  {editable || p.pictureUrl ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDetailModal({
+                          type: 'picture',
+                          part: p,
+                          canEdit: editable,
+                        })
+                      }
+                      title={
+                        p.pictureUrl
+                          ? 'View / Delete Part Picture'
+                          : 'Attach Part Picture'
+                      }
+                      className={`p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 ${
+                        p.pictureUrl ? 'text-red-500' : 'text-zinc-500'
+                      }`}
+                    >
+                      <ImageIcon className="w-4 h-4" />
+                    </button>
+                  ) : null}
+                  {(() => {
+                    const pdfCount = getPartDrawingPdfs(p).length;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDetailModal({
+                            type: 'drawing',
+                            part: p,
+                            canEdit: editable,
+                          })
+                        }
+                        title={
+                          pdfCount > 0
+                            ? `Drawing PDFs (${pdfCount})`
+                            : 'Drawing PDFs'
+                        }
+                        className={`inline-flex items-center gap-0.5 p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 ${
+                          pdfCount > 0 ? 'text-red-500' : 'text-zinc-500'
+                        }`}
+                      >
+                        <FileText className="w-4 h-4" />
+                        {pdfCount > 0 ? (
+                          <span className="text-[10px] font-mono-tabular font-bold">
+                            {pdfCount}
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })()}
+                  {editable && p.costsMoney
+                    ? renderRequestOrUnsendAction(p, 'request-outsourced')
+                    : null}
+                </div>
+              </td>
+            </tr>
+          );
+
+          const renderSparesRow = (p: AggregatedPart, nameIndentClass = 'px-4') => (
+            <tr
+              key={`${p.subassemblyId}-${p.id}`}
+              className={`hover:bg-zinc-50 dark:hover:bg-zinc-900/50 ${
+                editable && bulkSelectMode && selectedPartIds.includes(p.id)
+                  ? 'bg-red-500/5 dark:bg-red-500/10'
+                  : ''
+              }`}
+            >
+              {editable && bulkSelectMode ? (
+                <td className="py-2.5 pl-4 pr-2">
+                  <input
+                    type="checkbox"
+                    aria-label={`Select ${p.name}`}
+                    checked={selectedPartIds.includes(p.id)}
+                    onChange={() => togglePartSelected(p.id)}
+                    className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
+                  />
+                </td>
+              ) : null}
+              <td className={`py-2.5 pr-4 font-semibold ${nameIndentClass}`}>
+                {p.name}
+              </td>
+              {showSubassemblyCol ? (
+                <td className="py-2.5 px-3">
+                  <SubassemblyLabels part={p} inTable />
+                </td>
+              ) : null}
+              <td className="py-2.5 px-3 font-mono-tabular">{p.partNumber}</td>
+              <td className="py-2.5 px-3 font-mono-tabular text-zinc-600 dark:text-zinc-300">
+                {p.type === 'Custom' ? p.revision || '—' : '—'}
+              </td>
+              <td className="py-2.5 px-3 font-mono-tabular text-right font-bold text-emerald-600 dark:text-emerald-400">
+                {p.sparesCount}
+              </td>
+              <td className="py-2.5 px-3">{p.type}</td>
+              <td className="py-2.5 px-3">{renderSourceCell(p)}</td>
+              <td className="py-2.5 px-3">{renderMaterialOrVendorCell(p)}</td>
+              <td className="py-2.5 px-3">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDetailModal({
+                      type: 'files',
+                      part: p,
+                      canEdit: editable,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-zinc-200 dark:border-zinc-700 hover:border-red-500 text-xs font-medium"
+                >
+                  <Paperclip className="w-3 h-3" />
+                  <span>Files ({p.attachedFiles.length})</span>
+                </button>
+              </td>
+              <td className="py-2.5 px-4">
+                <div className="flex items-center justify-end gap-1">
+                  {renderActivityButton(p)}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDetailModal({
+                        type: 'notes',
+                        part: p,
+                        canEdit: editable,
+                      })
+                    }
+                    title="Notes"
+                    className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
+                  >
+                    <StickyNote className="w-4 h-4" />
+                  </button>
+                  {editable || p.pictureUrl ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDetailModal({
+                          type: 'picture',
+                          part: p,
+                          canEdit: editable,
+                        })
+                      }
+                      title={
+                        p.pictureUrl
+                          ? 'View / Delete Part Picture'
+                          : 'Attach Part Picture'
+                      }
+                      className={`p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 ${
+                        p.pictureUrl ? 'text-red-500' : 'text-zinc-500'
+                      }`}
+                    >
+                      <ImageIcon className="w-4 h-4" />
+                    </button>
+                  ) : null}
+                  {(() => {
+                    const pdfCount = getPartDrawingPdfs(p).length;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDetailModal({
+                            type: 'drawing',
+                            part: p,
+                            canEdit: editable,
+                          })
+                        }
+                        title={
+                          pdfCount > 0
+                            ? `Drawing PDFs (${pdfCount})`
+                            : 'Drawing PDFs'
+                        }
+                        className={`inline-flex items-center gap-0.5 p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 ${
+                          pdfCount > 0 ? 'text-red-500' : 'text-zinc-500'
+                        }`}
+                      >
+                        <FileText className="w-4 h-4" />
+                        {pdfCount > 0 ? (
+                          <span className="text-[10px] font-mono-tabular font-bold">
+                            {pdfCount}
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })()}
+                  {editable ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDetailModal({ type: 'spare-edit', part: p })
+                      }
+                      title="Edit Spares / Request More"
+                      className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500 hover:text-red-500"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                  ) : null}
+                </div>
+              </td>
+            </tr>
+          );
+
+          const selectAllHead =
+            editable && bulkSelectMode ? (
+              <th className="py-3 pl-4 pr-2 w-9">
+                <input
+                  type="checkbox"
+                  aria-label="Select all visible parts"
+                  checked={allVisibleSelected}
+                  onChange={toggleSelectAllVisible}
+                  className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
+                />
+              </th>
+            ) : null;
+
+          const extraCols =
+            (editable && bulkSelectMode ? 1 : 0) + (showSubassemblyCol ? 1 : 0);
+
+          return (
+            <>
+              {/* TAB 1: BOM TABLE */}
+              {!projectDataLoading && activeTab === 'bom' ? (
+                <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] overflow-x-auto">
+                  {bomParts.length === 0 &&
+                  !(
+                    bomMode === 'structured' &&
+                    !hasStructuredFilters &&
+                    structuredRoot &&
+                    structuredRoot.children.length > 0
+                  ) ? (
+                    <div className="p-10 text-center space-y-2">
+                      <p className="text-sm font-semibold">
+                        No parts in this BOM yet.
+                      </p>
+                      <p className="text-xs text-zinc-500">
+                        {editable
+                          ? 'Click "Add Part" above or create a Subassembly on the left to add parts.'
+                          : 'Parts added in Parts Manager will appear here in real time.'}
+                      </p>
+                    </div>
+                  ) : (
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400">
+                          {selectAllHead}
+                          <th className="py-3 px-4 font-semibold">Part Name</th>
+                          {showSubassemblyCol ? (
+                            <th className="py-3 px-3 font-semibold">Subassembly</th>
+                          ) : null}
+                          <th className="py-3 px-3 font-semibold">Part Number</th>
+                          <th className="py-3 px-3 font-semibold">Rev</th>
+                          <th className="py-3 px-3 font-semibold text-right">Qty</th>
+                          <th className="py-3 px-3 font-semibold">Type</th>
+                          <th className="py-3 px-3 font-semibold">Source</th>
+                          <th className="py-3 px-3 font-semibold">
+                            Material / Vendor
+                          </th>
+                          <th className="py-3 px-3 font-semibold">Priority</th>
+                          <th className="py-3 px-3 font-semibold">Status</th>
+                          <th className="py-3 px-3 font-semibold">Files</th>
+                          <th className="py-3 px-4 font-semibold text-right">
+                            Actions
+                          </th>
+                        </tr>
+                      </thead>
+                      {bomMode === 'structured' ? (
+                        renderStructuredTableBody(11 + extraCols, renderBomRow)
+                      ) : (
+                        <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
+                          {bomParts.map((p) => renderBomRow(p))}
+                        </tbody>
+                      )}
+                    </table>
+                  )}
+                </div>
+              ) : null}
+
+              {/* TAB 2: IN-HOUSE PARTS */}
+              {!projectDataLoading && activeTab === 'in-house' ? (
+                viewMode === 'kanban' ? (
+                  renderKanban(
+                    inHouseParts,
                     [
+                      'Not Started',
+                      'Requested',
                       'Needs Drawing',
                       'Needs CAM',
                       'Ready for Machine',
-                      'Shipping',
-                      'Denied',
-                    ] as PartStatus[]
-                  ).filter((st) => outsourcedParts.some((p) => p.status === st)),
-                  'In-Progress',
-                  'Obtained',
-                ] as PartStatus[]
-              ),
-              editable
-                ? (p) =>
-                    p.costsMoney ? (
-                      renderRequestOrUnsendAction(p, 'request-outsourced', true)
+                      'In-Progress',
+                      'Obtained',
+                    ],
+                    editable
+                      ? (p) =>
+                          renderRequestOrUnsendAction(p, 'request-in-house', true)
+                      : undefined
+                  )
+                ) : (
+                  <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] overflow-x-auto">
+                    {inHouseParts.length === 0 ? (
+                      <div className="p-10 text-center text-sm text-zinc-500">
+                        No In-House parts found.
+                      </div>
                     ) : (
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500">
+                            {selectAllHead}
+                            <th className="py-3 px-4 font-semibold">Part Name</th>
+                            {showSubassemblyCol ? (
+                              <th className="py-3 px-3 font-semibold">Subassembly</th>
+                            ) : null}
+                            <th className="py-3 px-3 font-semibold">Part Number</th>
+                            <th className="py-3 px-3 font-semibold">Rev</th>
+                            <th className="py-3 px-3 font-semibold text-right">Qty</th>
+                            <th className="py-3 px-3 font-semibold text-right">
+                              Spares Req
+                            </th>
+                            <th className="py-3 px-3 font-semibold">Material</th>
+                            <th className="py-3 px-3 font-semibold">Machines</th>
+                            <th className="py-3 px-3 font-semibold">Priority</th>
+                            <th className="py-3 px-3 font-semibold">Status</th>
+                            <th className="py-3 px-4 font-semibold text-right">
+                              Actions
+                            </th>
+                          </tr>
+                        </thead>
+                        {bomMode === 'structured' ? (
+                          renderStructuredTableBody(10 + extraCols, renderInHouseRow)
+                        ) : (
+                          <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
+                            {inHouseParts.map((p) => renderInHouseRow(p))}
+                          </tbody>
+                        )}
+                      </table>
+                    )}
+                  </div>
+                )
+              ) : null}
+
+              {/* TAB 3: PURCHASED PARTS (COTS) */}
+              {!projectDataLoading && activeTab === 'purchased' ? (
+                viewMode === 'kanban' ? (
+                  renderKanban(
+                    purchasedParts,
+                    purchasedParts.some((p) => p.status === 'Denied')
+                      ? ['Not Started', 'Requested', 'Shipping', 'Denied', 'Obtained']
+                      : ['Not Started', 'Requested', 'Shipping', 'Obtained'],
+                    editable
+                      ? (p) =>
+                          renderRequestOrUnsendAction(p, 'request-purchased', true)
+                      : undefined
+                  )
+                ) : (
+                  <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] overflow-x-auto">
+                    {purchasedParts.length === 0 ? (
+                      <div className="p-10 text-center text-sm text-zinc-500">
+                        No COTS / Purchased parts found.
+                      </div>
+                    ) : (
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500">
+                            {selectAllHead}
+                            <th className="py-3 px-4 font-semibold">Part Name</th>
+                            {showSubassemblyCol ? (
+                              <th className="py-3 px-3 font-semibold">Subassembly</th>
+                            ) : null}
+                            <th className="py-3 px-3 font-semibold">Part Number</th>
+                            <th className="py-3 px-3 font-semibold text-right">Qty</th>
+                            <th className="py-3 px-3 font-semibold text-right">
+                              Spares Req
+                            </th>
+                            <th className="py-3 px-3 font-semibold">Source</th>
+                            <th className="py-3 px-3 font-semibold">Vendor</th>
+                            <th className="py-3 px-3 font-semibold">Priority</th>
+                            <th className="py-3 px-3 font-semibold">Status</th>
+                            <th className="py-3 px-4 font-semibold text-right">
+                              Actions
+                            </th>
+                          </tr>
+                        </thead>
+                        {bomMode === 'structured' ? (
+                          renderStructuredTableBody(9 + extraCols, renderPurchasedRow)
+                        ) : (
+                          <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
+                            {purchasedParts.map((p) => renderPurchasedRow(p))}
+                          </tbody>
+                        )}
+                      </table>
+                    )}
+                  </div>
+                )
+              ) : null}
+
+              {/* TAB 4: OUTSOURCED PARTS */}
+              {!projectDataLoading && activeTab === 'outsourced' ? (
+                viewMode === 'kanban' ? (
+                  renderKanban(
+                    outsourcedParts,
+                    (
                       [
-                        'Needs Drawing',
-                        'Needs CAM',
-                        'Ready for Machine',
-                        'Shipping',
+                        'Not Started',
+                        'Requested',
+                        ...(
+                          [
+                            'Needs Drawing',
+                            'Needs CAM',
+                            'Ready for Machine',
+                            'Shipping',
+                            'Denied',
+                          ] as PartStatus[]
+                        ).filter((st) =>
+                          outsourcedParts.some((p) => p.status === st)
+                        ),
+                        'In-Progress',
+                        'Obtained',
                       ] as PartStatus[]
-                    ).includes(p.status) ? null : (
-                      <select
-                        value={p.status}
-                        onChange={(e) =>
-                          void handleOutsourcedStatusChange(
-                            p,
-                            e.target.value as PartStatus
-                          )
-                        }
-                        className="px-2 py-1 rounded border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-[11px]"
-                      >
-                        <option value="Not Started">Not Started</option>
-                        <option value="Requested">Requested</option>
-                        <option value="In-Progress">In-Progress</option>
-                        <option value="Obtained">Obtained</option>
-                      </select>
-                    )
-                : undefined
-            )
-          ) : (
-            <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] overflow-x-auto">
-              {outsourcedParts.length === 0 ? (
-                <div className="p-10 text-center text-sm text-zinc-500">
-                  No Outsourced parts found.
-                </div>
-              ) : (
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500">
-                      {editable && bulkSelectMode ? (
-                        <th className="py-3 pl-4 pr-2 w-9">
-                          <input
-                            type="checkbox"
-                            aria-label="Select all visible parts"
-                            checked={allVisibleSelected}
-                            onChange={toggleSelectAllVisible}
-                            className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
-                          />
-                        </th>
-                      ) : null}
-                      <th className="py-3 px-4 font-semibold">Part Name</th>
-                      {selectedSubId === 'main' ? (
-                        <th className="py-3 px-3 font-semibold">Subassembly</th>
-                      ) : null}
-                      <th className="py-3 px-3 font-semibold">Part Number</th>
-                      <th className="py-3 px-3 font-semibold">Rev</th>
-                      <th className="py-3 px-3 font-semibold text-right">Qty</th>
-                      <th className="py-3 px-3 font-semibold text-right">
-                        Spares Req
-                      </th>
-                      <th className="py-3 px-3 font-semibold">Material</th>
-                      <th className="py-3 px-3 font-semibold">Pathway</th>
-                      <th className="py-3 px-3 font-semibold">Files</th>
-                      <th className="py-3 px-3 font-semibold">Priority</th>
-                      <th className="py-3 px-3 font-semibold">Status</th>
-                      <th className="py-3 px-4 font-semibold text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
-                    {outsourcedParts.map((p) => (
-                      <tr
-                        key={p.id}
-                        className={`hover:bg-zinc-50 dark:hover:bg-zinc-900/50 ${
-                          editable && bulkSelectMode && selectedPartIds.includes(p.id)
-                            ? 'bg-red-500/5 dark:bg-red-500/10'
-                            : ''
-                        }`}
-                      >
-                        {editable && bulkSelectMode ? (
-                          <td className="py-2.5 pl-4 pr-2">
-                            <input
-                              type="checkbox"
-                              aria-label={`Select ${p.name}`}
-                              checked={selectedPartIds.includes(p.id)}
-                              onChange={() => togglePartSelected(p.id)}
-                              className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
-                            />
-                          </td>
-                        ) : null}
-                        <td className="py-2.5 px-4 font-semibold">
-                          {p.name}
-                        </td>
-                        {selectedSubId === 'main' ? (
-                          <td className="py-2.5 px-3">
-                            <SubassemblyLabels part={p} inTable />
-                          </td>
-                        ) : null}
-                        <td className="py-2.5 px-3 font-mono-tabular">
-                          {p.partNumber}
-                        </td>
-                        <td className="py-2.5 px-3 font-mono-tabular text-zinc-600 dark:text-zinc-300">
-                          {p.revision || '—'}
-                        </td>
-                        <td className="py-2.5 px-3 font-mono-tabular text-right font-semibold">
-                          {p.quantity}
-                        </td>
-                        <td className="py-2.5 px-3 font-mono-tabular text-right">
-                          {p.sparesRequested > 0 ? (
-                            <span className="font-semibold text-amber-600 dark:text-amber-400">
-                              {p.sparesRequested}
-                            </span>
+                    ),
+                    editable
+                      ? (p) =>
+                          p.costsMoney ? (
+                            renderRequestOrUnsendAction(
+                              p,
+                              'request-outsourced',
+                              true
+                            )
                           ) : (
-                            <span className="text-zinc-400">—</span>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          {renderMaterialOrVendorCell(p)}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          {p.manufacturer || '—'}
-                          {!p.costsMoney ? ' (No Cost)' : ''}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDetailModal({
-                                type: 'files',
-                                part: p,
-                                canEdit: editable,
-                              })
-                            }
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-zinc-200 dark:border-zinc-700 hover:border-red-500 text-xs font-medium"
-                          >
-                            <Paperclip className="w-3 h-3" />
-                            <span>Files ({p.attachedFiles.length})</span>
-                          </button>
-                        </td>
-                        <td className="py-2.5 px-3">
-                          {renderPriorityCell(p)}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          {editable &&
-                          !p.costsMoney &&
-                          !(
                             [
                               'Needs Drawing',
                               'Needs CAM',
                               'Ready for Machine',
                               'Shipping',
                             ] as PartStatus[]
-                          ).includes(p.status) ? (
+                          ).includes(p.status) ? null : (
                             <select
                               value={p.status}
                               onChange={(e) =>
@@ -2858,259 +4126,112 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                                   e.target.value as PartStatus
                                 )
                               }
-                              className="px-2 py-1 rounded border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-xs"
+                              className="px-2 py-1 rounded border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-[11px]"
                             >
                               <option value="Not Started">Not Started</option>
                               <option value="Requested">Requested</option>
                               <option value="In-Progress">In-Progress</option>
                               <option value="Obtained">Obtained</option>
                             </select>
-                          ) : (
-                            <StatusLabel status={p.status} />
-                          )}
-                        </td>
-                        <td className="py-2.5 px-4">
-                          <div className="flex items-center justify-end gap-1.5">
-                            {renderActivityButton(p)}
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setDetailModal({
-                                  type: 'notes',
-                                  part: p,
-                                  canEdit: editable,
-                                })
-                              }
-                              title="Notes"
-                              className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
-                            >
-                              <StickyNote className="w-4 h-4" />
-                            </button>
-                            {editable || p.pictureUrl ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setDetailModal({
-                                    type: 'picture',
-                                    part: p,
-                                    canEdit: editable,
-                                  })
-                                }
-                                title={
-                                  p.pictureUrl
-                                    ? 'View / Delete Part Picture'
-                                    : 'Attach Part Picture'
-                                }
-                                className={`p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 ${
-                                  p.pictureUrl ? 'text-red-500' : 'text-zinc-500'
-                                }`}
-                              >
-                                <ImageIcon className="w-4 h-4" />
-                              </button>
+                          )
+                      : undefined
+                  )
+                ) : (
+                  <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] overflow-x-auto">
+                    {outsourcedParts.length === 0 ? (
+                      <div className="p-10 text-center text-sm text-zinc-500">
+                        No Outsourced parts found.
+                      </div>
+                    ) : (
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500">
+                            {selectAllHead}
+                            <th className="py-3 px-4 font-semibold">Part Name</th>
+                            {showSubassemblyCol ? (
+                              <th className="py-3 px-3 font-semibold">Subassembly</th>
                             ) : null}
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setDetailModal({
-                                  type: 'drawing',
-                                  part: p,
-                                  canEdit: editable,
-                                })
-                              }
-                              title="Drawing PDF"
-                              className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
-                            >
-                              <FileText className="w-4 h-4" />
-                            </button>
-                            {editable && p.costsMoney
-                              ? renderRequestOrUnsendAction(p, 'request-outsourced')
-                              : null}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          )
-        ) : null}
+                            <th className="py-3 px-3 font-semibold">Part Number</th>
+                            <th className="py-3 px-3 font-semibold">Rev</th>
+                            <th className="py-3 px-3 font-semibold text-right">Qty</th>
+                            <th className="py-3 px-3 font-semibold text-right">
+                              Spares Req
+                            </th>
+                            <th className="py-3 px-3 font-semibold">Material</th>
+                            <th className="py-3 px-3 font-semibold">Pathway</th>
+                            <th className="py-3 px-3 font-semibold">Files</th>
+                            <th className="py-3 px-3 font-semibold">Priority</th>
+                            <th className="py-3 px-3 font-semibold">Status</th>
+                            <th className="py-3 px-4 font-semibold text-right">
+                              Actions
+                            </th>
+                          </tr>
+                        </thead>
+                        {bomMode === 'structured' ? (
+                          renderStructuredTableBody(11 + extraCols, renderOutsourcedRow)
+                        ) : (
+                          <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
+                            {outsourcedParts.map((p) => renderOutsourcedRow(p))}
+                          </tbody>
+                        )}
+                      </table>
+                    )}
+                  </div>
+                )
+              ) : null}
 
-        {/* TAB 5: SPARE PARTS */}
-        {!projectDataLoading && activeTab === 'spares' ? (
-          <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] overflow-x-auto">
-            {spareParts.length === 0 ? (
-              <div className="p-10 text-center space-y-1.5">
-                <p className="text-sm font-semibold">No Spare Parts Recorded Yet</p>
-                <p className="text-xs text-zinc-500">
-                  Spare parts appear here automatically once Machining Manager or
-                  Spending Manager records extras machined or ordered.
-                </p>
-              </div>
-            ) : (
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500">
-                    {editable && bulkSelectMode ? (
-                      <th className="py-3 pl-4 pr-2 w-9">
-                        <input
-                          type="checkbox"
-                          aria-label="Select all visible parts"
-                          checked={allVisibleSelected}
-                          onChange={toggleSelectAllVisible}
-                          className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
-                        />
-                      </th>
-                    ) : null}
-                    <th className="py-3 px-4 font-semibold">Part Name</th>
-                    {selectedSubId === 'main' ? (
-                      <th className="py-3 px-3 font-semibold">Subassembly</th>
-                    ) : null}
-                    <th className="py-3 px-3 font-semibold">Part Number</th>
-                    <th className="py-3 px-3 font-semibold">Rev</th>
-                    <th className="py-3 px-3 font-semibold text-right">
-                      Qty of Spares
-                    </th>
-                    <th className="py-3 px-3 font-semibold">Type</th>
-                    <th className="py-3 px-3 font-semibold">Source</th>
-                    <th className="py-3 px-3 font-semibold">Material / Vendor</th>
-                    <th className="py-3 px-3 font-semibold">Files</th>
-                    <th className="py-3 px-4 font-semibold text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
-                  {spareParts.map((p) => (
-                    <tr
-                      key={p.id}
-                      className={`hover:bg-zinc-50 dark:hover:bg-zinc-900/50 ${
-                        editable && bulkSelectMode && selectedPartIds.includes(p.id)
-                          ? 'bg-red-500/5 dark:bg-red-500/10'
-                          : ''
-                      }`}
-                    >
-                      {editable && bulkSelectMode ? (
-                        <td className="py-2.5 pl-4 pr-2">
-                          <input
-                            type="checkbox"
-                            aria-label={`Select ${p.name}`}
-                            checked={selectedPartIds.includes(p.id)}
-                            onChange={() => togglePartSelected(p.id)}
-                            className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
-                          />
-                        </td>
-                      ) : null}
-                      <td className="py-2.5 px-4 font-semibold">
-                        {p.name}
-                      </td>
-                      {selectedSubId === 'main' ? (
-                        <td className="py-2.5 px-3">
-                          <SubassemblyLabels part={p} inTable />
-                        </td>
-                      ) : null}
-                      <td className="py-2.5 px-3 font-mono-tabular">
-                        {p.partNumber}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono-tabular text-zinc-600 dark:text-zinc-300">
-                        {p.type === 'Custom' ? p.revision || '—' : '—'}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono-tabular text-right font-bold text-emerald-600 dark:text-emerald-400">
-                        {p.sparesCount}
-                      </td>
-                      <td className="py-2.5 px-3">{p.type}</td>
-                      <td className="py-2.5 px-3">{renderSourceCell(p)}</td>
-                      <td className="py-2.5 px-3">
-                        {renderMaterialOrVendorCell(p)}
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDetailModal({
-                              type: 'files',
-                              part: p,
-                              canEdit: editable,
-                            })
-                          }
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-zinc-200 dark:border-zinc-700 hover:border-red-500 text-xs font-medium"
-                        >
-                          <Paperclip className="w-3 h-3" />
-                          <span>Files ({p.attachedFiles.length})</span>
-                        </button>
-                      </td>
-                      <td className="py-2.5 px-4">
-                        <div className="flex items-center justify-end gap-1">
-                          {renderActivityButton(p)}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDetailModal({
-                                type: 'notes',
-                                part: p,
-                                canEdit: editable,
-                              })
-                            }
-                            title="Notes"
-                            className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
-                          >
-                            <StickyNote className="w-4 h-4" />
-                          </button>
-                          {editable || p.pictureUrl ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setDetailModal({
-                                  type: 'picture',
-                                  part: p,
-                                  canEdit: editable,
-                                })
-                              }
-                              title={
-                                p.pictureUrl
-                                  ? 'View / Delete Part Picture'
-                                  : 'Attach Part Picture'
-                              }
-                              className={`p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 ${
-                                p.pictureUrl ? 'text-red-500' : 'text-zinc-500'
-                              }`}
-                            >
-                              <ImageIcon className="w-4 h-4" />
-                            </button>
+              {/* TAB 5: SPARE PARTS */}
+              {!projectDataLoading && activeTab === 'spares' ? (
+                <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] overflow-x-auto">
+                  {spareParts.length === 0 ? (
+                    <div className="p-10 text-center space-y-1.5">
+                      <p className="text-sm font-semibold">
+                        No Spare Parts Recorded Yet
+                      </p>
+                      <p className="text-xs text-zinc-500">
+                        Spare parts appear here automatically once Machining Manager or
+                        Spending Manager records extras machined or ordered.
+                      </p>
+                    </div>
+                  ) : (
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500">
+                          {selectAllHead}
+                          <th className="py-3 px-4 font-semibold">Part Name</th>
+                          {showSubassemblyCol ? (
+                            <th className="py-3 px-3 font-semibold">Subassembly</th>
                           ) : null}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDetailModal({
-                                type: 'drawing',
-                                part: p,
-                                canEdit: editable,
-                              })
-                            }
-                            title="Drawing PDF"
-                            className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
-                          >
-                            <FileText className="w-4 h-4" />
-                          </button>
-                          {editable ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setDetailModal({ type: 'spare-edit', part: p })
-                              }
-                              title="Edit Spares / Request More"
-                              className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500 hover:text-red-500"
-                            >
-                              <Pencil className="w-4 h-4" />
-                            </button>
-                          ) : null}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
-        ) : null}
+                          <th className="py-3 px-3 font-semibold">Part Number</th>
+                          <th className="py-3 px-3 font-semibold">Rev</th>
+                          <th className="py-3 px-3 font-semibold text-right">
+                            Qty of Spares
+                          </th>
+                          <th className="py-3 px-3 font-semibold">Type</th>
+                          <th className="py-3 px-3 font-semibold">Source</th>
+                          <th className="py-3 px-3 font-semibold">
+                            Material / Vendor
+                          </th>
+                          <th className="py-3 px-3 font-semibold">Files</th>
+                          <th className="py-3 px-4 font-semibold text-right">
+                            Actions
+                          </th>
+                        </tr>
+                      </thead>
+                      {bomMode === 'structured' ? (
+                        renderStructuredTableBody(9 + extraCols, renderSparesRow)
+                      ) : (
+                        <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
+                          {spareParts.map((p) => renderSparesRow(p))}
+                        </tbody>
+                      )}
+                    </table>
+                  )}
+                </div>
+              ) : null}
+            </>
+          );
+        })()}
       </main>
 
       {/* Create Subassembly Modal */}
@@ -3119,34 +4240,136 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
         onClose={() => setCreateSubOpen(false)}
         title="Create Subassembly"
         subtitle={`Inside ${selectedProject.name}`}
-        maxWidth="sm"
+        maxWidth="md"
       >
         <form onSubmit={handleCreateSubassembly} className="space-y-4">
           <div className="space-y-1.5">
             <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-              Subassembly Name
+              Parent Assembly
             </label>
-            <input
-              type="text"
-              required
-              value={newSubName}
-              onChange={(e) => setNewSubName(e.target.value)}
-              placeholder="e.g., Swerve Drive"
+            <select
+              value={newSubParentId}
+              onChange={(e) => setNewSubParentId(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
-            />
+            >
+              <option value="">{formatMainBomLabel(selectedProject)} (Top Level)</option>
+              {subTreeList.map((item) => (
+                <option key={item.subassembly.id} value={item.subassembly.id}>
+                  {'— '.repeat(item.depth)}
+                  {item.subassembly.assemblyNumber} · {item.subassembly.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                Subassembly Name
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={100}
+                value={newSubName}
+                onChange={(e) => setNewSubName(e.target.value)}
+                placeholder="e.g., Swerve Drive"
+                className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                Assembly Number
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={40}
+                value={newSubNumber}
+                onChange={(e) => setNewSubNumber(e.target.value)}
+                placeholder="e.g., 451-100"
+                className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm font-mono-tabular"
+              />
+            </div>
           </div>
           <div className="space-y-1.5">
             <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-              Assembly Number
+              Description (Optional)
             </label>
-            <input
-              type="text"
-              required
-              value={newSubNumber}
-              onChange={(e) => setNewSubNumber(e.target.value)}
-              placeholder="e.g., 451-100"
-              className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm font-mono-tabular"
+            <textarea
+              rows={2}
+              maxLength={500}
+              value={newSubDesc}
+              onChange={(e) => setNewSubDesc(e.target.value)}
+              placeholder="Assembly notes, mechanisms, or build instructions..."
+              className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
             />
+          </div>
+          <div className="space-y-2">
+            <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+              Drawing PDFs (Optional · up to 15, max 10 MB each)
+            </label>
+            <label className="flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg border border-dashed border-zinc-300 dark:border-zinc-700 hover:border-red-500 cursor-pointer text-xs font-medium">
+              <Upload className="w-4 h-4 text-red-500" />
+              <span>Attach Drawing PDFs ({newSubPdfFiles.length} / 15)</span>
+              <input
+                type="file"
+                accept=".pdf,application/pdf"
+                multiple
+                className="sr-only"
+                onChange={(e) => {
+                  const files = e.target.files ? Array.from(e.target.files) : [];
+                  e.target.value = '';
+                  if (files.length === 0) return;
+                  try {
+                    const valid: File[] = [];
+                    for (const f of files) {
+                      if (
+                        f.type !== 'application/pdf' &&
+                        !f.name.toLowerCase().endsWith('.pdf')
+                      ) {
+                        pushToast('error', `"${f.name}" is not a PDF file.`);
+                        continue;
+                      }
+                      validateFileSize(f);
+                      valid.push(f);
+                    }
+                    setNewSubPdfFiles((prev) => [...prev, ...valid].slice(0, 15));
+                  } catch (err) {
+                    pushToast(
+                      'error',
+                      err instanceof Error ? err.message : 'PDF file too large.'
+                    );
+                  }
+                }}
+              />
+            </label>
+            {newSubPdfFiles.length > 0 ? (
+              <div className="space-y-1 max-h-32 overflow-y-auto">
+                {newSubPdfFiles.map((f, idx) => (
+                  <div
+                    key={`${f.name}-${idx}`}
+                    className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-zinc-200 dark:border-zinc-800 text-xs"
+                  >
+                    <span className="inline-flex items-center gap-1.5 truncate">
+                      <FileText className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                      <span className="truncate">{f.name}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setNewSubPdfFiles((prev) =>
+                          prev.filter((_, i) => i !== idx)
+                        )
+                      }
+                      className="text-zinc-400 hover:text-red-500 shrink-0"
+                      title="Remove file"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : null}
           </div>
           <div className="flex justify-end gap-2">
             <button
@@ -3165,6 +4388,140 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* Edit Main BOM Modal */}
+      <Modal
+        open={editMainBomOpen}
+        onClose={() => setEditMainBomOpen(false)}
+        title="Edit Main BOM"
+        subtitle={`Project: ${selectedProject.name}`}
+        maxWidth="sm"
+      >
+        <form onSubmit={handleUpdateMainBom} className="space-y-4">
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+              Main BOM Name
+            </label>
+            <input
+              type="text"
+              required
+              maxLength={100}
+              value={editMainBomName}
+              onChange={(e) => setEditMainBomName(e.target.value)}
+              placeholder="Main BOM"
+              className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+              Main Assembly Number (Optional)
+            </label>
+            <input
+              type="text"
+              maxLength={40}
+              value={editMainBomNumber}
+              onChange={(e) => setEditMainBomNumber(e.target.value)}
+              placeholder="e.g., 451-000"
+              className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm font-mono-tabular"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+              Description (Optional)
+            </label>
+            <textarea
+              rows={3}
+              maxLength={500}
+              value={editMainBomDesc}
+              onChange={(e) => setEditMainBomDesc(e.target.value)}
+              placeholder="Notes or scope for the Main BOM assembly..."
+              className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
+            />
+          </div>
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                setEditMainBomOpen(false);
+                setAssemblyDrawingsTarget({ kind: 'main' });
+              }}
+              className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 hover:border-red-500 text-xs font-semibold"
+            >
+              <FileText className="w-3.5 h-3.5 text-red-500" />
+              <span>
+                Manage Drawing PDFs ({selectedProject.mainBomDrawingPdfs?.length || 0})
+              </span>
+            </button>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setEditMainBomOpen(false)}
+              className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-zinc-300 dark:border-zinc-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={savingMainBom}
+              className="px-4 py-2 text-xs font-semibold rounded-lg bg-red-600 hover:bg-red-500 text-white"
+            >
+              {savingMainBom ? 'Saving...' : 'Save Main BOM'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Confirm Subassembly Delete Modal (when subtree has nested children or parts) */}
+      <Modal
+        open={confirmDeleteSub !== null}
+        onClose={() => {
+          if (!deletingSub) setConfirmDeleteSub(null);
+        }}
+        title="Delete Subassembly"
+        subtitle={
+          confirmDeleteSub
+            ? `${confirmDeleteSub.assemblyNumber} · ${confirmDeleteSub.name}`
+            : ''
+        }
+        maxWidth="sm"
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-zinc-600 dark:text-zinc-300 leading-relaxed">
+            Delete{' '}
+            <strong className="text-zinc-900 dark:text-white">
+              {confirmDeleteSub?.name}
+            </strong>{' '}
+            and all parts and nested child subassemblies inside it? You can restore
+            the full subtree with Undo during this session.
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              disabled={deletingSub}
+              onClick={() => setConfirmDeleteSub(null)}
+              className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-zinc-300 dark:border-zinc-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={deletingSub}
+              onClick={async () => {
+                if (!confirmDeleteSub) return;
+                const target = confirmDeleteSub;
+                setDeletingSub(true);
+                await executeDeleteSubassembly(target);
+                setDeletingSub(false);
+                setConfirmDeleteSub(null);
+              }}
+              className="px-4 py-2 text-xs font-semibold rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white"
+            >
+              {deletingSub ? 'Deleting...' : 'Delete Subassembly'}
+            </button>
+          </div>
+        </div>
       </Modal>
 
       {/* Confirm Part Delete Modal */}
@@ -3262,7 +4619,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       </Modal>
 
       {/* Conditional Add/Edit Part Wizard */}
-      {editable && (selectedSubId !== 'main' || editingPart) ? (
+      {editable ? (
         <PartWizardModal
           open={wizardOpen}
           onClose={() => {
@@ -3271,12 +4628,26 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           }}
           projectId={selectedProject.id}
           subassemblyId={
-            editingPart ? editingPart.subassemblyId : selectedSubId
+            editingPart
+              ? editingPart.subassemblyId
+              : wizardTargetSubId ||
+                (selectedSubId === 'main'
+                  ? MAIN_BOM_SUBASSEMBLY_ID
+                  : selectedSubId)
           }
           subassemblyLabel={(() => {
             const targetSubId = editingPart
               ? editingPart.subassemblyId
-              : selectedSubId;
+              : wizardTargetSubId ||
+                (selectedSubId === 'main'
+                  ? MAIN_BOM_SUBASSEMBLY_ID
+                  : selectedSubId);
+            if (
+              targetSubId === MAIN_BOM_SUBASSEMBLY_ID ||
+              targetSubId === 'main'
+            ) {
+              return formatMainBomLabel(selectedProject);
+            }
             const subObj = subassemblies.find((s) => s.id === targetSubId);
             return subObj
               ? `${subObj.assemblyNumber} · ${subObj.name}`
@@ -3296,6 +4667,36 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
         maxWidth="sm"
       >
         <form onSubmit={handleUpdateSubassembly} className="space-y-4">
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+              Parent Assembly
+            </label>
+            <select
+              value={editSubParentId}
+              onChange={(e) => setEditSubParentId(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
+            >
+              <option value="">{formatMainBomLabel(selectedProject)} (Top Level)</option>
+              {(() => {
+                const excluded = editingSub
+                  ? new Set(
+                      getDescendantSubassemblyIds(editingSub.id, subassemblies)
+                    )
+                  : new Set<string>();
+                return subTreeList
+                  .filter((item) => !excluded.has(item.subassembly.id))
+                  .map((item) => (
+                    <option
+                      key={item.subassembly.id}
+                      value={item.subassembly.id}
+                    >
+                      {'— '.repeat(item.depth)}
+                      {item.subassembly.assemblyNumber} · {item.subassembly.name}
+                    </option>
+                  ));
+              })()}
+            </select>
+          </div>
           <div className="space-y-1.5">
             <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
               Subassembly Name
@@ -3324,6 +4725,40 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm font-mono-tabular"
             />
           </div>
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+              Description (Optional)
+            </label>
+            <textarea
+              rows={3}
+              maxLength={500}
+              value={editSubDesc}
+              onChange={(e) => setEditSubDesc(e.target.value)}
+              placeholder="Assembly notes, mechanisms, or build instructions..."
+              className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
+            />
+          </div>
+          {editingSub ? (
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const targetId = editingSub.id;
+                  setEditingSub(null);
+                  setAssemblyDrawingsTarget({
+                    kind: 'subassembly',
+                    subId: targetId,
+                  });
+                }}
+                className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 hover:border-red-500 text-xs font-semibold"
+              >
+                <FileText className="w-3.5 h-3.5 text-red-500" />
+                <span>
+                  Manage Drawing PDFs ({editingSub.drawingPdfs?.length || 0})
+                </span>
+              </button>
+            </div>
+          ) : null}
           <div className="flex justify-end gap-2">
             <button
               type="button"
@@ -3464,6 +4899,13 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
         onSwitchModal={(next) => setDetailModal(next)}
         projectId={selectedProject.id}
         undoScope="parts-manager"
+      />
+
+      {/* Assembly Drawing PDFs Modal */}
+      <AssemblyDrawingsModal
+        target={resolvedAssemblyDrawingsTarget}
+        editable={editable}
+        onClose={() => setAssemblyDrawingsTarget(null)}
       />
     </div>
   );
