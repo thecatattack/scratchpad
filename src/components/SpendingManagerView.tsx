@@ -12,11 +12,12 @@ import {
   StickyNote,
 } from 'lucide-react';
 import { useApp, useProjectDetails } from '../context/AppContext';
-import { AggregatedPart, PartStatus } from '../types';
+import { AggregatedPart, PRIORITIES, PartPriority, PartStatus } from '../types';
 import {
   buildFlattenedMainParts,
   buildSubassemblyViewParts,
 } from '../utils/bomAggregator';
+import { StatusProgressBar } from './ui/StatusProgressBar';
 import { PriorityLabel, StatusLabel } from './ui/StatusText';
 import { SubassemblyLabels } from './ui/SubassemblyLabels';
 import { UndoRedoButtons } from './ui/UndoRedoButtons';
@@ -45,6 +46,12 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
     userPreferences.defaultQueueView
   );
   const [searchQuery, setSearchQuery] = useState('');
+  const [sourceFilter, setSourceFilter] = useState<
+    'ALL' | 'Purchased' | 'Outsourced' | 'Inventory'
+  >('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | PartStatus>('ALL');
+  const [priorityFilter, setPriorityFilter] = useState<'ALL' | PartPriority>('ALL');
+  const [supplierFilter, setSupplierFilter] = useState<'ALL' | string>('ALL');
   const [detailModal, setDetailModal] = useState<ActiveDetailModal>(null);
 
   useEffect(() => {
@@ -65,7 +72,20 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
     [subassemblies, selectedSubId]
   );
 
-  const purchaseRequests: AggregatedPart[] = useMemo(() => {
+  const getEffectiveStatus = (p: AggregatedPart): PartStatus => {
+    const isInventorySparesOnly = p.source === 'Inventory';
+    if (
+      isInventorySparesOnly &&
+      p.status === 'Obtained' &&
+      p.totalOrdered === 0 &&
+      p.sparesRequested > 0
+    ) {
+      return 'Requested';
+    }
+    return p.status;
+  };
+
+  const basePurchaseRequests: AggregatedPart[] = useMemo(() => {
     const base =
       selectedSubId === 'main'
         ? buildFlattenedMainParts(allParts, subassemblies)
@@ -76,7 +96,6 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
           )
         : [];
 
-    const q = searchQuery.trim().toLowerCase();
     return base.filter((p) => {
       const isBuyableCots = p.type === 'COTS';
       const isPaidOutsourced = p.source === 'Outsourced' && p.costsMoney;
@@ -94,30 +113,89 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
       const isInventorySparesPurchase =
         p.source === 'Inventory' &&
         (p.sparesRequested > 0 || p.totalOrdered > 0);
-      if (!isActiveStatus && !isInventorySparesPurchase) return false;
-
-      if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.partNumber.toLowerCase().includes(q) ||
-        (p.type === 'Custom' && (p.revision || '').toLowerCase().includes(q)) ||
-        p.vendor.toLowerCase().includes(q) ||
-        p.manufacturer.toLowerCase().includes(q) ||
-        p.sourceParts.some(
-          (s) =>
-            s.subassemblyName.toLowerCase().includes(q) ||
-            s.assemblyNumber.toLowerCase().includes(q)
-        )
-      );
+      return isActiveStatus || isInventorySparesPurchase;
     });
-  }, [
-    selectedSubId,
-    allParts,
-    subassemblies,
-    activeSub,
-    partsBySub,
-    searchQuery,
-  ]);
+  }, [selectedSubId, allParts, subassemblies, activeSub, partsBySub]);
+
+  const availableSuppliers = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of basePurchaseRequests) {
+      const s = (p.type === 'COTS' ? p.vendor : p.manufacturer).trim();
+      if (s) set.add(s);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [basePurchaseRequests]);
+
+  const matchesSearchAndNonStatus = (p: AggregatedPart) => {
+    if (sourceFilter !== 'ALL' && p.source !== sourceFilter) return false;
+    if (priorityFilter !== 'ALL' && p.priority !== priorityFilter) return false;
+    if (supplierFilter !== 'ALL') {
+      const sup = (p.type === 'COTS' ? p.vendor : p.manufacturer).trim();
+      if (sup !== supplierFilter) return false;
+    }
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      p.name.toLowerCase().includes(q) ||
+      p.partNumber.toLowerCase().includes(q) ||
+      (p.type === 'Custom' && (p.revision || '').toLowerCase().includes(q)) ||
+      p.vendor.toLowerCase().includes(q) ||
+      p.manufacturer.toLowerCase().includes(q) ||
+      p.sourceParts.some(
+        (s) =>
+          s.subassemblyName.toLowerCase().includes(q) ||
+          s.assemblyNumber.toLowerCase().includes(q)
+      )
+    );
+  };
+
+  const statusStatsParts = useMemo(
+    () =>
+      basePurchaseRequests
+        .filter(matchesSearchAndNonStatus)
+        .map((p) => ({ ...p, status: getEffectiveStatus(p) })),
+    [
+      basePurchaseRequests,
+      searchQuery,
+      sourceFilter,
+      priorityFilter,
+      supplierFilter,
+    ]
+  );
+
+  const purchaseRequests: AggregatedPart[] = useMemo(
+    () =>
+      basePurchaseRequests.filter((p) => {
+        if (!matchesSearchAndNonStatus(p)) return false;
+        if (statusFilter !== 'ALL' && getEffectiveStatus(p) !== statusFilter) {
+          return false;
+        }
+        return true;
+      }),
+    [
+      basePurchaseRequests,
+      searchQuery,
+      sourceFilter,
+      priorityFilter,
+      supplierFilter,
+      statusFilter,
+    ]
+  );
+
+  const hasActiveFilters =
+    searchQuery.trim() !== '' ||
+    sourceFilter !== 'ALL' ||
+    statusFilter !== 'ALL' ||
+    priorityFilter !== 'ALL' ||
+    supplierFilter !== 'ALL';
+
+  const clearFilters = () => {
+    setSearchQuery('');
+    setSourceFilter('ALL');
+    setStatusFilter('ALL');
+    setPriorityFilter('ALL');
+    setSupplierFilter('ALL');
+  };
 
   if (!spendingUnlocked) {
     return (
@@ -234,19 +312,6 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     }).format(amount);
-
-  const getEffectiveStatus = (p: AggregatedPart): PartStatus => {
-    const isInventorySparesOnly = p.source === 'Inventory';
-    if (
-      isInventorySparesOnly &&
-      p.status === 'Obtained' &&
-      p.totalOrdered === 0 &&
-      p.sparesRequested > 0
-    ) {
-      return 'Requested';
-    }
-    return p.status;
-  };
 
   const getOrderQtyForEstimate = (p: AggregatedPart): number => {
     if (p.totalOrdered > 0) return p.totalOrdered;
@@ -487,48 +552,139 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
         </div>
       </div>
 
-      {/* Subassembly Tabs + Search */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+      {/* Subassembly Tabs */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+        <button
+          type="button"
+          onClick={() => setSelectedSubId('main')}
+          className={`px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors ${
+            selectedSubId === 'main'
+              ? 'border-red-600 bg-red-600 text-white'
+              : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317]'
+          }`}
+        >
+          <Layers className="w-3.5 h-3.5 inline mr-1.5" />
+          Main (All Subassemblies)
+        </button>
+        {subassemblies.map((sub) => (
           <button
+            key={sub.id}
             type="button"
-            onClick={() => setSelectedSubId('main')}
+            onClick={() => setSelectedSubId(sub.id)}
             className={`px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors ${
-              selectedSubId === 'main'
+              selectedSubId === sub.id
                 ? 'border-red-600 bg-red-600 text-white'
                 : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317]'
             }`}
           >
-            <Layers className="w-3.5 h-3.5 inline mr-1.5" />
-            Main (All Subassemblies)
+            {sub.assemblyNumber} · {sub.name}
           </button>
-          {subassemblies.map((sub) => (
-            <button
-              key={sub.id}
-              type="button"
-              onClick={() => setSelectedSubId(sub.id)}
-              className={`px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors ${
-                selectedSubId === sub.id
-                  ? 'border-red-600 bg-red-600 text-white'
-                  : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317]'
-              }`}
-            >
-              {sub.assemblyNumber} · {sub.name}
-            </button>
-          ))}
-        </div>
+        ))}
+      </div>
 
-        <div className="relative w-full sm:w-72">
-          <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search part, vendor, manufacturer..."
-            className="w-full pl-9 pr-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs"
-          />
+      {/* Search + Filter Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[240px]">
+          <div className="relative flex-1 min-w-[200px] max-w-sm">
+            <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search part, vendor, manufacturer..."
+              className="w-full pl-9 pr-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs"
+            />
+          </div>
+
+          <select
+            aria-label="Filter by pathway"
+            value={sourceFilter}
+            onChange={(e) =>
+              setSourceFilter(
+                e.target.value as
+                  | 'ALL'
+                  | 'Purchased'
+                  | 'Outsourced'
+                  | 'Inventory'
+              )
+            }
+            className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs font-medium"
+          >
+            <option value="ALL">All Pathways</option>
+            <option value="Purchased">Purchased</option>
+            <option value="Outsourced">Outsourced</option>
+            <option value="Inventory">Inventory (Spares)</option>
+          </select>
+
+          <select
+            aria-label="Filter by vendor or manufacturer"
+            value={supplierFilter}
+            onChange={(e) => setSupplierFilter(e.target.value)}
+            className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs font-medium"
+          >
+            <option value="ALL">All Vendors / Mfg</option>
+            {availableSuppliers.map((sup) => (
+              <option key={sup} value={sup}>
+                {sup}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by priority"
+            value={priorityFilter}
+            onChange={(e) =>
+              setPriorityFilter(e.target.value as 'ALL' | PartPriority)
+            }
+            className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs font-medium"
+          >
+            <option value="ALL">All Priorities</option>
+            {PRIORITIES.map((pr) => (
+              <option key={pr} value={pr}>
+                {pr}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by status"
+            value={statusFilter}
+            onChange={(e) =>
+              setStatusFilter(e.target.value as 'ALL' | PartStatus)
+            }
+            className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs font-medium"
+          >
+            <option value="ALL">All Statuses</option>
+            <option value="Requested">Requested</option>
+            <option value="Needs Drawing">Needs Drawing</option>
+            <option value="Needs CAM">Needs CAM</option>
+            <option value="Ready for Machine">Ready for Machine</option>
+            <option value="In-Progress">In-Progress</option>
+            <option value="Shipping">Shipping</option>
+            <option value="Denied">Denied</option>
+            <option value="Obtained">Obtained</option>
+          </select>
+
+          {hasActiveFilters ? (
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs font-semibold text-red-600 dark:text-red-400 hover:border-red-500 transition-colors whitespace-nowrap"
+            >
+              Clear Filters
+            </button>
+          ) : null}
         </div>
       </div>
+
+      {!loading && viewMode === 'cards' ? (
+        <StatusProgressBar
+          parts={statusStatsParts}
+          activeStatusFilter={statusFilter}
+          onSelectStatusFilter={setStatusFilter}
+          title="Purchase Queue Progress"
+        />
+      ) : null}
 
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -540,9 +696,24 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
           ))}
         </div>
       ) : purchaseRequests.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800 p-10 text-center text-sm text-zinc-500">
-          No active purchase requests for this selection. (Outsourced parts only
-          appear here if marked as costing money.)
+        <div className="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800 p-10 text-center space-y-2 text-sm text-zinc-500">
+          {basePurchaseRequests.length === 0 ? (
+            <p>
+              No active purchase requests for this selection. (Outsourced parts
+              only appear here if marked as costing money.)
+            </p>
+          ) : (
+            <>
+              <p>No purchase requests match the current filters.</p>
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="text-xs font-semibold text-red-600 dark:text-red-400 hover:underline"
+              >
+                Clear all filters
+              </button>
+            </>
+          )}
         </div>
       ) : viewMode === 'cards' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -551,12 +722,14 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
       ) : (
         <div
           className={`grid grid-cols-1 md:grid-cols-2 gap-4 ${
-            kanbanStatuses.length <= 4
+            statusFilter !== 'ALL'
+              ? 'lg:grid-cols-1 max-w-xl'
+              : kanbanStatuses.length <= 4
               ? 'lg:grid-cols-4'
               : 'lg:grid-cols-3 xl:grid-cols-4'
           }`}
         >
-          {kanbanStatuses.map((statusKey) => {
+          {(statusFilter !== 'ALL' ? [statusFilter] : kanbanStatuses).map((statusKey) => {
             const col = purchaseRequests.filter(
               (p) => getEffectiveStatus(p) === statusKey
             );

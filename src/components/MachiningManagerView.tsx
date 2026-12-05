@@ -12,11 +12,12 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useApp, useProjectDetails } from '../context/AppContext';
-import { AggregatedPart, PartStatus } from '../types';
+import { AggregatedPart, PRIORITIES, PartPriority, PartStatus } from '../types';
 import {
   buildFlattenedMainParts,
   buildSubassemblyViewParts,
 } from '../utils/bomAggregator';
+import { StatusProgressBar } from './ui/StatusProgressBar';
 import { PriorityLabel, StatusLabel } from './ui/StatusText';
 import { SubassemblyLabels } from './ui/SubassemblyLabels';
 import { UndoRedoButtons } from './ui/UndoRedoButtons';
@@ -31,12 +32,15 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
   selectedProjectId,
   onSelectProject,
 }) => {
-  const { projects, projectsLoading, userPreferences } = useApp();
+  const { projects, projectsLoading, machines, userPreferences } = useApp();
   const [selectedSubId, setSelectedSubId] = useState<'main' | string>('main');
   const [viewMode, setViewMode] = useState<'cards' | 'kanban'>(
     userPreferences.defaultQueueView
   );
   const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | PartStatus>('ALL');
+  const [priorityFilter, setPriorityFilter] = useState<'ALL' | PartPriority>('ALL');
+  const [machineFilter, setMachineFilter] = useState<'ALL' | string>('ALL');
   const [detailModal, setDetailModal] = useState<ActiveDetailModal>(null);
 
   useEffect(() => {
@@ -56,7 +60,7 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
     [subassemblies, selectedSubId]
   );
 
-  const requestedParts: AggregatedPart[] = useMemo(() => {
+  const baseRequestedParts: AggregatedPart[] = useMemo(() => {
     const base =
       selectedSubId === 'main'
         ? buildFlattenedMainParts(allParts, subassemblies)
@@ -67,40 +71,76 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
           )
         : [];
 
-    const q = searchQuery.trim().toLowerCase();
     return base.filter((p) => {
       if (p.source !== 'In-House') return false;
-      const isRequested =
+      return (
         p.status === 'Requested' ||
         p.status === 'Needs Drawing' ||
         p.status === 'Needs CAM' ||
         p.status === 'Ready for Machine' ||
         p.status === 'In-Progress' ||
         p.status === 'Obtained' ||
-        p.sparesRequested > 0;
-      if (!isRequested) return false;
-      if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.partNumber.toLowerCase().includes(q) ||
-        (p.revision || '').toLowerCase().includes(q) ||
-        p.machines.some((m) => m.toLowerCase().includes(q)) ||
-        p.assignedMachinist.toLowerCase().includes(q) ||
-        p.sourceParts.some(
-          (s) =>
-            s.subassemblyName.toLowerCase().includes(q) ||
-            s.assemblyNumber.toLowerCase().includes(q)
-        )
+        p.sparesRequested > 0
       );
     });
-  }, [
-    selectedSubId,
-    allParts,
-    subassemblies,
-    activeSub,
-    partsBySub,
-    searchQuery,
-  ]);
+  }, [selectedSubId, allParts, subassemblies, activeSub, partsBySub]);
+
+  const availableMachines = useMemo(() => {
+    const set = new Set<string>(machines);
+    for (const p of baseRequestedParts) {
+      for (const m of p.machines || []) {
+        if (m.trim()) set.add(m.trim());
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [machines, baseRequestedParts]);
+
+  const matchesSearchAndNonStatus = (p: AggregatedPart) => {
+    if (priorityFilter !== 'ALL' && p.priority !== priorityFilter) return false;
+    if (machineFilter !== 'ALL' && !(p.machines || []).includes(machineFilter)) {
+      return false;
+    }
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      p.name.toLowerCase().includes(q) ||
+      p.partNumber.toLowerCase().includes(q) ||
+      (p.revision || '').toLowerCase().includes(q) ||
+      p.machines.some((m) => m.toLowerCase().includes(q)) ||
+      p.assignedMachinist.toLowerCase().includes(q) ||
+      p.sourceParts.some(
+        (s) =>
+          s.subassemblyName.toLowerCase().includes(q) ||
+          s.assemblyNumber.toLowerCase().includes(q)
+      )
+    );
+  };
+
+  const statusStatsParts = useMemo(
+    () => baseRequestedParts.filter(matchesSearchAndNonStatus),
+    [baseRequestedParts, searchQuery, priorityFilter, machineFilter]
+  );
+
+  const requestedParts: AggregatedPart[] = useMemo(
+    () =>
+      statusStatsParts.filter(
+        (p) => statusFilter === 'ALL' || p.status === statusFilter
+      ),
+    [statusStatsParts, statusFilter]
+  );
+
+  const hasActiveFilters =
+    searchQuery.trim() !== '' ||
+    statusFilter !== 'ALL' ||
+    priorityFilter !== 'ALL' ||
+    machineFilter !== 'ALL';
+
+  const clearFilters = () => {
+    setSearchQuery('');
+    setStatusFilter('ALL');
+    setPriorityFilter('ALL');
+    setMachineFilter('ALL');
+  };
 
   if (!selectedProject) {
     return (
@@ -370,48 +410,117 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
         </div>
       </div>
 
-      {/* Subassembly Tabs + Search */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+      {/* Subassembly Tabs */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+        <button
+          type="button"
+          onClick={() => setSelectedSubId('main')}
+          className={`px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors ${
+            selectedSubId === 'main'
+              ? 'border-red-600 bg-red-600 text-white'
+              : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317]'
+          }`}
+        >
+          <Layers className="w-3.5 h-3.5 inline mr-1.5" />
+          Main (All Subassemblies)
+        </button>
+        {subassemblies.map((sub) => (
           <button
+            key={sub.id}
             type="button"
-            onClick={() => setSelectedSubId('main')}
+            onClick={() => setSelectedSubId(sub.id)}
             className={`px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors ${
-              selectedSubId === 'main'
+              selectedSubId === sub.id
                 ? 'border-red-600 bg-red-600 text-white'
                 : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317]'
             }`}
           >
-            <Layers className="w-3.5 h-3.5 inline mr-1.5" />
-            Main (All Subassemblies)
+            {sub.assemblyNumber} · {sub.name}
           </button>
-          {subassemblies.map((sub) => (
-            <button
-              key={sub.id}
-              type="button"
-              onClick={() => setSelectedSubId(sub.id)}
-              className={`px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors ${
-                selectedSubId === sub.id
-                  ? 'border-red-600 bg-red-600 text-white'
-                  : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317]'
-              }`}
-            >
-              {sub.assemblyNumber} · {sub.name}
-            </button>
-          ))}
-        </div>
+        ))}
+      </div>
 
-        <div className="relative w-full sm:w-72">
-          <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search part, machine, machinist..."
-            className="w-full pl-9 pr-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs"
-          />
+      {/* Search + Filter Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[240px]">
+          <div className="relative flex-1 min-w-[200px] max-w-sm">
+            <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search part, machine, machinist..."
+              className="w-full pl-9 pr-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs"
+            />
+          </div>
+
+          <select
+            aria-label="Filter by machine"
+            value={machineFilter}
+            onChange={(e) => setMachineFilter(e.target.value)}
+            className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs font-medium"
+          >
+            <option value="ALL">All Machines</option>
+            {availableMachines.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by priority"
+            value={priorityFilter}
+            onChange={(e) =>
+              setPriorityFilter(e.target.value as 'ALL' | PartPriority)
+            }
+            className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs font-medium"
+          >
+            <option value="ALL">All Priorities</option>
+            {PRIORITIES.map((pr) => (
+              <option key={pr} value={pr}>
+                {pr}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by status"
+            value={statusFilter}
+            onChange={(e) =>
+              setStatusFilter(e.target.value as 'ALL' | PartStatus)
+            }
+            className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs font-medium"
+          >
+            <option value="ALL">All Statuses</option>
+            <option value="Requested">Requested</option>
+            <option value="Needs Drawing">Needs Drawing</option>
+            <option value="Needs CAM">Needs CAM</option>
+            <option value="Ready for Machine">Ready for Machine</option>
+            <option value="In-Progress">In-Progress</option>
+            <option value="Obtained">Obtained</option>
+          </select>
+
+          {hasActiveFilters ? (
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs font-semibold text-red-600 dark:text-red-400 hover:border-red-500 transition-colors whitespace-nowrap"
+            >
+              Clear Filters
+            </button>
+          ) : null}
         </div>
       </div>
+
+      {!loading && viewMode === 'cards' ? (
+        <StatusProgressBar
+          parts={statusStatsParts}
+          activeStatusFilter={statusFilter}
+          onSelectStatusFilter={setStatusFilter}
+          title="Machining Queue Progress"
+        />
+      ) : null}
 
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -423,25 +532,45 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
           ))}
         </div>
       ) : requestedParts.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800 p-10 text-center text-sm text-zinc-500">
-          No requested In-House machining jobs right now. Requests sent from
-          Parts Manager appear here automatically.
+        <div className="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800 p-10 text-center space-y-2 text-sm text-zinc-500">
+          {baseRequestedParts.length === 0 ? (
+            <p>
+              No requested In-House machining jobs right now. Requests sent from
+              Parts Manager appear here automatically.
+            </p>
+          ) : (
+            <>
+              <p>No machining jobs match the current filters.</p>
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="text-xs font-semibold text-red-600 dark:text-red-400 hover:underline"
+              >
+                Clear all filters
+              </button>
+            </>
+          )}
         </div>
       ) : viewMode === 'cards' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {requestedParts.map(renderCard)}
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {(
-            [
-              'Requested',
-              'Needs Drawing',
-              'Needs CAM',
-              'Ready for Machine',
-              'In-Progress',
-              'Obtained',
-            ] as PartStatus[]
+        <div
+          className={`grid grid-cols-1 md:grid-cols-2 gap-4 ${
+            statusFilter !== 'ALL' ? 'lg:grid-cols-1 max-w-xl' : 'lg:grid-cols-3'
+          }`}
+        >
+          {(statusFilter !== 'ALL'
+            ? [statusFilter]
+            : ([
+                'Requested',
+                'Needs Drawing',
+                'Needs CAM',
+                'Ready for Machine',
+                'In-Progress',
+                'Obtained',
+              ] as PartStatus[])
           ).map(
             (statusKey) => {
               const col = requestedParts.filter((p) => p.status === statusKey);
