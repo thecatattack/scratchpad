@@ -34,6 +34,8 @@ import {
   deleteTeamFileByUrl,
   getCurrentMonthKey,
   handleSupabaseError,
+  initialHadAuthCode,
+  initialOAuthUrlError,
   mapSupabaseUser,
   resendSignupConfirmation,
   sendPasswordResetEmail,
@@ -116,6 +118,7 @@ interface AppContextValue {
   toasts: ToastMessage[];
   undoBusy: boolean;
   passwordRecoveryMode: boolean;
+  emailCallbackNotice: string;
   clearPasswordRecovery: () => void;
   signInWithProvider: (provider: OAuthProviderId) => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
@@ -1212,6 +1215,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   }, [user, pushToast]);
 
   const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(false);
+  const [emailCallbackNotice, setEmailCallbackNotice] = useState('');
 
   const clearPasswordRecovery = useCallback(() => {
     setPasswordRecoveryMode(false);
@@ -1223,8 +1227,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
 
     void supabase.auth.getSession().then(({ data }) => {
       if (!mounted) return;
-      setUser(mapSupabaseUser(data.session?.user ?? null));
+      const mapped = mapSupabaseUser(data.session?.user ?? null);
+      setUser(mapped);
       setAuthReady(true);
+      if (!mapped && initialHadAuthCode && !initialOAuthUrlError) {
+        setEmailCallbackNotice(
+          'Email link opened! If you just confirmed your email, sign in below with your email and password.'
+        );
+      }
       cleanOAuthUrlParams();
     });
 
@@ -1235,6 +1245,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           setPasswordRecoveryMode(true);
         }
         if (event === 'SIGNED_IN' || event === 'PASSWORD_RECOVERY') {
+          setEmailCallbackNotice('');
           cleanOAuthUrlParams();
         }
         setUser(mapSupabaseUser(session?.user ?? null));
@@ -1572,15 +1583,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         await signInWithOAuthProvider(provider);
         pushToast('success', `Signed in with ${label}.`);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : `${label} sign-in failed.`;
-        if (msg.toLowerCase().includes('provider is not enabled')) {
-          pushToast(
-            'error',
-            `Enable ${label} in Supabase Dashboard -> Authentication -> Providers -> ${label}.`
-          );
-          return;
-        }
-        pushToast('error', msg);
+        const rawMsg =
+          err instanceof Error ? err.message : `${label} sign-in failed.`;
+        const friendlyMsg = rawMsg.toLowerCase().includes('provider is not enabled')
+          ? `Enable ${label} in Supabase Dashboard -> Authentication -> Providers -> ${label}.`
+          : rawMsg;
+        pushToast('error', friendlyMsg);
+        throw new Error(friendlyMsg);
       }
     },
     [pushToast]
@@ -3468,6 +3477,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         toasts,
         undoBusy,
         passwordRecoveryMode,
+        emailCallbackNotice,
         clearPasswordRecovery,
         signInWithProvider,
         signInWithEmail,

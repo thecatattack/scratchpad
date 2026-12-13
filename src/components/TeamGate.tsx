@@ -48,6 +48,7 @@ export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
     user,
     authReady,
     passwordRecoveryMode,
+    emailCallbackNotice,
     signInWithProvider,
     signInWithEmail,
     signUpWithEmail,
@@ -186,6 +187,10 @@ export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
     setAuthBusy(true);
     try {
       await signInWithProvider(provider);
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? err.message : 'Sign-in failed. Please try again.'
+      );
     } finally {
       setAuthBusy(false);
     }
@@ -412,9 +417,9 @@ export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
                   </p>
                 ) : null}
 
-                {authNotice ? (
+                {authNotice || emailCallbackNotice ? (
                   <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
-                    {authNotice}
+                    {authNotice || emailCallbackNotice}
                   </p>
                 ) : null}
 

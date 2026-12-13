@@ -33,6 +33,11 @@ export const isOAuthPopupCallback =
     (typeof window.name === 'string' &&
       window.name.startsWith(OAUTH_POPUP_NAME_PREFIX)));
 
+export const initialHadAuthCode: boolean =
+  typeof window !== 'undefined' &&
+  !isOAuthPopupCallback &&
+  new URLSearchParams(window.location.search).has('code');
+
 export const initialOAuthUrlError: string | null = (() => {
   if (typeof window === 'undefined' || isOAuthPopupCallback) return null;
   const searchParams = new URLSearchParams(window.location.search);
@@ -45,6 +50,12 @@ export const initialOAuthUrlError: string | null = (() => {
     null
   );
 })();
+
+export function getAuthRedirectUrl(): string {
+  if (typeof window === 'undefined') return '';
+  const path = window.location.pathname || '/';
+  return `${window.location.origin}${path.startsWith('/') ? path : `/${path}`}`;
+}
 
 export function cleanOAuthUrlParams(): void {
   if (typeof window === 'undefined' || isOAuthPopupCallback) return;
@@ -155,7 +166,7 @@ export async function signInWithOAuthProvider(
   provider: OAuthProviderId
 ): Promise<void> {
   const label = OAUTH_PROVIDER_LABEL[provider];
-  const redirectTo = `${window.location.origin}${window.location.pathname}`;
+  const redirectTo = getAuthRedirectUrl();
   const insideIframe = (() => {
     try {
       return window.self !== window.top;
@@ -360,7 +371,7 @@ export async function signUpWithEmailPassword(
   displayName: string
 ): Promise<{ needsEmailConfirmation: boolean }> {
   const cleanName = displayName.trim().slice(0, 80);
-  const redirectTo = `${window.location.origin}${window.location.pathname}`;
+  const redirectTo = getAuthRedirectUrl();
   const { data, error } = await supabase.auth.signUp({
     email: email.trim(),
     password,
@@ -376,7 +387,7 @@ export async function signUpWithEmailPassword(
 }
 
 export async function resendSignupConfirmation(email: string): Promise<void> {
-  const redirectTo = `${window.location.origin}${window.location.pathname}`;
+  const redirectTo = getAuthRedirectUrl();
   const { error } = await supabase.auth.resend({
     type: 'signup',
     email: email.trim(),
@@ -386,7 +397,7 @@ export async function resendSignupConfirmation(email: string): Promise<void> {
 }
 
 export async function sendPasswordResetEmail(email: string): Promise<void> {
-  const redirectTo = `${window.location.origin}${window.location.pathname}`;
+  const redirectTo = getAuthRedirectUrl();
   const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
     redirectTo,
   });
