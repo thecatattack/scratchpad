@@ -10,6 +10,7 @@ import {
   Upload,
 } from 'lucide-react';
 import {
+  MAX_FILE_SIZE_BYTES,
   MaterialCategory,
   PRIORITIES,
   Part,
@@ -491,7 +492,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
 
       const sanitizeFileRef = (f: StoredFileRef): StoredFileRef => ({
         name: (f.name || 'file').slice(0, 200),
-        size: Math.max(0, Math.min(10485760, Math.round(f.size || 0))),
+        size: Math.max(0, Math.min(MAX_FILE_SIZE_BYTES, Math.round(f.size || 0))),
         url: (f.url || '').slice(0, 2000),
         storagePath: (f.storagePath || '').slice(0, 500),
         ...(f.contentType ? { contentType: f.contentType.slice(0, 120) } : {}),

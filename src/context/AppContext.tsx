@@ -13,6 +13,7 @@ import {
   DEFAULT_MODE_PASSKEYS,
   DEFAULT_USER_PREFERENCES,
   MAIN_BOM_SUBASSEMBLY_ID,
+  MAX_FILE_SIZE_BYTES,
   MAX_TOTAL_STORAGE_BYTES,
   ModePasskeys,
   Part,
@@ -394,7 +395,7 @@ function sanitizeStoredFileRefInternal(
   }
   const sizeNum =
     typeof f.size === 'number' && Number.isFinite(f.size) ? Math.round(f.size) : 0;
-  const size = Math.max(0, Math.min(10485760, sizeNum));
+  const size = Math.max(0, Math.min(MAX_FILE_SIZE_BYTES, sizeNum));
   const out: StoredFileRef = { name, size, url, storagePath };
   if (typeof f.contentType === 'string' && f.contentType.length > 0) {
     out.contentType = clampUtf8(f.contentType, 120);
@@ -3541,6 +3542,7 @@ export function useProjectDetails(projectId: string | null) {
     authReady,
     registerProjectMetadata,
     subscribeProjectRefresh,
+    pushToast,
   } = useApp();
   const [subassemblies, setSubassemblies] = useState<Subassembly[]>([]);
   const [partsBySub, setPartsBySub] = useState<Record<string, Part[]>>({});
@@ -3586,14 +3588,24 @@ export function useProjectDetails(projectId: string | null) {
       if (cancelled) return;
 
       if (subsRes.error) {
-        if (!isMissingSchemaError(subsRes.error)) {
+        if (isPermissionDeniedError(subsRes.error)) {
+          pushToast(
+            'error',
+            'Database permissions missing for subassemblies. Re-run supabase/schema.sql (with GRANT statements) in Supabase SQL Editor.'
+          );
+        } else if (!isMissingSchemaError(subsRes.error)) {
           console.error('Error loading subassemblies:', subsRes.error.message);
         }
         setLoading(false);
         return;
       }
       if (partsRes.error) {
-        if (!isMissingSchemaError(partsRes.error)) {
+        if (isPermissionDeniedError(partsRes.error)) {
+          pushToast(
+            'error',
+            'Database permissions missing for parts. Re-run supabase/schema.sql (with GRANT statements) in Supabase SQL Editor.'
+          );
+        } else if (!isMissingSchemaError(partsRes.error)) {
           console.error('Error loading parts:', partsRes.error.message);
         }
         setLoading(false);
@@ -3658,7 +3670,7 @@ export function useProjectDetails(projectId: string | null) {
       cancelled = true;
       void supabase.removeChannel(channel);
     };
-  }, [authReady, user, projectId, refreshNonce, registerProjectMetadata]);
+  }, [authReady, user, projectId, refreshNonce, registerProjectMetadata, pushToast]);
 
   const allParts = Object.values(partsBySub).flat();
 

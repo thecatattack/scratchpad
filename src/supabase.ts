@@ -143,7 +143,8 @@ export function mapSupabaseUser(sbUser: SupabaseAuthUser | null): AppUser | null
   const emailVerified = Boolean(
     sbUser.email_confirmed_at ||
       sbUser.confirmed_at ||
-      meta.email_verified === true
+      meta.email_verified === true ||
+      String(meta.email_verified || '').toLowerCase() === 'true'
   );
   return {
     uid: sbUser.id,
@@ -208,6 +209,7 @@ export async function signInWithOAuthProvider(
 
   await new Promise<void>((resolve, reject) => {
     let settled = false;
+    let exchangingCallback = false;
     let pollTimer: number | null = null;
     let timeoutTimer: number | null = null;
     let bc: BroadcastChannel | null = null;
@@ -255,12 +257,14 @@ export async function signInWithOAuthProvider(
     ) => {
       if (
         settled ||
+        exchangingCallback ||
         !payload ||
         payload.type !== 'SCRATCHPAD_SUPABASE_OAUTH' ||
         !payload.href
       ) {
         return;
       }
+      exchangingCallback = true;
 
       try {
         const callbackUrl = new URL(payload.href);
@@ -335,8 +339,9 @@ export async function signInWithOAuthProvider(
     }
 
     pollTimer = window.setInterval(async () => {
-      if (popup.closed && !settled) {
+      if (popup.closed && !settled && !exchangingCallback) {
         const { data: sessionData } = await supabase.auth.getSession();
+        if (settled || exchangingCallback) return;
         if (sessionData.session) {
           finishSuccess();
         } else {

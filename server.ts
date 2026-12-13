@@ -513,7 +513,8 @@ async function verifySupabaseCaller(
     const emailVerified = Boolean(
       sbUser.email_confirmed_at ||
         sbUser.confirmed_at ||
-        meta.email_verified === true
+        meta.email_verified === true ||
+        String(meta.email_verified || '').toLowerCase() === 'true'
     );
 
     if (!sbUser.id || !emailVerified) {
