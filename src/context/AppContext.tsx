@@ -7,30 +7,6 @@ import React, {
   useState,
 } from 'react';
 import {
-  User,
-  onAuthStateChanged,
-  signInWithPopup,
-  signOut,
-} from 'firebase/auth';
-import {
-  Timestamp,
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocFromServer,
-  getDocs,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
-import {
   CatalogLists,
   DEFAULT_CATALOG_LISTS,
   DEFAULT_MACHINES,
@@ -50,16 +26,24 @@ import {
   UserPreferences,
 } from '../types';
 import {
+  AppUser,
+  OAuthProviderId,
   OperationType,
-  auth,
-  db,
+  cleanOAuthUrlParams,
   deleteTeamFile,
   deleteTeamFileByUrl,
   getCurrentMonthKey,
-  googleProvider,
-  handleFirestoreError,
+  handleSupabaseError,
+  mapSupabaseUser,
+  resendSignupConfirmation,
+  sendPasswordResetEmail,
+  signInWithEmailPassword,
+  signInWithOAuthProvider,
+  signUpWithEmailPassword,
+  supabase,
+  updateAccountPassword,
   uploadTeamFile,
-} from '../firebase';
+} from '../supabase';
 import { getPartDrawingPdfs } from '../utils/bomAggregator';
 
 export interface ToastMessage {
@@ -114,7 +98,7 @@ export type NewPartPayload = Omit<
 >;
 
 interface AppContextValue {
-  user: User | null;
+  user: AppUser | null;
   authReady: boolean;
   teamUnlocked: boolean;
   adminUnlocked: boolean;
@@ -131,7 +115,18 @@ interface AppContextValue {
   preferencesLoading: boolean;
   toasts: ToastMessage[];
   undoBusy: boolean;
-  signInGoogle: () => Promise<void>;
+  passwordRecoveryMode: boolean;
+  clearPasswordRecovery: () => void;
+  signInWithProvider: (provider: OAuthProviderId) => Promise<void>;
+  signInWithEmail: (email: string, password: string) => Promise<void>;
+  signUpWithEmail: (
+    email: string,
+    password: string,
+    displayName: string
+  ) => Promise<{ needsEmailConfirmation: boolean }>;
+  resendEmailConfirmation: (email: string) => Promise<void>;
+  sendPasswordReset: (email: string) => Promise<void>;
+  updatePassword: (newPassword: string) => Promise<void>;
   signOutUser: () => Promise<void>;
   unlockTeam: (passkey: string) => boolean;
   unlockAdmin: (passkey: string) => boolean;
@@ -148,6 +143,10 @@ interface AppContextValue {
     subs: Subassembly[],
     partsMap: Record<string, Part[]>
   ) => void;
+  subscribeProjectRefresh: (
+    projectId: string,
+    listener: () => void
+  ) => () => void;
   pushToast: (type: ToastMessage['type'], text: string) => void;
   dismissToast: (id: string) => void;
   recordUndo: (scope: UndoScope, entry: Omit<UndoEntry, 'id'>) => void;
@@ -283,6 +282,10 @@ function makeId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${rand}`;
 }
 
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
 function clampUtf8(value: string, maxBytes: number): string {
   const encoder = new TextEncoder();
   if (encoder.encode(value).length <= maxBytes) return value;
@@ -292,6 +295,25 @@ function clampUtf8(value: string, maxBytes: number): string {
     out += ch;
   }
   return out;
+}
+
+function isMissingSchemaError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = String((err as { code?: unknown }).code || '');
+  const msg = String((err as { message?: unknown }).message || '');
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes('Could not find the table') ||
+    msg.includes('does not exist')
+  );
+}
+
+function isPermissionDeniedError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = String((err as { code?: unknown }).code || '');
+  const msg = String((err as { message?: unknown }).message || '').toLowerCase();
+  return code === '42501' || msg.includes('permission denied for table');
 }
 
 function collectDescendantIds(
@@ -315,7 +337,7 @@ function collectDescendantIds(
   return result;
 }
 
-function getUserActorLabel(u: User | null): string {
+function getUserActorLabel(u: AppUser | null): string {
   if (!u) return 'Team Member';
   const displayName = u.displayName?.trim();
   const email = u.email?.trim();
@@ -347,7 +369,7 @@ const PART_STRING_BYTE_LIMITS: Record<string, number> = {
 function sanitizeStoredFileRefInternal(
   raw: unknown,
   allowLegacyPathFallback: boolean
-): Record<string, unknown> | null {
+): StoredFileRef | null {
   if (!raw || typeof raw !== 'object') return null;
   const f = raw as Record<string, unknown>;
   const name = clampUtf8(
@@ -370,14 +392,14 @@ function sanitizeStoredFileRefInternal(
   const sizeNum =
     typeof f.size === 'number' && Number.isFinite(f.size) ? Math.round(f.size) : 0;
   const size = Math.max(0, Math.min(10485760, sizeNum));
-  const out: Record<string, unknown> = { name, size, url, storagePath };
+  const out: StoredFileRef = { name, size, url, storagePath };
   if (typeof f.contentType === 'string' && f.contentType.length > 0) {
     out.contentType = clampUtf8(f.contentType, 120);
   }
   return out;
 }
 
-function sanitizeStoredFileRef(raw: unknown): Record<string, unknown> | null {
+function sanitizeStoredFileRef(raw: unknown): StoredFileRef | null {
   return sanitizeStoredFileRefInternal(raw, false);
 }
 
@@ -425,14 +447,14 @@ function sanitizePartFields(input: Record<string, unknown>): Record<string, unkn
       ? out.drawingPdfs
           .slice(0, 15)
           .map((f) => sanitizeStoredFileRef(f))
-          .filter((f): f is Record<string, unknown> => f !== null)
+          .filter((f): f is StoredFileRef => f !== null)
       : [];
   }
   if (Array.isArray(out.attachedFiles)) {
     out.attachedFiles = out.attachedFiles
       .slice(0, 15)
       .map((f) => sanitizeStoredFileRef(f))
-      .filter((f): f is Record<string, unknown> => f !== null);
+      .filter((f): f is StoredFileRef => f !== null);
   }
   if ('price' in out) {
     if (out.price === null || out.price === undefined || out.price === '') {
@@ -471,341 +493,194 @@ const LEGACY_PART_DEFAULT_FIELDS: Record<string, unknown> = {
   machinesUsed: [],
 };
 
-const VALID_PART_TYPES = new Set(['Custom', 'COTS']);
-const VALID_PART_SOURCES = new Set(['In-House', 'Outsourced', 'Purchased', 'Inventory']);
-const VALID_MATERIAL_CATEGORIES = new Set([
-  '',
-  '3D Printer Filaments',
-  'Resin',
-  'Stock Material',
-]);
-const VALID_STOCK_SHAPES = new Set(['', 'Box Tube', 'Plate', 'Tube']);
-const VALID_PART_STATUSES = new Set([
-  'Not Started',
-  'Requested',
-  'Needs Drawing',
-  'Needs CAM',
-  'Ready for Machine',
-  'In-Progress',
-  'Denied',
-  'Shipping',
-  'Obtained',
-]);
-const VALID_PART_PRIORITIES = new Set([
-  'Low Priority',
-  'Regular Priority',
-  'High Priority',
-  'Critical Priority',
-]);
-const ALLOWED_PART_DOC_KEYS = new Set([
-  'projectId',
-  'subassemblyId',
-  'teamCode',
-  'name',
-  'partNumber',
-  'revision',
-  'quantity',
-  'type',
-  'source',
-  'vendor',
-  'manufacturer',
-  'costsMoney',
-  'machines',
-  'materialCategory',
-  'materialName',
-  'stockShape',
-  'dimensions',
-  'pictureUrl',
-  'drawingPdf',
-  'drawingPdfs',
-  'attachedFiles',
-  'identicalGroupId',
-  'notes',
-  'status',
-  'priority',
-  'assignedMachinist',
-  'vendorLink',
-  'price',
-  'sparesRequested',
-  'sparesCount',
-  'totalMachined',
-  'totalOrdered',
-  'machinesUsed',
-  'machiningNotes',
-  'createdBy',
-  'createdByName',
-  'updatedBy',
-  'updatedByName',
-  'requestedBy',
-  'requestedByName',
-  'requestedAt',
-  'createdAt',
-  'updatedAt',
-]);
-
-function isRealFirestoreTimestamp(val: unknown): val is Timestamp {
-  return val instanceof Timestamp;
-}
-
-function isPermDeniedError(err: unknown): boolean {
-  const errCode = (err as { code?: string })?.code;
-  const rawMsg = err instanceof Error ? err.message : String(err);
-  return (
-    errCode === 'permission-denied' ||
-    rawMsg.includes('Missing or insufficient permissions') ||
-    rawMsg.includes('PERMISSION_DENIED')
-  );
-}
-
-function summarizeDocForDiagnostic(data: Record<string, unknown>): Record<string, unknown> {
-  const describeVal = (v: unknown): unknown => {
-    if (v === null) return 'null';
-    if (v === undefined) return 'undefined';
-    if (v instanceof Timestamp) return 'Timestamp';
-    if (Array.isArray(v)) {
-      return v.length === 0 ? 'Array(0)' : `Array(${v.length},[0]=${String(describeVal(v[0]))})`;
-    }
-    if (typeof v === 'object') {
-      const obj = v as Record<string, unknown>;
-      const entries = Object.entries(obj).map(
-        ([ok, ov]) =>
-          `${ok}:${
-            typeof ov === 'string'
-              ? `str(${ov.length})`
-              : ov === null
-              ? 'null'
-              : typeof ov === 'number'
-              ? `num(${ov})`
-              : typeof ov
-          }`
-      );
-      return `Obj(${entries.join(',')})`;
-    }
-    if (typeof v === 'string') return `str(${v.length})`;
-    if (typeof v === 'number') return `num(${Number.isFinite(v) ? v : 'NaN'})`;
-    return `${typeof v}(${String(v)})`;
-  };
-
-  const summary: Record<string, unknown> = {};
-  const unknownKeys: string[] = [];
-  for (const [k, v] of Object.entries(data)) {
-    if (!ALLOWED_PART_DOC_KEYS.has(k)) {
-      unknownKeys.push(k);
-      continue;
-    }
-    if (k === 'name' || k === 'partNumber' || k === 'notes' || k === 'machiningNotes' || k === 'vendorLink' || k === 'pictureUrl' || k === 'createdByName' || k === 'updatedByName' || k === 'requestedByName' || k === 'assignedMachinist') {
-      summary[k] = typeof v === 'string' ? `str(${v.length})` : describeVal(v);
-    } else {
-      summary[k] = describeVal(v);
-    }
-  }
-  if (unknownKeys.length > 0) summary._unknownKeys = unknownKeys;
-  return summary;
-}
-
-function buildSanitizedFullPartDoc(
-  existing: Record<string, unknown>,
-  intendedPayload: Record<string, unknown>,
-  projectId: string,
-  subassemblyId: string,
-  actorUid: string,
-  actorLabel: string
-): Record<string, unknown> {
-  const merged: Record<string, unknown> = { ...existing, ...intendedPayload };
-
-  const cleanStr = (key: string, maxBytes: number, fallback = ''): string => {
-    const raw = merged[key];
-    if (typeof raw !== 'string') return clampUtf8(fallback, maxBytes);
-    const clamped = clampUtf8(raw, maxBytes);
-    return fallback && clamped.length === 0
-      ? clampUtf8(fallback, maxBytes)
-      : clamped;
-  };
-
-  const cleanInt = (
-    key: string,
-    min: number,
-    max: number,
-    fallback: number
-  ): number => {
-    const raw = merged[key];
-    const num = typeof raw === 'number' ? raw : Number(raw);
-    if (!Number.isFinite(num)) return fallback;
-    return Math.max(min, Math.min(max, Math.round(num)));
-  };
-
-  const rawSource = String(merged.source ?? '');
-  const source = VALID_PART_SOURCES.has(rawSource)
-    ? rawSource
-    : merged.type === 'COTS'
-    ? 'Purchased'
-    : 'In-House';
-
-  const rawType = String(merged.type ?? '');
-  const type = VALID_PART_TYPES.has(rawType)
-    ? rawType
-    : source === 'Purchased' || source === 'Inventory'
-    ? 'COTS'
-    : 'Custom';
-
-  const status = VALID_PART_STATUSES.has(String(merged.status ?? ''))
-    ? String(merged.status)
-    : 'Not Started';
-
-  const priority = VALID_PART_PRIORITIES.has(String(merged.priority ?? ''))
-    ? String(merged.priority)
-    : 'Regular Priority';
-
-  const materialCategory = VALID_MATERIAL_CATEGORIES.has(
-    String(merged.materialCategory ?? '')
-  )
-    ? String(merged.materialCategory)
-    : '';
-
-  const stockShape = VALID_STOCK_SHAPES.has(String(merged.stockShape ?? ''))
-    ? String(merged.stockShape)
-    : '';
-
-  const machines = Array.isArray(merged.machines)
-    ? merged.machines
-        .slice(0, 25)
-        .filter((m): m is string => typeof m === 'string')
-        .map((m) => clampUtf8(m, 60))
-    : [];
-
-  const machinesUsed = Array.isArray(merged.machinesUsed)
-    ? merged.machinesUsed
-        .slice(0, 25)
-        .filter((m): m is string => typeof m === 'string')
-        .map((m) => clampUtf8(m, 60))
-    : [];
-
-  const allowedDimKeys = new Set([
-    'length',
-    'width',
-    'height',
-    'thickness',
-    'innerDiameter',
-    'outerDiameter',
-  ]);
-  const dimensions: Record<string, string> = {};
-  if (
-    merged.dimensions &&
-    typeof merged.dimensions === 'object' &&
-    !Array.isArray(merged.dimensions)
-  ) {
-    for (const [k, v] of Object.entries(
-      merged.dimensions as Record<string, unknown>
-    )) {
-      if (allowedDimKeys.has(k) && v !== null && v !== undefined) {
-        const str = typeof v === 'string' ? v : String(v);
-        dimensions[k] = clampUtf8(str, 30);
-      }
-    }
-  }
-
-  const drawingPdfs = Array.isArray(merged.drawingPdfs)
-    ? merged.drawingPdfs
-        .slice(0, 15)
+function mapProjectRow(row: Record<string, unknown>): Project {
+  const rawPdfs = Array.isArray(row.main_bom_drawing_pdfs)
+    ? row.main_bom_drawing_pdfs
         .map((f) => sanitizeStoredFileRefInternal(f, true))
-        .filter((f): f is Record<string, unknown> => f !== null)
+        .filter((f): f is StoredFileRef => f !== null)
     : [];
+  return {
+    id: String(row.id || ''),
+    teamCode: 'FRC451',
+    name: String(row.name || ''),
+    description: String(row.description || ''),
+    mainBomName: String(row.main_bom_name || 'Main BOM'),
+    mainBomNumber: String(row.main_bom_number || ''),
+    mainBomDescription: String(row.main_bom_description || ''),
+    mainBomDrawingPdfs: rawPdfs,
+    coverImageUrl: String(row.cover_image_url || ''),
+    editorPassword: String(row.editor_password || ''),
+    createdBy: String(row.created_by || ''),
+    createdAt: row.created_at ?? null,
+    updatedAt: row.updated_at ?? null,
+  };
+}
 
-  const drawingPdf =
-    merged.drawingPdf === null || merged.drawingPdf === undefined
-      ? drawingPdfs[0] ?? null
-      : sanitizeStoredFileRefInternal(merged.drawingPdf, true) ??
-        drawingPdfs[0] ??
-        null;
-
-  const attachedFiles = Array.isArray(merged.attachedFiles)
-    ? merged.attachedFiles
-        .slice(0, 15)
+function mapSubassemblyRow(row: Record<string, unknown>): Subassembly {
+  const rawPdfs = Array.isArray(row.drawing_pdfs)
+    ? row.drawing_pdfs
         .map((f) => sanitizeStoredFileRefInternal(f, true))
-        .filter((f): f is Record<string, unknown> => f !== null)
+        .filter((f): f is StoredFileRef => f !== null)
     : [];
+  return {
+    id: String(row.id || ''),
+    projectId: String(row.project_id || ''),
+    teamCode: 'FRC451',
+    name: String(row.name || ''),
+    assemblyNumber: String(row.assembly_number || ''),
+    parentSubassemblyId: String(row.parent_subassembly_id || ''),
+    description: String(row.description || ''),
+    drawingPdfs: rawPdfs,
+    createdBy: String(row.created_by || ''),
+    createdAt: row.created_at ?? null,
+    updatedAt: row.updated_at ?? null,
+  };
+}
 
-  let price: number | null = null;
-  if (
-    typeof merged.price === 'number' &&
-    Number.isFinite(merged.price) &&
-    merged.price >= 0 &&
-    merged.price <= 1000000
-  ) {
-    price = Math.round(merged.price * 100) / 100;
-  }
-
-  const createdBy =
-    typeof existing.createdBy === 'string' &&
-    [...existing.createdBy].length <= 128
-      ? existing.createdBy
-      : actorUid;
-
-  const createdAt = isRealFirestoreTimestamp(existing.createdAt)
-    ? existing.createdAt
-    : serverTimestamp();
-
-  const hasIntendedRequestedAt = 'requestedAt' in intendedPayload;
-  let requestedAt: unknown = null;
-  let requestedBy = '';
-  let requestedByName = '';
-
-  if (hasIntendedRequestedAt) {
-    requestedAt = intendedPayload.requestedAt ?? null;
-    if (requestedAt !== null) {
-      requestedBy = cleanStr('requestedBy', 128, actorUid);
-      requestedByName = cleanStr('requestedByName', 120, actorLabel);
-    }
-  } else if (isRealFirestoreTimestamp(existing.requestedAt)) {
-    requestedAt = existing.requestedAt;
-    requestedBy = cleanStr('requestedBy', 128, '');
-    requestedByName = cleanStr('requestedByName', 120, '');
-  }
+function mapPartRow(row: Record<string, unknown>): Part {
+  const drawingPdfs = Array.isArray(row.drawing_pdfs)
+    ? row.drawing_pdfs
+        .map((f) => sanitizeStoredFileRefInternal(f, true))
+        .filter((f): f is StoredFileRef => f !== null)
+    : [];
+  const drawingPdf = row.drawing_pdf
+    ? sanitizeStoredFileRefInternal(row.drawing_pdf, true)
+    : drawingPdfs[0] ?? null;
+  const attachedFiles = Array.isArray(row.attached_files)
+    ? row.attached_files
+        .map((f) => sanitizeStoredFileRefInternal(f, true))
+        .filter((f): f is StoredFileRef => f !== null)
+    : [];
 
   return {
-    projectId,
-    subassemblyId,
+    id: String(row.id || ''),
+    projectId: String(row.project_id || ''),
+    subassemblyId: String(row.subassembly_id || ''),
     teamCode: 'FRC451',
-    name: cleanStr('name', 120, 'Part'),
-    partNumber: cleanStr('partNumber', 60, 'PN-000'),
-    revision: cleanStr('revision', 20, ''),
-    quantity: cleanInt('quantity', 1, 100000, 1),
-    type,
-    source,
-    vendor: cleanStr('vendor', 80, ''),
-    manufacturer: cleanStr('manufacturer', 80, ''),
-    costsMoney: Boolean(merged.costsMoney),
-    machines,
-    materialCategory,
-    materialName: cleanStr('materialName', 80, ''),
-    stockShape,
-    dimensions,
-    pictureUrl: cleanStr('pictureUrl', 2000, ''),
+    name: String(row.name || ''),
+    partNumber: String(row.part_number || ''),
+    revision: String(row.revision || ''),
+    quantity: Number(row.quantity ?? 1),
+    type: (row.type as Part['type']) || 'Custom',
+    source: (row.source as Part['source']) || 'In-House',
+    vendor: String(row.vendor || ''),
+    manufacturer: String(row.manufacturer || ''),
+    costsMoney: Boolean(row.costs_money),
+    machines: Array.isArray(row.machines)
+      ? row.machines.filter((m): m is string => typeof m === 'string')
+      : [],
+    materialCategory:
+      (row.material_category as Part['materialCategory']) || '',
+    materialName: String(row.material_name || ''),
+    stockShape: (row.stock_shape as Part['stockShape']) || '',
+    dimensions:
+      row.dimensions && typeof row.dimensions === 'object' && !Array.isArray(row.dimensions)
+        ? (row.dimensions as Part['dimensions'])
+        : {},
+    pictureUrl: String(row.picture_url || ''),
     drawingPdf,
     drawingPdfs,
     attachedFiles,
-    identicalGroupId: cleanStr('identicalGroupId', 128, ''),
-    notes: cleanStr('notes', 2000, ''),
-    status,
-    priority,
-    assignedMachinist: cleanStr('assignedMachinist', 80, ''),
-    vendorLink: cleanStr('vendorLink', 1000, ''),
-    price,
-    sparesRequested: cleanInt('sparesRequested', 0, 10000, 0),
-    sparesCount: cleanInt('sparesCount', 0, 10000, 0),
-    totalMachined: cleanInt('totalMachined', 0, 100000, 0),
-    totalOrdered: cleanInt('totalOrdered', 0, 100000, 0),
-    machinesUsed,
-    machiningNotes: cleanStr('machiningNotes', 1000, ''),
-    createdBy,
-    createdByName: cleanStr('createdByName', 120, ''),
-    updatedBy: actorUid,
-    updatedByName: clampUtf8(actorLabel, 120),
-    requestedBy,
-    requestedByName,
-    requestedAt,
-    createdAt,
-    updatedAt: serverTimestamp(),
+    identicalGroupId: String(row.identical_group_id || ''),
+    notes: String(row.notes || ''),
+    status: (row.status as Part['status']) || 'Not Started',
+    priority: (row.priority as Part['priority']) || 'Regular Priority',
+    assignedMachinist: String(row.assigned_machinist || ''),
+    vendorLink: String(row.vendor_link || ''),
+    price:
+      row.price === null || row.price === undefined || row.price === ''
+        ? null
+        : Number(row.price),
+    sparesRequested: Number(row.spares_requested ?? 0),
+    sparesCount: Number(row.spares_count ?? 0),
+    totalMachined: Number(row.total_machined ?? 0),
+    totalOrdered: Number(row.total_ordered ?? 0),
+    machinesUsed: Array.isArray(row.machines_used)
+      ? row.machines_used.filter((m): m is string => typeof m === 'string')
+      : [],
+    machiningNotes: String(row.machining_notes || ''),
+    createdBy: String(row.created_by || ''),
+    createdByName: String(row.created_by_name || ''),
+    updatedBy: String(row.updated_by || ''),
+    updatedByName: String(row.updated_by_name || ''),
+    requestedBy: String(row.requested_by || ''),
+    requestedByName: String(row.requested_by_name || ''),
+    requestedAt: row.requested_at ?? null,
+    createdAt: row.created_at ?? null,
+    updatedAt: row.updated_at ?? null,
+  };
+}
+
+const PART_CAMEL_TO_SNAKE: Record<string, string> = {
+  id: 'id',
+  projectId: 'project_id',
+  subassemblyId: 'subassembly_id',
+  teamCode: 'team_code',
+  name: 'name',
+  partNumber: 'part_number',
+  revision: 'revision',
+  quantity: 'quantity',
+  type: 'type',
+  source: 'source',
+  vendor: 'vendor',
+  manufacturer: 'manufacturer',
+  costsMoney: 'costs_money',
+  machines: 'machines',
+  materialCategory: 'material_category',
+  materialName: 'material_name',
+  stockShape: 'stock_shape',
+  dimensions: 'dimensions',
+  pictureUrl: 'picture_url',
+  drawingPdf: 'drawing_pdf',
+  drawingPdfs: 'drawing_pdfs',
+  attachedFiles: 'attached_files',
+  identicalGroupId: 'identical_group_id',
+  notes: 'notes',
+  status: 'status',
+  priority: 'priority',
+  assignedMachinist: 'assigned_machinist',
+  vendorLink: 'vendor_link',
+  price: 'price',
+  sparesRequested: 'spares_requested',
+  sparesCount: 'spares_count',
+  totalMachined: 'total_machined',
+  totalOrdered: 'total_ordered',
+  machinesUsed: 'machines_used',
+  machiningNotes: 'machining_notes',
+  createdBy: 'created_by',
+  createdByName: 'created_by_name',
+  updatedBy: 'updated_by',
+  updatedByName: 'updated_by_name',
+  requestedBy: 'requested_by',
+  requestedByName: 'requested_by_name',
+  requestedAt: 'requested_at',
+  createdAt: 'created_at',
+  updatedAt: 'updated_at',
+};
+
+function toPartDbRow(camelObj: Record<string, unknown>): Record<string, unknown> {
+  const row: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(camelObj)) {
+    const col = PART_CAMEL_TO_SNAKE[k];
+    if (col && v !== undefined) {
+      row[col] = v;
+    }
+  }
+  return row;
+}
+
+function mapUserActivityRow(row: Record<string, unknown>): UserActivityEntry {
+  return {
+    id: String(row.id || ''),
+    uid: String(row.uid || ''),
+    action: (row.action as UserActivityAction) || 'updated',
+    targetType: (row.target_type as UserActivityTargetType) || 'part',
+    targetId: String(row.target_id || ''),
+    targetName: String(row.target_name || ''),
+    projectId: String(row.project_id || ''),
+    projectName: String(row.project_name || ''),
+    summary: String(row.summary || ''),
+    createdAt: row.created_at ?? null,
   };
 }
 
@@ -914,7 +789,7 @@ function normalizeUserPreferences(
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<AppUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
 
   const [teamUnlocked, setTeamUnlocked] = useState<boolean>(
@@ -970,6 +845,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const knownPartNamesRef = useRef<
     Map<string, { name: string; partNumber: string }>
   >(new Map());
+  const projectRefreshListenersRef = useRef<Map<string, Set<() => void>>>(
+    new Map()
+  );
+  const schemaWarnedRef = useRef(false);
+  const permWarnedRef = useRef(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   type UndoStackMap = Record<UndoScope, { past: UndoEntry[]; future: UndoEntry[] }>;
@@ -999,6 +879,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
+
+  const notifyProjectRefresh = useCallback((projectId: string) => {
+    const listeners = projectRefreshListenersRef.current.get(projectId);
+    if (!listeners) return;
+    listeners.forEach((fn) => fn());
+  }, []);
+
+  const subscribeProjectRefresh = useCallback(
+    (projectId: string, listener: () => void) => {
+      let set = projectRefreshListenersRef.current.get(projectId);
+      if (!set) {
+        set = new Set();
+        projectRefreshListenersRef.current.set(projectId, set);
+      }
+      set.add(listener);
+      return () => {
+        const cur = projectRefreshListenersRef.current.get(projectId);
+        if (!cur) return;
+        cur.delete(listener);
+        if (cur.size === 0) {
+          projectRefreshListenersRef.current.delete(projectId);
+        }
+      };
+    },
+    []
+  );
 
   const recordUndo = useCallback(
     (scope: UndoScope, entry: Omit<UndoEntry, 'id'>) => {
@@ -1106,7 +1012,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     [undoStacks]
   );
 
-  // Sync dark mode class on <html>
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
     safeLocalSet('ca451_theme', darkMode ? 'dark' : 'light');
@@ -1155,19 +1060,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         ).trim(),
         120
       );
-      const payload = {
-        uid: user.uid,
-        action: entry.action,
-        targetType: entry.targetType,
-        targetId: clampUtf8((entry.targetId || '').trim(), 128),
-        targetName: clampUtf8(entry.targetName.trim() || 'Item', 160),
-        projectId: resolvedProjectId,
-        projectName: resolvedProjectName,
-        summary: clampUtf8(entry.summary.trim() || 'Updated item', 240),
-        createdAt: serverTimestamp(),
-      };
       try {
-        await setDoc(doc(db, 'users', user.uid, 'activity', activityId), payload);
+        const { error } = await supabase.from('user_activity').insert({
+          id: activityId,
+          uid: user.uid,
+          action: entry.action,
+          target_type: entry.targetType,
+          target_id: clampUtf8((entry.targetId || '').trim(), 128),
+          target_name: clampUtf8(entry.targetName.trim() || 'Item', 160),
+          project_id: resolvedProjectId,
+          project_name: resolvedProjectName,
+          summary: clampUtf8(entry.summary.trim() || 'Updated item', 240),
+          created_at: nowIso(),
+        });
+        if (error) {
+          console.warn('Activity log write skipped:', error.message);
+        }
       } catch (err) {
         console.warn('Activity log write skipped:', err);
       }
@@ -1183,12 +1091,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       setUserPreferences(updatedPrefs);
       if (user && user.emailVerified) {
         safeLocalSet(prefsLocalKey(user.uid), JSON.stringify(updatedPrefs));
-        void setDoc(doc(db, 'users', user.uid, 'preferences', 'defaults'), {
-          ...updatedPrefs,
-          updatedAt: serverTimestamp(),
-        }).catch(() => {
-          // Non-blocking quick theme sync
-        });
+        void supabase
+          .from('user_preferences')
+          .upsert({
+            uid: user.uid,
+            dark_mode: updatedPrefs.darkMode,
+            default_workspace_view: updatedPrefs.defaultWorkspaceView,
+            default_queue_view: updatedPrefs.defaultQueueView,
+            default_project_tab: updatedPrefs.defaultProjectTab,
+            default_landing_mode: updatedPrefs.defaultLandingMode,
+            default_part_pathway: updatedPrefs.defaultPartPathway,
+            default_part_priority: updatedPrefs.defaultPartPriority,
+            updated_at: nowIso(),
+          })
+          .then(({ error }) => {
+            if (error) {
+              console.warn('Theme preference sync skipped:', error.message);
+            }
+          });
       }
       return next;
     });
@@ -1215,26 +1135,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       safeLocalSet(prefsLocalKey(user.uid), JSON.stringify(merged));
-      const path = `users/${user.uid}/preferences/defaults`;
-      try {
-        await setDoc(doc(db, 'users', user.uid, 'preferences', 'defaults'), {
-          ...merged,
-          updatedAt: serverTimestamp(),
+      const { error } = await supabase.from('user_preferences').upsert({
+        uid: user.uid,
+        dark_mode: merged.darkMode,
+        default_workspace_view: merged.defaultWorkspaceView,
+        default_queue_view: merged.defaultQueueView,
+        default_project_tab: merged.defaultProjectTab,
+        default_landing_mode: merged.defaultLandingMode,
+        default_part_pathway: merged.defaultPartPathway,
+        default_part_priority: merged.defaultPartPriority,
+        updated_at: nowIso(),
+      });
+      if (error) {
+        handleSupabaseError(
+          error,
+          OperationType.WRITE,
+          `user_preferences/${user.uid}`
+        );
+      }
+
+      if (options?.logChange !== false) {
+        void logUserActivity({
+          action: 'settings',
+          targetType: 'preferences',
+          targetId: 'defaults',
+          targetName: 'Profile Defaults',
+          summary: `${merged.darkMode ? 'Dark' : 'Light'} theme · ${merged.defaultWorkspaceView} BOM · ${merged.defaultQueueView} queues`,
         });
-        if (options?.logChange !== false) {
-          void logUserActivity({
-            action: 'settings',
-            targetType: 'preferences',
-            targetId: 'defaults',
-            targetName: 'Profile Defaults',
-            summary: `${merged.darkMode ? 'Dark' : 'Light'} theme · ${merged.defaultWorkspaceView} BOM · ${merged.defaultQueueView} queues`,
-          });
-        }
-        if (!options?.silent) {
-          pushToast('success', 'Default preferences saved.');
-        }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, path);
+      }
+      if (!options?.silent) {
+        pushToast('success', 'Default preferences saved.');
       }
     },
     [user, darkMode, pushToast, logUserActivity]
@@ -1244,53 +1174,78 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     async (maxEntries = 100): Promise<UserActivityEntry[]> => {
       if (!user || !user.emailVerified) return [];
       const boundedLimit = Math.min(100, Math.max(1, Math.floor(maxEntries)));
-      const path = `users/${user.uid}/activity`;
-      try {
-        const snap = await getDocs(
-          query(
-            collection(db, 'users', user.uid, 'activity'),
-            orderBy('createdAt', 'desc'),
-            limit(boundedLimit)
-          )
+      const { data, error } = await supabase
+        .from('user_activity')
+        .select('*')
+        .eq('uid', user.uid)
+        .order('created_at', { ascending: false })
+        .limit(boundedLimit);
+
+      if (error) {
+        handleSupabaseError(
+          error,
+          OperationType.LIST,
+          `user_activity/${user.uid}`
         );
-        return snap.docs.map((d) => ({
-          ...(d.data() as Omit<UserActivityEntry, 'id'>),
-          id: d.id,
-        }));
-      } catch (err) {
-        handleFirestoreError(err, OperationType.LIST, path);
       }
+      return (data || []).map((row) =>
+        mapUserActivityRow(row as Record<string, unknown>)
+      );
     },
     [user]
   );
 
   const clearUserActivity = useCallback(async () => {
     if (!user || !user.emailVerified) return;
-    const path = `users/${user.uid}/activity`;
-    try {
-      while (true) {
-        const snap = await getDocs(
-          query(collection(db, 'users', user.uid, 'activity'), limit(450))
-        );
-        if (snap.empty) break;
-        const batch = writeBatch(db);
-        snap.docs.forEach((d) => batch.delete(d.ref));
-        await batch.commit();
-        if (snap.docs.length < 450) break;
-      }
-      pushToast('success', 'Activity log cleared.');
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, path);
+    const { error } = await supabase
+      .from('user_activity')
+      .delete()
+      .eq('uid', user.uid);
+    if (error) {
+      handleSupabaseError(
+        error,
+        OperationType.DELETE,
+        `user_activity/${user.uid}`
+      );
     }
+    pushToast('success', 'Activity log cleared.');
   }, [user, pushToast]);
 
-  // Firebase Auth listener
+  const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(false);
+
+  const clearPasswordRecovery = useCallback(() => {
+    setPasswordRecoveryMode(false);
+  }, []);
+
+  // Supabase Auth listener
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
-      setUser(firebaseUser);
+    let mounted = true;
+
+    void supabase.auth.getSession().then(({ data }) => {
+      if (!mounted) return;
+      setUser(mapSupabaseUser(data.session?.user ?? null));
       setAuthReady(true);
+      cleanOAuthUrlParams();
     });
-    return () => unsub();
+
+    const { data: authSub } = supabase.auth.onAuthStateChange(
+      (event, session) => {
+        if (!mounted) return;
+        if (event === 'PASSWORD_RECOVERY') {
+          setPasswordRecoveryMode(true);
+        }
+        if (event === 'SIGNED_IN' || event === 'PASSWORD_RECOVERY') {
+          cleanOAuthUrlParams();
+        }
+        setUser(mapSupabaseUser(session?.user ?? null));
+        setAuthReady(true);
+      }
+    );
+
+    return () => {
+      mounted = false;
+      authSub.subscription.unsubscribe();
+    };
   }, []);
 
   // Load user preferences once per authenticated user session
@@ -1325,29 +1280,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     }
 
     setPreferencesLoading(true);
-    const prefsRef = doc(db, 'users', user.uid, 'preferences', 'defaults');
-    void getDoc(prefsRef)
-      .then((snap) => {
+    void supabase
+      .from('user_preferences')
+      .select('*')
+      .eq('uid', user.uid)
+      .maybeSingle()
+      .then(({ data, error }) => {
         if (cancelled) return;
-        if (snap.exists()) {
+        setPreferencesLoading(false);
+        if (error) {
+          if (!isMissingSchemaError(error)) {
+            console.warn('Could not load user preferences:', error.message);
+          }
+          return;
+        }
+        if (data) {
           const loaded = normalizeUserPreferences(
-            snap.data() as Partial<UserPreferences>,
+            {
+              darkMode: Boolean(data.dark_mode),
+              defaultWorkspaceView:
+                data.default_workspace_view as UserPreferences['defaultWorkspaceView'],
+              defaultQueueView:
+                data.default_queue_view as UserPreferences['defaultQueueView'],
+              defaultProjectTab:
+                data.default_project_tab as UserPreferences['defaultProjectTab'],
+              defaultLandingMode:
+                data.default_landing_mode as UserPreferences['defaultLandingMode'],
+              defaultPartPathway:
+                data.default_part_pathway as UserPreferences['defaultPartPathway'],
+              defaultPartPriority:
+                data.default_part_priority as UserPreferences['defaultPartPriority'],
+            },
             themeFallback
           );
           setUserPreferences(loaded);
           setDarkMode(loaded.darkMode);
           safeLocalSet(prefsLocalKey(user.uid), JSON.stringify(loaded));
         }
-        setPreferencesLoading(false);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setPreferencesLoading(false);
-        handleFirestoreError(
-          err,
-          OperationType.GET,
-          `users/${user.uid}/preferences/defaults`
-        );
       });
 
     return () => {
@@ -1355,7 +1324,204 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, [authReady, user]);
 
-  // Live Firestore subscriptions when signed in & verified
+  const loadProjects = useCallback(async () => {
+    if (!user || !user.emailVerified) return;
+    const { data, error } = await supabase
+      .from('projects')
+      .select('*')
+      .eq('team_code', 'FRC451')
+      .order('name', { ascending: true });
+
+    if (error) {
+      if (isMissingSchemaError(error) && !schemaWarnedRef.current) {
+        schemaWarnedRef.current = true;
+        pushToast(
+          'error',
+          'Supabase tables not found. Run supabase/schema.sql in your Supabase SQL Editor first.'
+        );
+      } else if (isPermissionDeniedError(error)) {
+        console.error('Permission denied loading projects:', error.message);
+        if (!permWarnedRef.current) {
+          permWarnedRef.current = true;
+          pushToast(
+            'error',
+            'Database permissions missing for signed-in users. Re-run the latest supabase/schema.sql (with GRANT statements) in Supabase SQL Editor.'
+          );
+        }
+      } else if (!isMissingSchemaError(error)) {
+        console.error('Error loading projects:', error.message);
+      }
+      setProjectsLoading(false);
+      return;
+    }
+
+    const list = (data || []).map((row) =>
+      mapProjectRow(row as Record<string, unknown>)
+    );
+    list.sort((a, b) => a.name.localeCompare(b.name));
+    setProjects(list);
+    setProjectsLoading(false);
+  }, [user, pushToast]);
+
+  const loadSettings = useCallback(async () => {
+    if (!user || !user.emailVerified) return;
+    const { data, error } = await supabase
+      .from('settings')
+      .select('*')
+      .in('id', ['machines', 'catalog', 'passkeys']);
+
+    if (error) {
+      if (!isMissingSchemaError(error)) {
+        console.error('Error loading settings:', error.message);
+      }
+      return;
+    }
+
+    const byId = new Map<string, Record<string, unknown>>();
+    for (const row of data || []) {
+      const r = row as Record<string, unknown>;
+      byId.set(String(r.id), (r.data as Record<string, unknown>) || {});
+    }
+
+    const machinesData = byId.get('machines');
+    if (machinesData && Array.isArray(machinesData.machines)) {
+      setMachines(
+        machinesData.machines.filter((m): m is string => typeof m === 'string')
+      );
+    } else {
+      void supabase
+        .from('settings')
+        .upsert(
+          {
+            id: 'machines',
+            team_code: 'FRC451',
+            data: { machines: DEFAULT_MACHINES },
+            updated_by: user.uid,
+            updated_at: nowIso(),
+          },
+          { onConflict: 'id', ignoreDuplicates: true }
+        )
+        .then(({ error: seedErr }) => {
+          if (seedErr && !isMissingSchemaError(seedErr)) {
+            console.warn('Could not seed default machines:', seedErr.message);
+          }
+        });
+    }
+
+    const catalogData = byId.get('catalog') as Partial<CatalogLists> | undefined;
+    if (catalogData) {
+      setCatalogLists({
+        vendors: Array.isArray(catalogData.vendors)
+          ? catalogData.vendors
+          : DEFAULT_CATALOG_LISTS.vendors,
+        outsourcers: Array.isArray(catalogData.outsourcers)
+          ? catalogData.outsourcers
+          : DEFAULT_CATALOG_LISTS.outsourcers,
+        filamentMaterials: Array.isArray(catalogData.filamentMaterials)
+          ? catalogData.filamentMaterials
+          : DEFAULT_CATALOG_LISTS.filamentMaterials,
+        resinMaterials: Array.isArray(catalogData.resinMaterials)
+          ? catalogData.resinMaterials
+          : DEFAULT_CATALOG_LISTS.resinMaterials,
+        stockMaterials: Array.isArray(catalogData.stockMaterials)
+          ? catalogData.stockMaterials
+          : DEFAULT_CATALOG_LISTS.stockMaterials,
+      });
+    } else {
+      void supabase
+        .from('settings')
+        .upsert(
+          {
+            id: 'catalog',
+            team_code: 'FRC451',
+            data: DEFAULT_CATALOG_LISTS,
+            updated_by: user.uid,
+            updated_at: nowIso(),
+          },
+          { onConflict: 'id', ignoreDuplicates: true }
+        )
+        .then(({ error: seedErr }) => {
+          if (seedErr && !isMissingSchemaError(seedErr)) {
+            console.warn('Could not seed default catalog:', seedErr.message);
+          }
+        });
+    }
+
+    const passkeysData = byId.get('passkeys') as Partial<ModePasskeys> | undefined;
+    if (passkeysData) {
+      setModePasskeys({
+        teamPasskey:
+          typeof passkeysData.teamPasskey === 'string' &&
+          passkeysData.teamPasskey.trim()
+            ? passkeysData.teamPasskey
+            : DEFAULT_MODE_PASSKEYS.teamPasskey,
+        spendingPasskey:
+          typeof passkeysData.spendingPasskey === 'string' &&
+          passkeysData.spendingPasskey.trim()
+            ? passkeysData.spendingPasskey
+            : DEFAULT_MODE_PASSKEYS.spendingPasskey,
+        adminPasskey:
+          typeof passkeysData.adminPasskey === 'string' &&
+          passkeysData.adminPasskey.trim()
+            ? passkeysData.adminPasskey
+            : DEFAULT_MODE_PASSKEYS.adminPasskey,
+      });
+    } else {
+      void supabase
+        .from('settings')
+        .upsert(
+          {
+            id: 'passkeys',
+            team_code: 'FRC451',
+            data: DEFAULT_MODE_PASSKEYS,
+            updated_by: user.uid,
+            updated_at: nowIso(),
+          },
+          { onConflict: 'id', ignoreDuplicates: true }
+        )
+        .then(({ error: seedErr }) => {
+          if (seedErr && !isMissingSchemaError(seedErr)) {
+            console.warn('Could not seed default passkeys:', seedErr.message);
+          }
+        });
+    }
+  }, [user]);
+
+  const loadStorageUsage = useCallback(async () => {
+    if (!user || !user.emailVerified) return;
+    const { data, error } = await supabase
+      .from('storage_meta')
+      .select('*')
+      .eq('id', 'usage')
+      .maybeSingle();
+
+    if (error) {
+      if (!isMissingSchemaError(error)) {
+        console.error('Error loading storage usage:', error.message);
+      }
+      return;
+    }
+
+    if (data) {
+      setStorageUsage({
+        teamCode: 'FRC451',
+        totalBytesUsed: Number(data.total_bytes_used) || 0,
+        fileCount: Number(data.file_count) || 0,
+        monthlyUploadsCount: Number(data.monthly_uploads_count) || 0,
+        monthKey: String(data.month_key || getCurrentMonthKey()),
+      });
+    } else {
+      setStorageUsage({
+        teamCode: 'FRC451',
+        totalBytesUsed: 0,
+        fileCount: 0,
+        monthlyUploadsCount: 0,
+        monthKey: getCurrentMonthKey(),
+      });
+    }
+  }, [user]);
+
+  // Live Supabase subscriptions when signed in & verified
   useEffect(() => {
     if (!authReady) return;
     if (!user || !user.emailVerified) {
@@ -1365,180 +1531,112 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     }
 
     setProjectsLoading(true);
-    const projectsQ = query(
-      collection(db, 'projects'),
-      where('teamCode', '==', 'FRC451')
-    );
+    void loadProjects();
+    void loadSettings();
+    void loadStorageUsage();
 
-    const unsubProjects = onSnapshot(
-      projectsQ,
-      (snap) => {
-        const list: Project[] = snap.docs.map((d) => ({
-          ...(d.data() as Omit<Project, 'id'>),
-          id: d.id,
-        }));
-        list.sort((a, b) => a.name.localeCompare(b.name));
-        setProjects(list);
-        setProjectsLoading(false);
-      },
-      (err) => {
-        setProjectsLoading(false);
-        handleFirestoreError(err, OperationType.LIST, 'projects');
-      }
-    );
-
-    const machinesRef = doc(db, 'settings', 'machines');
-    const unsubMachines = onSnapshot(
-      machinesRef,
-      (snap) => {
-        if (snap.exists()) {
-          const data = snap.data() as { machines?: string[] };
-          if (Array.isArray(data.machines)) {
-            setMachines(data.machines);
-          }
-        } else {
-          void setDoc(machinesRef, {
-            teamCode: 'FRC451',
-            machines: DEFAULT_MACHINES,
-            updatedBy: user.uid,
-            updatedAt: serverTimestamp(),
-          }).catch(() => {
-            // Non-blocking fallback if concurrent create
-          });
+    const channel = supabase
+      .channel('scratchpad-global')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'projects' },
+        () => {
+          void loadProjects();
         }
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.GET, 'settings/machines');
-      }
-    );
-
-    const catalogRef = doc(db, 'settings', 'catalog');
-    const unsubCatalog = onSnapshot(
-      catalogRef,
-      (snap) => {
-        if (snap.exists()) {
-          const data = snap.data() as Partial<CatalogLists>;
-          setCatalogLists({
-            vendors: Array.isArray(data.vendors)
-              ? data.vendors
-              : DEFAULT_CATALOG_LISTS.vendors,
-            outsourcers: Array.isArray(data.outsourcers)
-              ? data.outsourcers
-              : DEFAULT_CATALOG_LISTS.outsourcers,
-            filamentMaterials: Array.isArray(data.filamentMaterials)
-              ? data.filamentMaterials
-              : DEFAULT_CATALOG_LISTS.filamentMaterials,
-            resinMaterials: Array.isArray(data.resinMaterials)
-              ? data.resinMaterials
-              : DEFAULT_CATALOG_LISTS.resinMaterials,
-            stockMaterials: Array.isArray(data.stockMaterials)
-              ? data.stockMaterials
-              : DEFAULT_CATALOG_LISTS.stockMaterials,
-          });
-        } else {
-          void setDoc(catalogRef, {
-            teamCode: 'FRC451',
-            ...DEFAULT_CATALOG_LISTS,
-            updatedBy: user.uid,
-            updatedAt: serverTimestamp(),
-          }).catch(() => {
-            // Non-blocking fallback if concurrent create
-          });
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'settings' },
+        () => {
+          void loadSettings();
         }
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.GET, 'settings/catalog');
-      }
-    );
-
-    const passkeysRef = doc(db, 'settings', 'passkeys');
-    const unsubPasskeys = onSnapshot(
-      passkeysRef,
-      (snap) => {
-        if (snap.exists()) {
-          const data = snap.data() as Partial<ModePasskeys>;
-          setModePasskeys({
-            teamPasskey:
-              typeof data.teamPasskey === 'string' && data.teamPasskey.trim()
-                ? data.teamPasskey
-                : DEFAULT_MODE_PASSKEYS.teamPasskey,
-            spendingPasskey:
-              typeof data.spendingPasskey === 'string' &&
-              data.spendingPasskey.trim()
-                ? data.spendingPasskey
-                : DEFAULT_MODE_PASSKEYS.spendingPasskey,
-            adminPasskey:
-              typeof data.adminPasskey === 'string' && data.adminPasskey.trim()
-                ? data.adminPasskey
-                : DEFAULT_MODE_PASSKEYS.adminPasskey,
-          });
-        } else {
-          void setDoc(passkeysRef, {
-            teamCode: 'FRC451',
-            ...DEFAULT_MODE_PASSKEYS,
-            updatedBy: user.uid,
-            updatedAt: serverTimestamp(),
-          }).catch(() => {
-            // Non-blocking fallback if concurrent create
-          });
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'storage_meta' },
+        () => {
+          void loadStorageUsage();
         }
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.GET, 'settings/passkeys');
-      }
-    );
-
-    const usageRef = doc(db, 'storageMeta', 'usage');
-    const unsubUsage = onSnapshot(
-      usageRef,
-      (snap) => {
-        if (snap.exists()) {
-          setStorageUsage(snap.data() as StorageUsage);
-        } else {
-          setStorageUsage({
-            teamCode: 'FRC451',
-            totalBytesUsed: 0,
-            fileCount: 0,
-            monthlyUploadsCount: 0,
-            monthKey: getCurrentMonthKey(),
-          });
-        }
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.GET, 'storageMeta/usage');
-      }
-    );
+      )
+      .subscribe();
 
     return () => {
-      unsubProjects();
-      unsubMachines();
-      unsubCatalog();
-      unsubPasskeys();
-      unsubUsage();
+      void supabase.removeChannel(channel);
     };
-  }, [authReady, user]);
+  }, [authReady, user, loadProjects, loadSettings, loadStorageUsage]);
 
-  const signInGoogle = useCallback(async () => {
-    try {
-      await signInWithPopup(auth, googleProvider);
-      pushToast('success', 'Signed in with Google.');
-    } catch (err) {
-      const code = (err as { code?: string })?.code;
-      if (code === 'auth/unauthorized-domain') {
-        const host = window.location.hostname || 'this domain';
-        pushToast(
-          'error',
-          `Add "${host}" to Firebase Console -> Authentication -> Settings -> Authorized domains to allow Google Sign-In here.`
-        );
-        return;
+  const signInWithProvider = useCallback(
+    async (provider: OAuthProviderId) => {
+      const label = provider === 'discord' ? 'Discord' : 'GitHub';
+      try {
+        await signInWithOAuthProvider(provider);
+        pushToast('success', `Signed in with ${label}.`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : `${label} sign-in failed.`;
+        if (msg.toLowerCase().includes('provider is not enabled')) {
+          pushToast(
+            'error',
+            `Enable ${label} in Supabase Dashboard -> Authentication -> Providers -> ${label}.`
+          );
+          return;
+        }
+        pushToast('error', msg);
       }
-      const msg = err instanceof Error ? err.message : 'Sign-in failed.';
-      pushToast('error', msg);
-    }
-  }, [pushToast]);
+    },
+    [pushToast]
+  );
+
+  const signInWithEmail = useCallback(
+    async (email: string, password: string) => {
+      await signInWithEmailPassword(email, password);
+      pushToast('success', 'Signed in with email.');
+    },
+    [pushToast]
+  );
+
+  const signUpWithEmail = useCallback(
+    async (email: string, password: string, displayName: string) => {
+      const res = await signUpWithEmailPassword(email, password, displayName);
+      if (res.needsEmailConfirmation) {
+        pushToast(
+          'info',
+          'Account created. Check your email to confirm your address before signing in.'
+        );
+      } else {
+        pushToast('success', 'Account created and signed in.');
+      }
+      return res;
+    },
+    [pushToast]
+  );
+
+  const resendEmailConfirmation = useCallback(
+    async (email: string) => {
+      await resendSignupConfirmation(email);
+      pushToast('success', 'Confirmation email sent.');
+    },
+    [pushToast]
+  );
+
+  const sendPasswordReset = useCallback(
+    async (email: string) => {
+      await sendPasswordResetEmail(email);
+      pushToast('success', 'Password reset email sent.');
+    },
+    [pushToast]
+  );
+
+  const updatePassword = useCallback(
+    async (newPassword: string) => {
+      await updateAccountPassword(newPassword);
+      setPasswordRecoveryMode(false);
+      pushToast('success', 'Password updated.');
+    },
+    [pushToast]
+  );
 
   const signOutUser = useCallback(async () => {
-    await signOut(auth);
+    await supabase.auth.signOut();
     safeSessionRemove('ca451_team_unlocked');
     safeSessionRemove('ca451_admin_unlocked');
     safeSessionRemove('ca451_spending_unlocked');
@@ -1633,41 +1731,61 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         );
         coverImageUrl = uploaded.url;
       }
-      const path = `projects/${projectId}`;
-      try {
-        await setDoc(doc(db, 'projects', projectId), {
-          teamCode: 'FRC451',
+      const ts = nowIso();
+      const { data, error } = await supabase
+        .from('projects')
+        .insert({
+          id: projectId,
+          team_code: 'FRC451',
           name: name.trim().slice(0, 100),
           description: (description || '').trim().slice(0, 500),
-          mainBomName: (mainBomName || 'Main BOM').trim().slice(0, 100) || 'Main BOM',
-          mainBomNumber: (mainBomNumber || '').trim().slice(0, 40),
-          mainBomDescription: (mainBomDescription || '').trim().slice(0, 500),
-          mainBomDrawingPdfs: [],
-          coverImageUrl,
-          editorPassword: editorPassword.trim().slice(0, 64),
-          createdBy: user.uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        setUnlockedProjectIds((prev) => {
-          const next = { ...prev, [projectId]: true };
-          safeSessionSet('ca451_unlocked_projects', JSON.stringify(next));
+          main_bom_name:
+            (mainBomName || 'Main BOM').trim().slice(0, 100) || 'Main BOM',
+          main_bom_number: (mainBomNumber || '').trim().slice(0, 40),
+          main_bom_description: (mainBomDescription || '').trim().slice(0, 500),
+          main_bom_drawing_pdfs: [],
+          cover_image_url: coverImageUrl,
+          editor_password: editorPassword.trim().slice(0, 64),
+          created_by: user.uid,
+          created_at: ts,
+          updated_at: ts,
+        })
+        .select('*')
+        .single();
+
+      if (error) {
+        handleSupabaseError(
+          error,
+          OperationType.CREATE,
+          `projects/${projectId}`
+        );
+      }
+
+      if (data) {
+        const created = mapProjectRow(data as Record<string, unknown>);
+        setProjects((prev) => {
+          const next = [...prev.filter((p) => p.id !== created.id), created];
+          next.sort((a, b) => a.name.localeCompare(b.name));
           return next;
         });
-        pushToast('success', `Project "${name.trim()}" created.`);
-        void logUserActivity({
-          action: 'created',
-          targetType: 'project',
-          targetId: projectId,
-          targetName: name.trim(),
-          projectId,
-          projectName: name.trim(),
-          summary: 'Created new project',
-        });
-        return projectId;
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, path);
       }
+
+      setUnlockedProjectIds((prev) => {
+        const next = { ...prev, [projectId]: true };
+        safeSessionSet('ca451_unlocked_projects', JSON.stringify(next));
+        return next;
+      });
+      pushToast('success', `Project "${name.trim()}" created.`);
+      void logUserActivity({
+        action: 'created',
+        targetType: 'project',
+        targetId: projectId,
+        targetName: name.trim(),
+        projectId,
+        projectName: name.trim(),
+        summary: 'Created new project',
+      });
+      return projectId;
     },
     [user, pushToast, logUserActivity]
   );
@@ -1702,7 +1820,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     ) => {
       if (!user) throw new Error('Must be signed in.');
-      const path = `projects/${projectId}`;
       const existingProj = projects.find((p) => p.id === projectId);
       const previousCoverUrl = existingProj?.coverImageUrl || '';
       let nextCoverImageUrl =
@@ -1729,39 +1846,60 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       const updatePayload: Record<string, unknown> = {
         name: name.trim().slice(0, 100),
         description: (description || '').trim().slice(0, 500),
-        coverImageUrl: nextCoverImageUrl,
-        editorPassword: editorPassword.trim().slice(0, 64),
-        updatedAt: serverTimestamp(),
+        cover_image_url: nextCoverImageUrl,
+        editor_password: editorPassword.trim().slice(0, 64),
+        updated_at: nowIso(),
       };
       if (mainBomName !== undefined) {
-        updatePayload.mainBomName =
+        updatePayload.main_bom_name =
           mainBomName.trim().slice(0, 100) || 'Main BOM';
       }
       if (mainBomNumber !== undefined) {
-        updatePayload.mainBomNumber = mainBomNumber.trim().slice(0, 40);
+        updatePayload.main_bom_number = mainBomNumber.trim().slice(0, 40);
       }
       if (mainBomDescription !== undefined) {
-        updatePayload.mainBomDescription = mainBomDescription.trim().slice(0, 500);
+        updatePayload.main_bom_description = mainBomDescription
+          .trim()
+          .slice(0, 500);
       }
 
-      try {
-        await updateDoc(doc(db, 'projects', projectId), updatePayload);
-        if (!silent) {
-          pushToast('success', `Project "${name.trim()}" updated.`);
-          void logUserActivity({
-            action: 'updated',
-            targetType: 'project',
-            targetId: projectId,
-            targetName: name.trim(),
-            projectId,
-            projectName: name.trim(),
-            summary: 'Updated project details',
-          });
-        }
-        return nextCoverImageUrl;
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
+      const { data, error } = await supabase
+        .from('projects')
+        .update(updatePayload)
+        .eq('id', projectId)
+        .select('*')
+        .single();
+
+      if (error) {
+        handleSupabaseError(
+          error,
+          OperationType.UPDATE,
+          `projects/${projectId}`
+        );
       }
+
+      if (data) {
+        const updated = mapProjectRow(data as Record<string, unknown>);
+        setProjects((prev) => {
+          const next = prev.map((p) => (p.id === projectId ? updated : p));
+          next.sort((a, b) => a.name.localeCompare(b.name));
+          return next;
+        });
+      }
+
+      if (!silent) {
+        pushToast('success', `Project "${name.trim()}" updated.`);
+        void logUserActivity({
+          action: 'updated',
+          targetType: 'project',
+          targetId: projectId,
+          targetName: name.trim(),
+          projectId,
+          projectName: name.trim(),
+          summary: 'Updated project details',
+        });
+      }
+      return nextCoverImageUrl;
     },
     [user, projects, pushToast, logUserActivity]
   );
@@ -1784,7 +1922,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     ) => {
       if (!user) throw new Error('Must be signed in.');
-      const path = `projects/${projectId}`;
       const existingProj = projectsRef.current.find((p) => p.id === projectId);
       const projName = existingProj?.name || projectId;
       const cleanName =
@@ -1797,50 +1934,70 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           : existingProj?.mainBomNumber || '';
 
       const updatePayload: Record<string, unknown> = {
-        updatedAt: serverTimestamp(),
+        updated_at: nowIso(),
       };
-      if (mainBomName !== undefined) updatePayload.mainBomName = cleanName;
-      if (mainBomNumber !== undefined) updatePayload.mainBomNumber = cleanNumber;
+      if (mainBomName !== undefined) updatePayload.main_bom_name = cleanName;
+      if (mainBomNumber !== undefined)
+        updatePayload.main_bom_number = cleanNumber;
       if (mainBomDescription !== undefined) {
-        updatePayload.mainBomDescription = mainBomDescription.trim().slice(0, 500);
+        updatePayload.main_bom_description = mainBomDescription
+          .trim()
+          .slice(0, 500);
       }
       if (mainBomDrawingPdfs !== undefined) {
-        updatePayload.mainBomDrawingPdfs = mainBomDrawingPdfs
+        updatePayload.main_bom_drawing_pdfs = mainBomDrawingPdfs
           .slice(0, 15)
           .map(sanitizeStoredFileRef)
-          .filter((f): f is Record<string, unknown> => f !== null);
+          .filter((f): f is StoredFileRef => f !== null);
       }
 
-      try {
-        await updateDoc(doc(db, 'projects', projectId), updatePayload);
-        if (!silent) {
-          pushToast(
-            'success',
+      const { data, error } = await supabase
+        .from('projects')
+        .update(updatePayload)
+        .eq('id', projectId)
+        .select('*')
+        .single();
+
+      if (error) {
+        handleSupabaseError(
+          error,
+          OperationType.UPDATE,
+          `projects/${projectId}`
+        );
+      }
+
+      if (data) {
+        const updated = mapProjectRow(data as Record<string, unknown>);
+        setProjects((prev) =>
+          prev.map((p) => (p.id === projectId ? updated : p))
+        );
+      }
+
+      if (!silent) {
+        pushToast(
+          'success',
+          mainBomDrawingPdfs !== undefined &&
+            mainBomName === undefined &&
+            mainBomDescription === undefined
+            ? 'Main BOM drawing PDFs updated.'
+            : cleanNumber
+            ? `Main BOM updated (${cleanNumber} · ${cleanName}).`
+            : `Main BOM "${cleanName}" updated.`
+        );
+        void logUserActivity({
+          action: 'updated',
+          targetType: 'project',
+          targetId: projectId,
+          targetName: cleanNumber ? `${cleanNumber} · ${cleanName}` : cleanName,
+          projectId,
+          projectName: projName,
+          summary:
             mainBomDrawingPdfs !== undefined &&
-              mainBomName === undefined &&
-              mainBomDescription === undefined
-              ? 'Main BOM drawing PDFs updated.'
-              : cleanNumber
-              ? `Main BOM updated (${cleanNumber} · ${cleanName}).`
-              : `Main BOM "${cleanName}" updated.`
-          );
-          void logUserActivity({
-            action: 'updated',
-            targetType: 'project',
-            targetId: projectId,
-            targetName: cleanNumber ? `${cleanNumber} · ${cleanName}` : cleanName,
-            projectId,
-            projectName: projName,
-            summary:
-              mainBomDrawingPdfs !== undefined &&
-              mainBomName === undefined &&
-              mainBomDescription === undefined
-                ? 'Updated Main BOM drawing PDFs'
-                : 'Updated Main BOM details',
-          });
-        }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
+            mainBomName === undefined &&
+            mainBomDescription === undefined
+              ? 'Updated Main BOM drawing PDFs'
+              : 'Updated Main BOM details',
+        });
       }
     },
     [user, pushToast, logUserActivity]
@@ -1851,152 +2008,171 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       projectId: string,
       options?: { preserveStorage?: boolean; silent?: boolean }
     ) => {
-      const path = `projects/${projectId}`;
       const preserveStorage = Boolean(options?.preserveStorage);
       const silent = Boolean(options?.silent);
       const deletedProjectName =
         projectsRef.current.find((p) => p.id === projectId)?.name || projectId;
-      try {
-        if (!preserveStorage) {
-          const projSnap = await getDoc(doc(db, 'projects', projectId));
-          if (projSnap.exists()) {
-            const projData = projSnap.data() as Project;
-            if (projData.coverImageUrl) {
-              await deleteTeamFileByUrl(projData.coverImageUrl);
-            }
-            for (const pdf of projData.mainBomDrawingPdfs || []) {
-              await deleteTeamFile(pdf.storagePath, pdf.size);
-            }
+
+      if (!preserveStorage) {
+        const { data: projRow } = await supabase
+          .from('projects')
+          .select('*')
+          .eq('id', projectId)
+          .maybeSingle();
+        if (projRow) {
+          const projData = mapProjectRow(projRow as Record<string, unknown>);
+          if (projData.coverImageUrl) {
+            await deleteTeamFileByUrl(projData.coverImageUrl);
+          }
+          for (const pdf of projData.mainBomDrawingPdfs || []) {
+            await deleteTeamFile(pdf.storagePath, pdf.size);
           }
         }
-        const subsSnap = await getDocs(
-          query(
-            collection(db, 'projects', projectId, 'subassemblies'),
-            where('teamCode', '==', 'FRC451')
-          )
+
+        const { data: subRows } = await supabase
+          .from('subassemblies')
+          .select('*')
+          .eq('project_id', projectId);
+        for (const subRow of subRows || []) {
+          const subData = mapSubassemblyRow(subRow as Record<string, unknown>);
+          for (const pdf of subData.drawingPdfs || []) {
+            await deleteTeamFile(pdf.storagePath, pdf.size);
+          }
+        }
+
+        const { data: partRows } = await supabase
+          .from('parts')
+          .select('*')
+          .eq('project_id', projectId);
+        for (const partRow of partRows || []) {
+          const p = mapPartRow(partRow as Record<string, unknown>);
+          if (p.pictureUrl) await deleteTeamFileByUrl(p.pictureUrl);
+          for (const pdf of getPartDrawingPdfs(p)) {
+            await deleteTeamFile(pdf.storagePath, pdf.size);
+          }
+          for (const f of p.attachedFiles || []) {
+            await deleteTeamFile(f.storagePath, f.size);
+          }
+        }
+      }
+
+      const { error: partsDelErr } = await supabase
+        .from('parts')
+        .delete()
+        .eq('project_id', projectId);
+      if (partsDelErr) {
+        handleSupabaseError(
+          partsDelErr,
+          OperationType.DELETE,
+          `projects/${projectId}/parts`
         );
-        if (!preserveStorage) {
-          for (const subDoc of subsSnap.docs) {
-            const subData = subDoc.data() as Subassembly;
-            for (const pdf of subData.drawingPdfs || []) {
-              await deleteTeamFile(pdf.storagePath, pdf.size);
-            }
-          }
-        }
-        const subIdsToClear = [
-          MAIN_BOM_SUBASSEMBLY_ID,
-          ...subsSnap.docs.map((d) => d.id),
-        ];
-        for (const subId of subIdsToClear) {
-          const partsSnap = await getDocs(
-            query(
-              collection(
-                db,
-                'projects',
-                projectId,
-                'subassemblies',
-                subId,
-                'parts'
-              ),
-              where('teamCode', '==', 'FRC451')
-            )
-          );
-          if (!preserveStorage) {
-            for (const partDoc of partsSnap.docs) {
-              const p = partDoc.data() as Part;
-              if (p.pictureUrl) await deleteTeamFileByUrl(p.pictureUrl);
-              for (const pdf of getPartDrawingPdfs(p)) {
-                await deleteTeamFile(pdf.storagePath, pdf.size);
-              }
-              for (const f of p.attachedFiles || []) {
-                await deleteTeamFile(f.storagePath, f.size);
-              }
-            }
-          }
-          const partRefs = partsSnap.docs.map((p) => p.ref);
-          for (let i = 0; i < partRefs.length; i += 450) {
-            const batch = writeBatch(db);
-            partRefs.slice(i, i + 450).forEach((r) => batch.delete(r));
-            await batch.commit();
-          }
-        }
-        for (const subDoc of subsSnap.docs) {
-          await deleteDoc(subDoc.ref);
-        }
-        await deleteDoc(doc(db, 'projects', projectId));
-        if (!silent) {
-          pushToast(
-            'success',
-            preserveStorage
-              ? 'Project and BOM deleted.'
-              : 'Project, BOM data, and stored files deleted.'
-          );
-          void logUserActivity({
-            action: 'deleted',
-            targetType: 'project',
-            targetId: projectId,
-            targetName: deletedProjectName,
-            projectId,
-            projectName: deletedProjectName,
-            summary: preserveStorage
-              ? 'Deleted project and BOM'
-              : 'Deleted project, BOM data, and stored files',
-          });
-        }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, path);
+      }
+
+      const { error: subsDelErr } = await supabase
+        .from('subassemblies')
+        .delete()
+        .eq('project_id', projectId);
+      if (subsDelErr) {
+        handleSupabaseError(
+          subsDelErr,
+          OperationType.DELETE,
+          `projects/${projectId}/subassemblies`
+        );
+      }
+
+      const { error: projDelErr } = await supabase
+        .from('projects')
+        .delete()
+        .eq('id', projectId);
+      if (projDelErr) {
+        handleSupabaseError(
+          projDelErr,
+          OperationType.DELETE,
+          `projects/${projectId}`
+        );
+      }
+
+      setProjects((prev) => prev.filter((p) => p.id !== projectId));
+      notifyProjectRefresh(projectId);
+
+      if (!silent) {
+        pushToast(
+          'success',
+          preserveStorage
+            ? 'Project and BOM deleted.'
+            : 'Project, BOM data, and stored files deleted.'
+        );
+        void logUserActivity({
+          action: 'deleted',
+          targetType: 'project',
+          targetId: projectId,
+          targetName: deletedProjectName,
+          projectId,
+          projectName: deletedProjectName,
+          summary: preserveStorage
+            ? 'Deleted project and BOM'
+            : 'Deleted project, BOM data, and stored files',
+        });
       }
     },
-    [pushToast, logUserActivity]
+    [pushToast, logUserActivity, notifyProjectRefresh]
   );
 
   const snapshotProjectTree = useCallback(
     async (projectId: string): Promise<ProjectTreeSnapshot | null> => {
-      try {
-        const projSnap = await getDoc(doc(db, 'projects', projectId));
-        if (!projSnap.exists()) return null;
-        const project: Project = {
-          ...(projSnap.data() as Omit<Project, 'id'>),
-          id: projSnap.id,
-        };
-        const subsSnap = await getDocs(
-          query(
-            collection(db, 'projects', projectId, 'subassemblies'),
-            where('teamCode', '==', 'FRC451')
-          )
-        );
-        const subassemblies: Subassembly[] = subsSnap.docs.map((d) => ({
-          ...(d.data() as Omit<Subassembly, 'id'>),
-          id: d.id,
-        }));
-        const partsBySub: Record<string, Part[]> = {};
-        const subIds = [
-          MAIN_BOM_SUBASSEMBLY_ID,
-          ...subassemblies.map((s) => s.id),
-        ];
-        for (const subId of subIds) {
-          const partsSnap = await getDocs(
-            query(
-              collection(
-                db,
-                'projects',
-                projectId,
-                'subassemblies',
-                subId,
-                'parts'
-              ),
-              where('teamCode', '==', 'FRC451')
-            )
-          );
-          partsBySub[subId] = partsSnap.docs.map((pd) => ({
-            ...(pd.data() as Omit<Part, 'id'>),
-            id: pd.id,
-          }));
-        }
-        return { project, subassemblies, partsBySub };
-      } catch (err) {
-        handleFirestoreError(err, OperationType.GET, `projects/${projectId}`);
+      const { data: projRow, error: projErr } = await supabase
+        .from('projects')
+        .select('*')
+        .eq('id', projectId)
+        .maybeSingle();
+      if (projErr) {
+        handleSupabaseError(projErr, OperationType.GET, `projects/${projectId}`);
       }
+      if (!projRow) return null;
+
+      const project = mapProjectRow(projRow as Record<string, unknown>);
+
+      const { data: subRows, error: subsErr } = await supabase
+        .from('subassemblies')
+        .select('*')
+        .eq('project_id', projectId);
+      if (subsErr) {
+        handleSupabaseError(
+          subsErr,
+          OperationType.LIST,
+          `projects/${projectId}/subassemblies`
+        );
+      }
+      const subassemblies = (subRows || []).map((r) =>
+        mapSubassemblyRow(r as Record<string, unknown>)
+      );
+
+      const { data: partRows, error: partsErr } = await supabase
+        .from('parts')
+        .select('*')
+        .eq('project_id', projectId);
+      if (partsErr) {
+        handleSupabaseError(
+          partsErr,
+          OperationType.LIST,
+          `projects/${projectId}/parts`
+        );
+      }
+
+      const partsBySub: Record<string, Part[]> = {
+        [MAIN_BOM_SUBASSEMBLY_ID]: [],
+      };
+      for (const s of subassemblies) {
+        partsBySub[s.id] = [];
+      }
+      for (const pr of partRows || []) {
+        const part = mapPartRow(pr as Record<string, unknown>);
+        const key = part.subassemblyId || MAIN_BOM_SUBASSEMBLY_ID;
+        if (!partsBySub[key]) partsBySub[key] = [];
+        partsBySub[key].push(part);
+      }
+
+      return { project, subassemblies, partsBySub };
     },
     []
   );
@@ -2010,6 +2186,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     ): Record<string, unknown> => {
       if (!user) throw new Error('Must be signed in.');
       const actorLabel = getUserActorLabel(user);
+      const ts = nowIso();
       const mutable: Record<string, unknown> = {
         ...LEGACY_PART_DEFAULT_FIELDS,
         name: partData.name || 'Part',
@@ -2079,9 +2256,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         updatedByName: actorLabel,
         requestedBy: hadRequest ? user.uid : '',
         requestedByName: hadRequest ? actorLabel : '',
-        requestedAt: hadRequest ? serverTimestamp() : null,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        requestedAt: hadRequest ? ts : null,
+        createdAt: ts,
+        updatedAt: ts,
       };
     },
     [user]
@@ -2098,16 +2275,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     ) => {
       if (!user) throw new Error('Must be signed in.');
       const actorLabel = getUserActorLabel(user);
-      const partRef = doc(
-        db,
-        'projects',
-        projectId,
-        'subassemblies',
-        subassemblyId,
-        'parts',
-        partId
-      );
-      const path = `projects/${projectId}/subassemblies/${subassemblyId}/parts/${partId}`;
+      const ts = nowIso();
 
       if (mode === 'create') {
         const hadReq = Boolean(target.requestedAt);
@@ -2117,11 +2285,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           target,
           hadReq
         );
-        try {
-          await setDoc(partRef, payload);
-        } catch (err) {
-          handleFirestoreError(err, OperationType.CREATE, path);
+        const dbRow = { ...toPartDbRow(payload), id: partId };
+        const { error } = await supabase.from('parts').upsert(dbRow);
+        if (error) {
+          handleSupabaseError(error, OperationType.CREATE, `parts/${partId}`);
         }
+        notifyProjectRefresh(projectId);
         return;
       }
 
@@ -2183,143 +2352,133 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       } else if (!prevHasReq) {
         cleanUpdates.requestedBy = user.uid;
         cleanUpdates.requestedByName = actorLabel;
-        cleanUpdates.requestedAt = serverTimestamp();
+        cleanUpdates.requestedAt = ts;
       }
 
       const payload: Record<string, unknown> = {
         ...sanitizePartFields(cleanUpdates),
         updatedBy: user.uid,
         updatedByName: actorLabel,
-        updatedAt: serverTimestamp(),
+        updatedAt: ts,
       };
 
-      try {
-        await updateDoc(partRef, payload);
-      } catch (err) {
-        if (isPermDeniedError(err)) {
-          try {
-            const snap = await getDocFromServer(partRef).catch(() => getDoc(partRef));
-            if (snap.exists()) {
-              const existingData = snap.data() as Record<string, unknown>;
-              const fullDoc = buildSanitizedFullPartDoc(
-                existingData,
-                payload,
-                projectId,
-                subassemblyId,
-                user.uid,
-                actorLabel
-              );
-              try {
-                await setDoc(partRef, fullDoc);
-                return;
-              } catch (setErr) {
-                const msg = setErr instanceof Error ? setErr.message : String(setErr);
-                const diagErr = new Error(
-                  `${msg} [restore-diag existing=${JSON.stringify(
-                    summarizeDocForDiagnostic(existingData)
-                  )}]`
-                );
-                handleFirestoreError(diagErr, OperationType.UPDATE, path);
-              }
-            }
-            const missingErr = new Error(
-              `${err instanceof Error ? err.message : String(err)} [doc-missing-at-path]`
-            );
-            handleFirestoreError(missingErr, OperationType.UPDATE, path);
-          } catch (retryErr) {
-            handleFirestoreError(retryErr, OperationType.UPDATE, path);
-          }
-        }
-        handleFirestoreError(err, OperationType.UPDATE, path);
+      const { error } = await supabase
+        .from('parts')
+        .update(toPartDbRow(payload))
+        .eq('id', partId)
+        .eq('project_id', projectId);
+
+      if (error) {
+        handleSupabaseError(error, OperationType.UPDATE, `parts/${partId}`);
       }
+      notifyProjectRefresh(projectId);
     },
-    [user, buildCreatePartPayload]
+    [user, buildCreatePartPayload, notifyProjectRefresh]
   );
 
   const restoreProjectTree = useCallback(
     async (snapshot: ProjectTreeSnapshot) => {
       if (!user) throw new Error('Must be signed in.');
       const { project, subassemblies, partsBySub } = snapshot;
-      const projPath = `projects/${project.id}`;
-      try {
-        await setDoc(doc(db, 'projects', project.id), {
-          teamCode: 'FRC451',
-          name: (project.name || 'Project').trim().slice(0, 100),
-          description: (project.description || '').trim().slice(0, 500),
-          mainBomName: (project.mainBomName || 'Main BOM').trim().slice(0, 100) || 'Main BOM',
-          mainBomNumber: (project.mainBomNumber || '').trim().slice(0, 40),
-          mainBomDescription: (project.mainBomDescription || '').trim().slice(0, 500),
-          mainBomDrawingPdfs: (project.mainBomDrawingPdfs || [])
+      const ts = nowIso();
+      const { error: projErr } = await supabase.from('projects').upsert({
+        id: project.id,
+        team_code: 'FRC451',
+        name: (project.name || 'Project').trim().slice(0, 100),
+        description: (project.description || '').trim().slice(0, 500),
+        main_bom_name:
+          (project.mainBomName || 'Main BOM').trim().slice(0, 100) ||
+          'Main BOM',
+        main_bom_number: (project.mainBomNumber || '').trim().slice(0, 40),
+        main_bom_description: (project.mainBomDescription || '')
+          .trim()
+          .slice(0, 500),
+        main_bom_drawing_pdfs: (project.mainBomDrawingPdfs || [])
+          .slice(0, 15)
+          .map(sanitizeStoredFileRef)
+          .filter((f): f is StoredFileRef => f !== null),
+        cover_image_url: (project.coverImageUrl || '').slice(0, 2000),
+        editor_password: (project.editorPassword || '451').trim().slice(0, 64),
+        created_by: user.uid,
+        created_at: ts,
+        updated_at: ts,
+      });
+      if (projErr) {
+        handleSupabaseError(
+          projErr,
+          OperationType.CREATE,
+          `projects/${project.id}`
+        );
+      }
+
+      setUnlockedProjectIds((prev) => {
+        const next = { ...prev, [project.id]: true };
+        safeSessionSet('ca451_unlocked_projects', JSON.stringify(next));
+        return next;
+      });
+
+      const directMainParts = partsBySub[MAIN_BOM_SUBASSEMBLY_ID] || [];
+      if (directMainParts.length > 0) {
+        await Promise.all(
+          directMainParts.map((part) =>
+            restorePartSnapshot(
+              project.id,
+              MAIN_BOM_SUBASSEMBLY_ID,
+              part.id,
+              part,
+              'create'
+            )
+          )
+        );
+      }
+
+      for (const sub of subassemblies) {
+        const { error: subErr } = await supabase.from('subassemblies').upsert({
+          id: sub.id,
+          project_id: project.id,
+          team_code: 'FRC451',
+          name: (sub.name || 'Subassembly').trim().slice(0, 100),
+          assembly_number: (sub.assemblyNumber || '000').trim().slice(0, 40),
+          parent_subassembly_id: (sub.parentSubassemblyId || '')
+            .trim()
+            .slice(0, 128),
+          description: (sub.description || '').trim().slice(0, 500),
+          drawing_pdfs: (sub.drawingPdfs || [])
             .slice(0, 15)
             .map(sanitizeStoredFileRef)
-            .filter((f): f is Record<string, unknown> => f !== null),
-          coverImageUrl: (project.coverImageUrl || '').slice(0, 2000),
-          editorPassword: (project.editorPassword || '451').trim().slice(0, 64),
-          createdBy: user.uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
+            .filter((f): f is StoredFileRef => f !== null),
+          created_by: user.uid,
+          created_at: ts,
+          updated_at: ts,
         });
-        setUnlockedProjectIds((prev) => {
-          const next = { ...prev, [project.id]: true };
-          safeSessionSet('ca451_unlocked_projects', JSON.stringify(next));
-          return next;
-        });
-        const directMainParts = partsBySub[MAIN_BOM_SUBASSEMBLY_ID] || [];
-        if (directMainParts.length > 0) {
-          await Promise.all(
-            directMainParts.map((part) =>
-              restorePartSnapshot(
-                project.id,
-                MAIN_BOM_SUBASSEMBLY_ID,
-                part.id,
-                part,
-                'create'
-              )
-            )
+        if (subErr) {
+          handleSupabaseError(
+            subErr,
+            OperationType.CREATE,
+            `subassemblies/${sub.id}`
           );
         }
-        for (const sub of subassemblies) {
-          await setDoc(
-            doc(db, 'projects', project.id, 'subassemblies', sub.id),
-            {
-              projectId: project.id,
-              teamCode: 'FRC451',
-              name: (sub.name || 'Subassembly').trim().slice(0, 100),
-              assemblyNumber: (sub.assemblyNumber || '000').trim().slice(0, 40),
-              parentSubassemblyId: (sub.parentSubassemblyId || '')
-                .trim()
-                .slice(0, 128),
-              description: (sub.description || '').trim().slice(0, 500),
-              drawingPdfs: (sub.drawingPdfs || [])
-                .slice(0, 15)
-                .map(sanitizeStoredFileRef)
-                .filter((f): f is Record<string, unknown> => f !== null),
-              createdBy: user.uid,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            }
-          );
-          const parts = partsBySub[sub.id] || [];
-          await Promise.all(
-            parts.map((part) =>
-              restorePartSnapshot(project.id, sub.id, part.id, part, 'create')
-            )
-          );
-        }
-        void logUserActivity({
-          action: 'restored',
-          targetType: 'project',
-          targetId: project.id,
-          targetName: project.name || 'Project',
-          projectId: project.id,
-          projectName: project.name || 'Project',
-          summary: `Restored project (${subassemblies.length} subassemblies)`,
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, projPath);
+        const parts = partsBySub[sub.id] || [];
+        await Promise.all(
+          parts.map((part) =>
+            restorePartSnapshot(project.id, sub.id, part.id, part, 'create')
+          )
+        );
       }
+
+      void loadProjects();
+      notifyProjectRefresh(project.id);
+      void logUserActivity({
+        action: 'restored',
+        targetType: 'project',
+        targetId: project.id,
+        targetName: project.name || 'Project',
+        projectId: project.id,
+        projectName: project.name || 'Project',
+        summary: `Restored project (${subassemblies.length} subassemblies)`,
+      });
     },
-    [user, restorePartSnapshot, logUserActivity]
+    [user, restorePartSnapshot, logUserActivity, loadProjects, notifyProjectRefresh]
   );
 
   const createSubassembly = useCallback(
@@ -2341,47 +2500,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     ) => {
       if (!user) throw new Error('Must be signed in.');
       const subId = makeId('sub');
-      const path = `projects/${projectId}/subassemblies/${subId}`;
       const cleanParent = (parentSubassemblyId || '').trim().slice(0, 128);
       const cleanDescription = (description || '').trim().slice(0, 500);
       const cleanPdfs = (drawingPdfs || [])
         .slice(0, 15)
         .map(sanitizeStoredFileRef)
-        .filter((f): f is Record<string, unknown> => f !== null);
-      try {
-        await setDoc(doc(db, 'projects', projectId, 'subassemblies', subId), {
-          projectId,
-          teamCode: 'FRC451',
-          name: name.trim().slice(0, 100),
-          assemblyNumber: assemblyNumber.trim().slice(0, 40),
-          parentSubassemblyId: cleanParent,
-          description: cleanDescription,
-          drawingPdfs: cleanPdfs,
-          createdBy: user.uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        knownSubNamesRef.current.set(subId, {
-          name: name.trim(),
-          assemblyNumber: assemblyNumber.trim(),
-        });
-        pushToast('success', `Subassembly "${name.trim()}" created.`);
-        void logUserActivity({
-          action: 'created',
-          targetType: 'subassembly',
-          targetId: subId,
-          targetName: `${assemblyNumber.trim()} · ${name.trim()}`,
-          projectId,
-          summary: cleanParent
-            ? 'Created nested subassembly'
-            : 'Created subassembly',
-        });
-        return subId;
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, path);
+        .filter((f): f is StoredFileRef => f !== null);
+      const ts = nowIso();
+
+      const { error } = await supabase.from('subassemblies').insert({
+        id: subId,
+        project_id: projectId,
+        team_code: 'FRC451',
+        name: name.trim().slice(0, 100),
+        assembly_number: assemblyNumber.trim().slice(0, 40),
+        parent_subassembly_id: cleanParent,
+        description: cleanDescription,
+        drawing_pdfs: cleanPdfs,
+        created_by: user.uid,
+        created_at: ts,
+        updated_at: ts,
+      });
+
+      if (error) {
+        handleSupabaseError(
+          error,
+          OperationType.CREATE,
+          `subassemblies/${subId}`
+        );
       }
+
+      knownSubNamesRef.current.set(subId, {
+        name: name.trim(),
+        assemblyNumber: assemblyNumber.trim(),
+      });
+      notifyProjectRefresh(projectId);
+      pushToast('success', `Subassembly "${name.trim()}" created.`);
+      void logUserActivity({
+        action: 'created',
+        targetType: 'subassembly',
+        targetId: subId,
+        targetName: `${assemblyNumber.trim()} · ${name.trim()}`,
+        projectId,
+        summary: cleanParent
+          ? 'Created nested subassembly'
+          : 'Created subassembly',
+      });
+      return subId;
     },
-    [user, pushToast, logUserActivity]
+    [user, pushToast, logUserActivity, notifyProjectRefresh]
   );
 
   const updateSubassembly = useCallback(
@@ -2405,30 +2572,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     ) => {
       if (!user) throw new Error('Must be signed in.');
-      const path = `projects/${projectId}/subassemblies/${subassemblyId}`;
       const updates: Record<string, unknown> = {
-        updatedAt: serverTimestamp(),
+        updated_at: nowIso(),
       };
       if (name !== undefined) {
         updates.name = name.trim().slice(0, 100);
       }
       if (assemblyNumber !== undefined) {
-        updates.assemblyNumber = assemblyNumber.trim().slice(0, 40);
+        updates.assembly_number = assemblyNumber.trim().slice(0, 40);
       }
       if (parentSubassemblyId !== undefined) {
         const cleanParent = parentSubassemblyId.trim().slice(0, 128);
-        updates.parentSubassemblyId =
+        updates.parent_subassembly_id =
           cleanParent === subassemblyId ? '' : cleanParent;
       }
       if (description !== undefined) {
         updates.description = description.trim().slice(0, 500);
       }
       if (drawingPdfs !== undefined) {
-        updates.drawingPdfs = drawingPdfs
+        updates.drawing_pdfs = drawingPdfs
           .slice(0, 15)
           .map(sanitizeStoredFileRef)
-          .filter((f): f is Record<string, unknown> => f !== null);
+          .filter((f): f is StoredFileRef => f !== null);
       }
+
       const prevKnown = knownSubNamesRef.current.get(subassemblyId);
       const effectiveName = (name ?? prevKnown?.name ?? 'Subassembly').trim();
       const effectiveNumber = (
@@ -2436,47 +2603,56 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         prevKnown?.assemblyNumber ??
         ''
       ).trim();
-      try {
-        await updateDoc(
-          doc(db, 'projects', projectId, 'subassemblies', subassemblyId),
-          updates
+
+      const { error } = await supabase
+        .from('subassemblies')
+        .update(updates)
+        .eq('id', subassemblyId)
+        .eq('project_id', projectId);
+
+      if (error) {
+        handleSupabaseError(
+          error,
+          OperationType.UPDATE,
+          `subassemblies/${subassemblyId}`
         );
-        if (name !== undefined || assemblyNumber !== undefined) {
-          knownSubNamesRef.current.set(subassemblyId, {
-            name: effectiveName,
-            assemblyNumber: effectiveNumber,
-          });
-        }
-        if (!silent) {
-          pushToast(
-            'success',
+      }
+
+      if (name !== undefined || assemblyNumber !== undefined) {
+        knownSubNamesRef.current.set(subassemblyId, {
+          name: effectiveName,
+          assemblyNumber: effectiveNumber,
+        });
+      }
+      notifyProjectRefresh(projectId);
+
+      if (!silent) {
+        pushToast(
+          'success',
+          drawingPdfs !== undefined &&
+            name === undefined &&
+            description === undefined
+            ? `Updated drawing PDFs for "${effectiveName}".`
+            : `Subassembly "${effectiveName}" updated.`
+        );
+        void logUserActivity({
+          action: 'updated',
+          targetType: 'subassembly',
+          targetId: subassemblyId,
+          targetName: effectiveNumber
+            ? `${effectiveNumber} · ${effectiveName}`
+            : effectiveName,
+          projectId,
+          summary:
             drawingPdfs !== undefined &&
-              name === undefined &&
-              description === undefined
-              ? `Updated drawing PDFs for "${effectiveName}".`
-              : `Subassembly "${effectiveName}" updated.`
-          );
-          void logUserActivity({
-            action: 'updated',
-            targetType: 'subassembly',
-            targetId: subassemblyId,
-            targetName: effectiveNumber
-              ? `${effectiveNumber} · ${effectiveName}`
-              : effectiveName,
-            projectId,
-            summary:
-              drawingPdfs !== undefined &&
-              name === undefined &&
-              description === undefined
-                ? 'Updated subassembly drawing PDFs'
-                : 'Updated subassembly details',
-          });
-        }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
+            name === undefined &&
+            description === undefined
+              ? 'Updated subassembly drawing PDFs'
+              : 'Updated subassembly details',
+        });
       }
     },
-    [user, pushToast, logUserActivity]
+    [user, pushToast, logUserActivity, notifyProjectRefresh]
   );
 
   const deleteSubassembly = useCallback(
@@ -2485,100 +2661,121 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       subassemblyId: string,
       options?: { preserveStorage?: boolean; silent?: boolean }
     ) => {
-      const path = `projects/${projectId}/subassemblies/${subassemblyId}`;
       const preserveStorage = Boolean(options?.preserveStorage);
       const silent = Boolean(options?.silent);
       const knownSub = knownSubNamesRef.current.get(subassemblyId);
       const subLabel = knownSub
         ? `${knownSub.assemblyNumber} · ${knownSub.name}`
         : subassemblyId;
-      try {
-        const subsSnap = await getDocs(
-          query(
-            collection(db, 'projects', projectId, 'subassemblies'),
-            where('teamCode', '==', 'FRC451')
-          )
+
+      const { data: subRows, error: subsErr } = await supabase
+        .from('subassemblies')
+        .select('*')
+        .eq('project_id', projectId);
+      if (subsErr) {
+        handleSupabaseError(
+          subsErr,
+          OperationType.LIST,
+          `projects/${projectId}/subassemblies`
         );
-        const allSubs: Subassembly[] = subsSnap.docs.map((d) => ({
-          ...(d.data() as Omit<Subassembly, 'id'>),
-          id: d.id,
-        }));
-        const subMap = new Map(allSubs.map((s) => [s.id, s]));
-        const targetSubIds = collectDescendantIds(subassemblyId, allSubs);
-        let totalDeletedParts = 0;
+      }
+      const allSubs = (subRows || []).map((r) =>
+        mapSubassemblyRow(r as Record<string, unknown>)
+      );
+      const subMap = new Map(allSubs.map((s) => [s.id, s]));
+      const targetSubIds = collectDescendantIds(subassemblyId, allSubs);
 
+      if (!preserveStorage) {
         for (const targetSubId of targetSubIds) {
-          if (!preserveStorage) {
-            const subObj = subMap.get(targetSubId);
-            for (const pdf of subObj?.drawingPdfs || []) {
-              await deleteTeamFile(pdf.storagePath, pdf.size);
-            }
+          const subObj = subMap.get(targetSubId);
+          for (const pdf of subObj?.drawingPdfs || []) {
+            await deleteTeamFile(pdf.storagePath, pdf.size);
           }
-          const partsSnap = await getDocs(
-            query(
-              collection(
-                db,
-                'projects',
-                projectId,
-                'subassemblies',
-                targetSubId,
-                'parts'
-              ),
-              where('teamCode', '==', 'FRC451')
-            )
-          );
-          totalDeletedParts += partsSnap.docs.length;
-          if (!preserveStorage) {
-            for (const partDoc of partsSnap.docs) {
-              const p = partDoc.data() as Part;
-              if (p.pictureUrl) await deleteTeamFileByUrl(p.pictureUrl);
-              for (const pdf of getPartDrawingPdfs(p)) {
-                await deleteTeamFile(pdf.storagePath, pdf.size);
-              }
-              for (const f of p.attachedFiles || []) {
-                await deleteTeamFile(f.storagePath, f.size);
-              }
-            }
-          }
-          const partRefs = partsSnap.docs.map((p) => p.ref);
-          for (let i = 0; i < partRefs.length; i += 450) {
-            const batch = writeBatch(db);
-            partRefs.slice(i, i + 450).forEach((r) => batch.delete(r));
-            await batch.commit();
-          }
-          await deleteDoc(
-            doc(db, 'projects', projectId, 'subassemblies', targetSubId)
-          );
         }
+      }
 
-        if (!silent) {
-          const nestedCount = targetSubIds.length - 1;
-          pushToast(
-            'success',
-            nestedCount > 0
-              ? `Removed subassembly and ${nestedCount} nested subassembl${
-                  nestedCount === 1 ? 'y' : 'ies'
-                }.`
-              : preserveStorage
-              ? 'Subassembly removed.'
-              : 'Subassembly and stored files deleted.'
-          );
-          void logUserActivity({
-            action: 'deleted',
-            targetType: 'subassembly',
-            targetId: subassemblyId,
-            targetName: subLabel,
-            projectId,
-            summary: `Deleted subassembly (${totalDeletedParts} parts${
-              nestedCount > 0 ? `, ${nestedCount} nested` : ''
-            })`,
-          });
+      const { data: partRows, error: partsErr } = await supabase
+        .from('parts')
+        .select('*')
+        .eq('project_id', projectId)
+        .in('subassembly_id', targetSubIds);
+      if (partsErr) {
+        handleSupabaseError(
+          partsErr,
+          OperationType.LIST,
+          `projects/${projectId}/parts`
+        );
+      }
+      const targetParts = (partRows || []).map((r) =>
+        mapPartRow(r as Record<string, unknown>)
+      );
+      const totalDeletedParts = targetParts.length;
+
+      if (!preserveStorage) {
+        for (const p of targetParts) {
+          if (p.pictureUrl) await deleteTeamFileByUrl(p.pictureUrl);
+          for (const pdf of getPartDrawingPdfs(p)) {
+            await deleteTeamFile(pdf.storagePath, pdf.size);
+          }
+          for (const f of p.attachedFiles || []) {
+            await deleteTeamFile(f.storagePath, f.size);
+          }
         }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, path);
+      }
+
+      const { error: delPartsErr } = await supabase
+        .from('parts')
+        .delete()
+        .eq('project_id', projectId)
+        .in('subassembly_id', targetSubIds);
+      if (delPartsErr) {
+        handleSupabaseError(
+          delPartsErr,
+          OperationType.DELETE,
+          `projects/${projectId}/parts`
+        );
+      }
+
+      const { error: delSubsErr } = await supabase
+        .from('subassemblies')
+        .delete()
+        .eq('project_id', projectId)
+        .in('id', targetSubIds);
+      if (delSubsErr) {
+        handleSupabaseError(
+          delSubsErr,
+          OperationType.DELETE,
+          `projects/${projectId}/subassemblies`
+        );
+      }
+
+      notifyProjectRefresh(projectId);
+
+      if (!silent) {
+        const nestedCount = targetSubIds.length - 1;
+        pushToast(
+          'success',
+          nestedCount > 0
+            ? `Removed subassembly and ${nestedCount} nested subassembl${
+                nestedCount === 1 ? 'y' : 'ies'
+              }.`
+            : preserveStorage
+            ? 'Subassembly removed.'
+            : 'Subassembly and stored files deleted.'
+        );
+        void logUserActivity({
+          action: 'deleted',
+          targetType: 'subassembly',
+          targetId: subassemblyId,
+          targetName: subLabel,
+          projectId,
+          summary: `Deleted subassembly (${totalDeletedParts} parts${
+            nestedCount > 0 ? `, ${nestedCount} nested` : ''
+          })`,
+        });
       }
     },
-    [pushToast, logUserActivity]
+    [pushToast, logUserActivity, notifyProjectRefresh]
   );
 
   const snapshotSubassemblyTree = useCallback(
@@ -2586,46 +2783,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       projectId: string,
       subassemblyId: string
     ): Promise<SubassemblyTreeSnapshot | null> => {
-      const path = `projects/${projectId}/subassemblies/${subassemblyId}`;
-      try {
-        const subsSnap = await getDocs(
-          query(
-            collection(db, 'projects', projectId, 'subassemblies'),
-            where('teamCode', '==', 'FRC451')
-          )
+      const { data: subRows, error: subsErr } = await supabase
+        .from('subassemblies')
+        .select('*')
+        .eq('project_id', projectId);
+      if (subsErr) {
+        handleSupabaseError(
+          subsErr,
+          OperationType.LIST,
+          `projects/${projectId}/subassemblies`
         );
-        const allSubs: Subassembly[] = subsSnap.docs.map((d) => ({
-          ...(d.data() as Omit<Subassembly, 'id'>),
-          id: d.id,
-        }));
-        const targetIds = new Set(collectDescendantIds(subassemblyId, allSubs));
-        const subassemblies = allSubs.filter((s) => targetIds.has(s.id));
-        if (subassemblies.length === 0) return null;
-
-        const partsBySub: Record<string, Part[]> = {};
-        for (const sub of subassemblies) {
-          const partsSnap = await getDocs(
-            query(
-              collection(
-                db,
-                'projects',
-                projectId,
-                'subassemblies',
-                sub.id,
-                'parts'
-              ),
-              where('teamCode', '==', 'FRC451')
-            )
-          );
-          partsBySub[sub.id] = partsSnap.docs.map((pd) => ({
-            ...(pd.data() as Omit<Part, 'id'>),
-            id: pd.id,
-          }));
-        }
-        return { rootId: subassemblyId, subassemblies, partsBySub };
-      } catch (err) {
-        handleFirestoreError(err, OperationType.GET, path);
       }
+      const allSubs = (subRows || []).map((r) =>
+        mapSubassemblyRow(r as Record<string, unknown>)
+      );
+      const targetIds = collectDescendantIds(subassemblyId, allSubs);
+      const targetIdSet = new Set(targetIds);
+      const subassemblies = allSubs.filter((s) => targetIdSet.has(s.id));
+      if (subassemblies.length === 0) return null;
+
+      const { data: partRows, error: partsErr } = await supabase
+        .from('parts')
+        .select('*')
+        .eq('project_id', projectId)
+        .in('subassembly_id', targetIds);
+      if (partsErr) {
+        handleSupabaseError(
+          partsErr,
+          OperationType.LIST,
+          `projects/${projectId}/parts`
+        );
+      }
+
+      const partsBySub: Record<string, Part[]> = {};
+      for (const s of subassemblies) {
+        partsBySub[s.id] = [];
+      }
+      for (const pr of partRows || []) {
+        const p = mapPartRow(pr as Record<string, unknown>);
+        if (!partsBySub[p.subassemblyId]) partsBySub[p.subassemblyId] = [];
+        partsBySub[p.subassemblyId].push(p);
+      }
+
+      return { rootId: subassemblyId, subassemblies, partsBySub };
     },
     []
   );
@@ -2634,63 +2834,67 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     async (projectId: string, snapshot: SubassemblyTreeSnapshot) => {
       if (!user) throw new Error('Must be signed in.');
       const { rootId, subassemblies, partsBySub } = snapshot;
-      const path = `projects/${projectId}/subassemblies/${rootId}`;
       const rootSub =
         subassemblies.find((s) => s.id === rootId) || subassemblies[0];
+      const ts = nowIso();
       let totalParts = 0;
-      try {
-        for (const subassembly of subassemblies) {
-          await setDoc(
-            doc(db, 'projects', projectId, 'subassemblies', subassembly.id),
-            {
+
+      for (const subassembly of subassemblies) {
+        const { error: subErr } = await supabase.from('subassemblies').upsert({
+          id: subassembly.id,
+          project_id: projectId,
+          team_code: 'FRC451',
+          name: (subassembly.name || 'Subassembly').trim().slice(0, 100),
+          assembly_number: (subassembly.assemblyNumber || '000')
+            .trim()
+            .slice(0, 40),
+          parent_subassembly_id: (subassembly.parentSubassemblyId || '')
+            .trim()
+            .slice(0, 128),
+          description: (subassembly.description || '').trim().slice(0, 500),
+          drawing_pdfs: (subassembly.drawingPdfs || [])
+            .slice(0, 15)
+            .map(sanitizeStoredFileRef)
+            .filter((f): f is StoredFileRef => f !== null),
+          created_by: user.uid,
+          created_at: ts,
+          updated_at: ts,
+        });
+        if (subErr) {
+          handleSupabaseError(
+            subErr,
+            OperationType.CREATE,
+            `subassemblies/${subassembly.id}`
+          );
+        }
+        const parts = partsBySub[subassembly.id] || [];
+        totalParts += parts.length;
+        await Promise.all(
+          parts.map((part) =>
+            restorePartSnapshot(
               projectId,
-              teamCode: 'FRC451',
-              name: (subassembly.name || 'Subassembly').trim().slice(0, 100),
-              assemblyNumber: (subassembly.assemblyNumber || '000')
-                .trim()
-                .slice(0, 40),
-              parentSubassemblyId: (subassembly.parentSubassemblyId || '')
-                .trim()
-                .slice(0, 128),
-              description: (subassembly.description || '').trim().slice(0, 500),
-              drawingPdfs: (subassembly.drawingPdfs || [])
-                .slice(0, 15)
-                .map(sanitizeStoredFileRef)
-                .filter((f): f is Record<string, unknown> => f !== null),
-              createdBy: user.uid,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            }
-          );
-          const parts = partsBySub[subassembly.id] || [];
-          totalParts += parts.length;
-          await Promise.all(
-            parts.map((part) =>
-              restorePartSnapshot(
-                projectId,
-                subassembly.id,
-                part.id,
-                part,
-                'create'
-              )
+              subassembly.id,
+              part.id,
+              part,
+              'create'
             )
-          );
-        }
-        if (rootSub) {
-          void logUserActivity({
-            action: 'restored',
-            targetType: 'subassembly',
-            targetId: rootSub.id,
-            targetName: `${rootSub.assemblyNumber} · ${rootSub.name}`,
-            projectId,
-            summary: `Restored subassembly (${totalParts} parts)`,
-          });
-        }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, path);
+          )
+        );
+      }
+
+      notifyProjectRefresh(projectId);
+      if (rootSub) {
+        void logUserActivity({
+          action: 'restored',
+          targetType: 'subassembly',
+          targetId: rootSub.id,
+          targetName: `${rootSub.assemblyNumber} · ${rootSub.name}`,
+          projectId,
+          summary: `Restored subassembly (${totalParts} parts)`,
+        });
       }
     },
-    [user, restorePartSnapshot, logUserActivity]
+    [user, restorePartSnapshot, logUserActivity, notifyProjectRefresh]
   );
 
   const createPart = useCallback(
@@ -2702,10 +2906,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     ) => {
       if (!user) throw new Error('Must be signed in.');
       const partId = options?.customPartId || makeId('part');
-      const path = `projects/${projectId}/subassemblies/${subassemblyId}/parts/${partId}`;
       const actorLabel = getUserActorLabel(user);
       const isImmediateRequest =
         partData.status === 'Requested' || (partData.sparesRequested || 0) > 0;
+      const ts = nowIso();
       const payload: Record<string, unknown> = {
         ...sanitizePartFields(partData as Record<string, unknown>),
         projectId,
@@ -2717,59 +2921,53 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         updatedByName: actorLabel,
         requestedBy: isImmediateRequest ? user.uid : '',
         requestedByName: isImmediateRequest ? actorLabel : '',
-        requestedAt: isImmediateRequest ? serverTimestamp() : null,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        requestedAt: isImmediateRequest ? ts : null,
+        createdAt: ts,
+        updatedAt: ts,
       };
-      try {
-        await setDoc(
-          doc(db, 'projects', projectId, 'subassemblies', subassemblyId, 'parts', partId),
-          payload
-        );
-        knownPartNamesRef.current.set(partId, {
-          name: partData.name,
-          partNumber: partData.partNumber,
-        });
-        if (!options?.silent) {
-          pushToast('success', `Added "${partData.name}" to BOM.`);
-        }
-        void logUserActivity({
-          action: isImmediateRequest ? 'requested' : 'created',
-          targetType: 'part',
-          targetId: partId,
-          targetName: `${partData.partNumber} · ${partData.name}`,
-          projectId,
-          summary: isImmediateRequest
-            ? `Added & requested part (Qty ${partData.quantity})`
-            : `Added ${partData.source} part (Qty ${partData.quantity})`,
-        });
-        return partId;
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, path);
+
+      const { error } = await supabase
+        .from('parts')
+        .insert({ ...toPartDbRow(payload), id: partId });
+
+      if (error) {
+        handleSupabaseError(error, OperationType.CREATE, `parts/${partId}`);
       }
+
+      knownPartNamesRef.current.set(partId, {
+        name: partData.name,
+        partNumber: partData.partNumber,
+      });
+      notifyProjectRefresh(projectId);
+
+      if (!options?.silent) {
+        pushToast('success', `Added "${partData.name}" to BOM.`);
+      }
+      void logUserActivity({
+        action: isImmediateRequest ? 'requested' : 'created',
+        targetType: 'part',
+        targetId: partId,
+        targetName: `${partData.partNumber} · ${partData.name}`,
+        projectId,
+        summary: isImmediateRequest
+          ? `Added & requested part (Qty ${partData.quantity})`
+          : `Added ${partData.source} part (Qty ${partData.quantity})`,
+      });
+      return partId;
     },
-    [user, pushToast, logUserActivity]
+    [user, pushToast, logUserActivity, notifyProjectRefresh]
   );
 
   const updatePart = useCallback(
     async (
       projectId: string,
-      subassemblyId: string,
+      _subassemblyId: string,
       partId: string,
       updates: Partial<Part>
     ) => {
       if (!user) throw new Error('Must be signed in.');
-      const path = `projects/${projectId}/subassemblies/${subassemblyId}/parts/${partId}`;
       const actorLabel = getUserActorLabel(user);
-      const partRef = doc(
-        db,
-        'projects',
-        projectId,
-        'subassemblies',
-        subassemblyId,
-        'parts',
-        partId
-      );
+      const ts = nowIso();
 
       const cleanUpdates: Record<string, unknown> = { ...updates };
       delete cleanUpdates.id;
@@ -2809,7 +3007,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       if (isRequesting) {
         cleanUpdates.requestedBy = user.uid;
         cleanUpdates.requestedByName = actorLabel;
-        cleanUpdates.requestedAt = serverTimestamp();
+        cleanUpdates.requestedAt = ts;
       } else if (isClearingRequest) {
         cleanUpdates.requestedBy = '';
         cleanUpdates.requestedByName = '';
@@ -2820,128 +3018,93 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         ...sanitizePartFields(cleanUpdates),
         updatedBy: user.uid,
         updatedByName: actorLabel,
-        updatedAt: serverTimestamp(),
+        updatedAt: ts,
       };
 
-      const recordPartUpdateActivity = () => {
-        const cached = knownPartNamesRef.current.get(partId);
-        const resolvedName =
-          typeof updates.name === 'string' && updates.name.trim()
-            ? updates.name.trim()
-            : cached?.name || 'Part';
-        const resolvedNumber =
-          typeof updates.partNumber === 'string' && updates.partNumber.trim()
-            ? updates.partNumber.trim()
-            : cached?.partNumber || '';
-        knownPartNamesRef.current.set(partId, {
-          name: resolvedName,
-          partNumber: resolvedNumber,
-        });
-        const targetLabel = resolvedNumber
-          ? `${resolvedNumber} · ${resolvedName}`
-          : resolvedName;
+      const { error } = await supabase
+        .from('parts')
+        .update(toPartDbRow(payload))
+        .eq('id', partId)
+        .eq('project_id', projectId);
 
-        let summary = 'Updated part';
-        if (isRequesting) {
-          summary =
-            typeof updates.sparesRequested === 'number' &&
-            updates.sparesRequested > 0 &&
-            updates.status !== 'Requested'
-              ? `Requested ${updates.sparesRequested} spares`
-              : `Submitted request (${updates.status || 'Requested'})`;
-        } else if ('totalMachined' in cleanUpdates) {
-          summary = `Logged machining (${cleanUpdates.totalMachined} machined · ${updates.status || 'Updated'})`;
-        } else if ('totalOrdered' in cleanUpdates) {
-          summary = `Logged order (${cleanUpdates.totalOrdered} ordered · ${updates.status || 'Updated'})`;
-        } else if (typeof updates.status === 'string') {
-          summary = `Changed status to ${updates.status}`;
-        } else if ('drawingPdfs' in cleanUpdates || 'drawingPdf' in cleanUpdates) {
-          const pdfCount = Array.isArray(cleanUpdates.drawingPdfs)
-            ? cleanUpdates.drawingPdfs.length
-            : cleanUpdates.drawingPdf
-            ? 1
-            : 0;
-          summary =
-            pdfCount > 0
-              ? `Updated drawing PDFs (${pdfCount})`
-              : 'Removed drawing PDFs';
-        } else if ('attachedFiles' in cleanUpdates) {
-          summary = `Updated attached files (${Array.isArray(cleanUpdates.attachedFiles) ? cleanUpdates.attachedFiles.length : 0})`;
-        } else if ('notes' in cleanUpdates) {
-          summary = 'Updated part notes';
-        } else if ('pictureUrl' in cleanUpdates) {
-          summary = cleanUpdates.pictureUrl
-            ? 'Updated part picture'
-            : 'Removed part picture';
-        } else if (isFullPropertyReset) {
-          summary = 'Edited part properties';
-        }
-
-        void logUserActivity({
-          action: isRequesting ? 'requested' : 'updated',
-          targetType: 'part',
-          targetId: partId,
-          targetName: targetLabel,
-          projectId,
-          summary,
-        });
-      };
-
-      try {
-        await updateDoc(partRef, payload);
-        recordPartUpdateActivity();
-      } catch (err) {
-        if (isPermDeniedError(err)) {
-          // Auto-repair any legacy missing, null, malformed, or deprecated fields on existing part doc
-          try {
-            const snap = await getDocFromServer(partRef).catch(() => getDoc(partRef));
-            if (snap.exists()) {
-              const existingData = snap.data() as Record<string, unknown>;
-              const fullDoc = buildSanitizedFullPartDoc(
-                existingData,
-                payload,
-                projectId,
-                subassemblyId,
-                user.uid,
-                actorLabel
-              );
-              try {
-                await setDoc(partRef, fullDoc);
-                recordPartUpdateActivity();
-                return;
-              } catch (setErr) {
-                const msg = setErr instanceof Error ? setErr.message : String(setErr);
-                const diagErr = new Error(
-                  `${msg} [repair-diag existing=${JSON.stringify(
-                    summarizeDocForDiagnostic(existingData)
-                  )}]`
-                );
-                handleFirestoreError(diagErr, OperationType.UPDATE, path);
-              }
-            }
-            const missingErr = new Error(
-              `${err instanceof Error ? err.message : String(err)} [doc-missing-at-path]`
-            );
-            handleFirestoreError(missingErr, OperationType.UPDATE, path);
-          } catch (retryErr) {
-            handleFirestoreError(retryErr, OperationType.UPDATE, path);
-          }
-        }
-
-        handleFirestoreError(err, OperationType.UPDATE, path);
+      if (error) {
+        handleSupabaseError(error, OperationType.UPDATE, `parts/${partId}`);
       }
+
+      notifyProjectRefresh(projectId);
+
+      const cached = knownPartNamesRef.current.get(partId);
+      const resolvedName =
+        typeof updates.name === 'string' && updates.name.trim()
+          ? updates.name.trim()
+          : cached?.name || 'Part';
+      const resolvedNumber =
+        typeof updates.partNumber === 'string' && updates.partNumber.trim()
+          ? updates.partNumber.trim()
+          : cached?.partNumber || '';
+      knownPartNamesRef.current.set(partId, {
+        name: resolvedName,
+        partNumber: resolvedNumber,
+      });
+      const targetLabel = resolvedNumber
+        ? `${resolvedNumber} · ${resolvedName}`
+        : resolvedName;
+
+      let summary = 'Updated part';
+      if (isRequesting) {
+        summary =
+          typeof updates.sparesRequested === 'number' &&
+          updates.sparesRequested > 0 &&
+          updates.status !== 'Requested'
+            ? `Requested ${updates.sparesRequested} spares`
+            : `Submitted request (${updates.status || 'Requested'})`;
+      } else if ('totalMachined' in cleanUpdates) {
+        summary = `Logged machining (${cleanUpdates.totalMachined} machined · ${updates.status || 'Updated'})`;
+      } else if ('totalOrdered' in cleanUpdates) {
+        summary = `Logged order (${cleanUpdates.totalOrdered} ordered · ${updates.status || 'Updated'})`;
+      } else if (typeof updates.status === 'string') {
+        summary = `Changed status to ${updates.status}`;
+      } else if ('drawingPdfs' in cleanUpdates || 'drawingPdf' in cleanUpdates) {
+        const pdfCount = Array.isArray(cleanUpdates.drawingPdfs)
+          ? cleanUpdates.drawingPdfs.length
+          : cleanUpdates.drawingPdf
+          ? 1
+          : 0;
+        summary =
+          pdfCount > 0
+            ? `Updated drawing PDFs (${pdfCount})`
+            : 'Removed drawing PDFs';
+      } else if ('attachedFiles' in cleanUpdates) {
+        summary = `Updated attached files (${Array.isArray(cleanUpdates.attachedFiles) ? cleanUpdates.attachedFiles.length : 0})`;
+      } else if ('notes' in cleanUpdates) {
+        summary = 'Updated part notes';
+      } else if ('pictureUrl' in cleanUpdates) {
+        summary = cleanUpdates.pictureUrl
+          ? 'Updated part picture'
+          : 'Removed part picture';
+      } else if (isFullPropertyReset) {
+        summary = 'Edited part properties';
+      }
+
+      void logUserActivity({
+        action: isRequesting ? 'requested' : 'updated',
+        targetType: 'part',
+        targetId: partId,
+        targetName: targetLabel,
+        projectId,
+        summary,
+      });
     },
-    [user, logUserActivity]
+    [user, logUserActivity, notifyProjectRefresh]
   );
 
   const deletePart = useCallback(
     async (
       projectId: string,
-      subassemblyId: string,
+      _subassemblyId: string,
       partId: string,
       options?: { preserveStorage?: boolean; silent?: boolean }
     ) => {
-      const path = `projects/${projectId}/subassemblies/${subassemblyId}/parts/${partId}`;
       const preserveStorage = Boolean(options?.preserveStorage);
       const silent = Boolean(options?.silent);
       const cached = knownPartNamesRef.current.get(partId);
@@ -2950,52 +3113,56 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           ? `${cached.partNumber} · ${cached.name}`
           : cached.name
         : partId;
-      try {
-        const partRef = doc(
-          db,
-          'projects',
-          projectId,
-          'subassemblies',
-          subassemblyId,
-          'parts',
-          partId
-        );
-        if (!preserveStorage) {
-          const partSnap = await getDoc(partRef);
-          if (partSnap.exists()) {
-            const p = partSnap.data() as Part;
-            partLabel = p.partNumber ? `${p.partNumber} · ${p.name}` : p.name;
-            if (p.pictureUrl) await deleteTeamFileByUrl(p.pictureUrl);
-            for (const pdf of getPartDrawingPdfs(p)) {
-              await deleteTeamFile(pdf.storagePath, pdf.size);
-            }
-            for (const f of p.attachedFiles || []) {
-              await deleteTeamFile(f.storagePath, f.size);
-            }
+
+      if (!preserveStorage) {
+        const { data: partRow } = await supabase
+          .from('parts')
+          .select('*')
+          .eq('id', partId)
+          .maybeSingle();
+        if (partRow) {
+          const p = mapPartRow(partRow as Record<string, unknown>);
+          partLabel = p.partNumber ? `${p.partNumber} · ${p.name}` : p.name;
+          if (p.pictureUrl) await deleteTeamFileByUrl(p.pictureUrl);
+          for (const pdf of getPartDrawingPdfs(p)) {
+            await deleteTeamFile(pdf.storagePath, pdf.size);
+          }
+          for (const f of p.attachedFiles || []) {
+            await deleteTeamFile(f.storagePath, f.size);
           }
         }
-        await deleteDoc(partRef);
-        if (!silent) {
-          pushToast(
-            'success',
-            preserveStorage ? 'Part removed from BOM.' : 'Part and stored files removed.'
-          );
-          void logUserActivity({
-            action: 'deleted',
-            targetType: 'part',
-            targetId: partId,
-            targetName: partLabel,
-            projectId,
-            summary: preserveStorage
-              ? 'Removed part from BOM'
-              : 'Deleted part and stored files',
-          });
-        }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, path);
+      }
+
+      const { error } = await supabase
+        .from('parts')
+        .delete()
+        .eq('id', partId)
+        .eq('project_id', projectId);
+
+      if (error) {
+        handleSupabaseError(error, OperationType.DELETE, `parts/${partId}`);
+      }
+
+      notifyProjectRefresh(projectId);
+
+      if (!silent) {
+        pushToast(
+          'success',
+          preserveStorage ? 'Part removed from BOM.' : 'Part and stored files removed.'
+        );
+        void logUserActivity({
+          action: 'deleted',
+          targetType: 'part',
+          targetId: partId,
+          targetName: partLabel,
+          projectId,
+          summary: preserveStorage
+            ? 'Removed part from BOM'
+            : 'Deleted part and stored files',
+        });
       }
     },
-    [pushToast, logUserActivity]
+    [pushToast, logUserActivity, notifyProjectRefresh]
   );
 
   const sanitizeSettingList = useCallback((items: string[]): string[] => {
@@ -3015,26 +3182,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     async (nextMachines: string[], options?: { silent?: boolean }) => {
       if (!user) throw new Error('Must be signed in.');
       const clean = sanitizeSettingList(nextMachines);
-      const path = 'settings/machines';
-      try {
-        await setDoc(doc(db, 'settings', 'machines'), {
-          teamCode: 'FRC451',
-          machines: clean,
-          updatedBy: user.uid,
-          updatedAt: serverTimestamp(),
+      const { error } = await supabase.from('settings').upsert({
+        id: 'machines',
+        team_code: 'FRC451',
+        data: { machines: clean },
+        updated_by: user.uid,
+        updated_at: nowIso(),
+      });
+      if (error) {
+        handleSupabaseError(error, OperationType.WRITE, 'settings/machines');
+      }
+      setMachines(clean);
+      if (!options?.silent) {
+        pushToast('success', 'Shop machine roster updated.');
+        void logUserActivity({
+          action: 'settings',
+          targetType: 'settings',
+          targetId: 'machines',
+          targetName: 'Shop Machine Roster',
+          summary: `Updated shop machines (${clean.length})`,
         });
-        if (!options?.silent) {
-          pushToast('success', 'Shop machine roster updated.');
-          void logUserActivity({
-            action: 'settings',
-            targetType: 'settings',
-            targetId: 'machines',
-            targetName: 'Shop Machine Roster',
-            summary: `Updated shop machines (${clean.length})`,
-          });
-        }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, path);
       }
     },
     [user, pushToast, sanitizeSettingList, logUserActivity]
@@ -3043,30 +3210,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const saveCatalogLists = useCallback(
     async (nextCatalog: CatalogLists, options?: { silent?: boolean }) => {
       if (!user) throw new Error('Must be signed in.');
-      const path = 'settings/catalog';
-      try {
-        await setDoc(doc(db, 'settings', 'catalog'), {
-          teamCode: 'FRC451',
-          vendors: sanitizeSettingList(nextCatalog.vendors),
-          outsourcers: sanitizeSettingList(nextCatalog.outsourcers),
-          filamentMaterials: sanitizeSettingList(nextCatalog.filamentMaterials),
-          resinMaterials: sanitizeSettingList(nextCatalog.resinMaterials),
-          stockMaterials: sanitizeSettingList(nextCatalog.stockMaterials),
-          updatedBy: user.uid,
-          updatedAt: serverTimestamp(),
+      const cleanCatalog: CatalogLists = {
+        vendors: sanitizeSettingList(nextCatalog.vendors),
+        outsourcers: sanitizeSettingList(nextCatalog.outsourcers),
+        filamentMaterials: sanitizeSettingList(nextCatalog.filamentMaterials),
+        resinMaterials: sanitizeSettingList(nextCatalog.resinMaterials),
+        stockMaterials: sanitizeSettingList(nextCatalog.stockMaterials),
+      };
+      const { error } = await supabase.from('settings').upsert({
+        id: 'catalog',
+        team_code: 'FRC451',
+        data: cleanCatalog,
+        updated_by: user.uid,
+        updated_at: nowIso(),
+      });
+      if (error) {
+        handleSupabaseError(error, OperationType.WRITE, 'settings/catalog');
+      }
+      setCatalogLists(cleanCatalog);
+      if (!options?.silent) {
+        pushToast('success', 'Shop catalog lists updated.');
+        void logUserActivity({
+          action: 'settings',
+          targetType: 'settings',
+          targetId: 'catalog',
+          targetName: 'Catalog Lists',
+          summary: 'Updated vendors and material catalog lists',
         });
-        if (!options?.silent) {
-          pushToast('success', 'Shop catalog lists updated.');
-          void logUserActivity({
-            action: 'settings',
-            targetType: 'settings',
-            targetId: 'catalog',
-            targetName: 'Catalog Lists',
-            summary: 'Updated vendors and material catalog lists',
-          });
-        }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, path);
       }
     },
     [user, pushToast, sanitizeSettingList, logUserActivity]
@@ -3081,28 +3251,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       if (!teamPasskey || !spendingPasskey || !adminPasskey) {
         throw new Error('All mode passkeys must be at least 1 character.');
       }
-      const path = 'settings/passkeys';
-      try {
-        await setDoc(doc(db, 'settings', 'passkeys'), {
-          teamCode: 'FRC451',
-          teamPasskey,
-          spendingPasskey,
-          adminPasskey,
-          updatedBy: user.uid,
-          updatedAt: serverTimestamp(),
+      const cleanPasskeys: ModePasskeys = {
+        teamPasskey,
+        spendingPasskey,
+        adminPasskey,
+      };
+      const { error } = await supabase.from('settings').upsert({
+        id: 'passkeys',
+        team_code: 'FRC451',
+        data: cleanPasskeys,
+        updated_by: user.uid,
+        updated_at: nowIso(),
+      });
+      if (error) {
+        handleSupabaseError(error, OperationType.WRITE, 'settings/passkeys');
+      }
+      setModePasskeys(cleanPasskeys);
+      if (!options?.silent) {
+        pushToast('success', 'Workspace mode passkeys updated.');
+        void logUserActivity({
+          action: 'settings',
+          targetType: 'settings',
+          targetId: 'passkeys',
+          targetName: 'Workspace Passkeys',
+          summary: 'Updated team, spending, or admin passkey',
         });
-        if (!options?.silent) {
-          pushToast('success', 'Workspace mode passkeys updated.');
-          void logUserActivity({
-            action: 'settings',
-            targetType: 'settings',
-            targetId: 'passkeys',
-            targetName: 'Workspace Passkeys',
-            summary: 'Updated team, spending, or admin passkey',
-          });
-        }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, path);
       }
     },
     [user, pushToast, logUserActivity]
@@ -3119,28 +3292,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       if (!cleanPassword) {
         throw new Error('Project editor password cannot be empty.');
       }
-      const path = `projects/${projectId}`;
       const projName =
         projectsRef.current.find((p) => p.id === projectId)?.name || projectId;
-      try {
-        await updateDoc(doc(db, 'projects', projectId), {
-          editorPassword: cleanPassword,
-          updatedAt: serverTimestamp(),
+      const { error } = await supabase
+        .from('projects')
+        .update({
+          editor_password: cleanPassword,
+          updated_at: nowIso(),
+        })
+        .eq('id', projectId);
+
+      if (error) {
+        handleSupabaseError(
+          error,
+          OperationType.UPDATE,
+          `projects/${projectId}`
+        );
+      }
+
+      setProjects((prev) =>
+        prev.map((p) =>
+          p.id === projectId ? { ...p, editorPassword: cleanPassword } : p
+        )
+      );
+
+      if (!options?.silent) {
+        pushToast('success', 'Project editor password updated.');
+        void logUserActivity({
+          action: 'settings',
+          targetType: 'project',
+          targetId: projectId,
+          targetName: projName,
+          projectId,
+          projectName: projName,
+          summary: 'Updated project editor password',
         });
-        if (!options?.silent) {
-          pushToast('success', 'Project editor password updated.');
-          void logUserActivity({
-            action: 'settings',
-            targetType: 'project',
-            targetId: projectId,
-            targetName: projName,
-            projectId,
-            projectName: projName,
-            summary: 'Updated project editor password',
-          });
-        }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
     [user, pushToast, logUserActivity]
@@ -3148,89 +3334,117 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const recalculateStorageUsage = useCallback(async () => {
     if (!user) return;
-    const path = 'storageMeta/usage';
-    try {
-      let totalBytes = 0;
-      let fileCount = 0;
-      const projectsSnap = await getDocs(
-        query(collection(db, 'projects'), where('teamCode', '==', 'FRC451'))
-      );
-      for (const projDoc of projectsSnap.docs) {
-        const projData = projDoc.data() as Project;
-        for (const pdf of projData.mainBomDrawingPdfs || []) {
-          totalBytes += pdf.size || 0;
-          fileCount += 1;
-        }
-        const subsSnap = await getDocs(
-          query(
-            collection(db, 'projects', projDoc.id, 'subassemblies'),
-            where('teamCode', '==', 'FRC451')
-          )
-        );
-        for (const subDoc of subsSnap.docs) {
-          const subData = subDoc.data() as Subassembly;
-          for (const pdf of subData.drawingPdfs || []) {
-            totalBytes += pdf.size || 0;
-            fileCount += 1;
-          }
-        }
-        const subIdsToScan = [
-          MAIN_BOM_SUBASSEMBLY_ID,
-          ...subsSnap.docs.map((d) => d.id),
-        ];
-        for (const subId of subIdsToScan) {
-          const partsSnap = await getDocs(
-            query(
-              collection(
-                db,
-                'projects',
-                projDoc.id,
-                'subassemblies',
-                subId,
-                'parts'
-              ),
-              where('teamCode', '==', 'FRC451')
-            )
-          );
-          for (const partDoc of partsSnap.docs) {
-            const p = partDoc.data() as Part;
-            for (const pdf of getPartDrawingPdfs(p)) {
-              totalBytes += pdf.size || 0;
-              fileCount += 1;
-            }
-            for (const f of p.attachedFiles || []) {
-              totalBytes += f.size || 0;
-              fileCount += 1;
-            }
-          }
-        }
-      }
-      const currentMonth = getCurrentMonthKey();
-      const prevSnap = await getDoc(doc(db, 'storageMeta', 'usage'));
-      const prev = prevSnap.exists() ? (prevSnap.data() as StorageUsage) : null;
-      const monthlyUploadsCount =
-        prev && prev.monthKey === currentMonth ? prev.monthlyUploadsCount || 0 : 0;
+    let totalBytes = 0;
+    let fileCount = 0;
 
-      await setDoc(doc(db, 'storageMeta', 'usage'), {
-        teamCode: 'FRC451',
-        totalBytesUsed: Math.min(totalBytes, MAX_TOTAL_STORAGE_BYTES),
-        fileCount,
-        monthlyUploadsCount,
-        monthKey: currentMonth,
-        updatedBy: user.uid,
-        updatedAt: serverTimestamp(),
-      });
-      pushToast('success', 'Storage usage recalculated.');
-      void logUserActivity({
-        action: 'settings',
-        targetType: 'settings',
-        targetId: 'usage',
-        targetName: 'Storage Usage Ledger',
-        summary: `Recalculated storage usage (${fileCount} files)`,
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, path);
+    const { data: projRows, error: projErr } = await supabase
+      .from('projects')
+      .select('id, main_bom_drawing_pdfs')
+      .eq('team_code', 'FRC451');
+    if (projErr) {
+      handleSupabaseError(projErr, OperationType.LIST, 'projects');
     }
+    for (const row of projRows || []) {
+      const pdfs = Array.isArray(row.main_bom_drawing_pdfs)
+        ? (row.main_bom_drawing_pdfs as StoredFileRef[])
+        : [];
+      for (const pdf of pdfs) {
+        totalBytes += Number(pdf?.size) || 0;
+        fileCount += 1;
+      }
+    }
+
+    const { data: subRows, error: subErr } = await supabase
+      .from('subassemblies')
+      .select('id, drawing_pdfs')
+      .eq('team_code', 'FRC451');
+    if (subErr) {
+      handleSupabaseError(subErr, OperationType.LIST, 'subassemblies');
+    }
+    for (const row of subRows || []) {
+      const pdfs = Array.isArray(row.drawing_pdfs)
+        ? (row.drawing_pdfs as StoredFileRef[])
+        : [];
+      for (const pdf of pdfs) {
+        totalBytes += Number(pdf?.size) || 0;
+        fileCount += 1;
+      }
+    }
+
+    const { data: partRows, error: partErr } = await supabase
+      .from('parts')
+      .select('drawing_pdf, drawing_pdfs, attached_files')
+      .eq('team_code', 'FRC451');
+    if (partErr) {
+      handleSupabaseError(partErr, OperationType.LIST, 'parts');
+    }
+    for (const row of partRows || []) {
+      const pdfs = getPartDrawingPdfs({
+        drawingPdf: (row.drawing_pdf as StoredFileRef | null) ?? null,
+        drawingPdfs: Array.isArray(row.drawing_pdfs)
+          ? (row.drawing_pdfs as StoredFileRef[])
+          : [],
+      });
+      for (const pdf of pdfs) {
+        totalBytes += Number(pdf?.size) || 0;
+        fileCount += 1;
+      }
+      const attached = Array.isArray(row.attached_files)
+        ? (row.attached_files as StoredFileRef[])
+        : [];
+      for (const f of attached) {
+        totalBytes += Number(f?.size) || 0;
+        fileCount += 1;
+      }
+    }
+
+    const currentMonth = getCurrentMonthKey();
+    const { data: prev } = await supabase
+      .from('storage_meta')
+      .select('month_key, monthly_uploads_count')
+      .eq('id', 'usage')
+      .maybeSingle();
+
+    const monthlyUploadsCount =
+      prev && prev.month_key === currentMonth
+        ? Number(prev.monthly_uploads_count) || 0
+        : 0;
+
+    const cleanBytes = Math.min(totalBytes, MAX_TOTAL_STORAGE_BYTES);
+    const { error: upsertErr } = await supabase.from('storage_meta').upsert({
+      id: 'usage',
+      team_code: 'FRC451',
+      total_bytes_used: cleanBytes,
+      file_count: fileCount,
+      monthly_uploads_count: monthlyUploadsCount,
+      month_key: currentMonth,
+      updated_by: user.uid,
+      updated_at: nowIso(),
+    });
+    if (upsertErr) {
+      handleSupabaseError(
+        upsertErr,
+        OperationType.WRITE,
+        'storage_meta/usage'
+      );
+    }
+
+    setStorageUsage({
+      teamCode: 'FRC451',
+      totalBytesUsed: cleanBytes,
+      fileCount,
+      monthlyUploadsCount,
+      monthKey: currentMonth,
+    });
+
+    pushToast('success', 'Storage usage recalculated.');
+    void logUserActivity({
+      action: 'settings',
+      targetType: 'settings',
+      targetId: 'usage',
+      targetName: 'Storage Usage Ledger',
+      summary: `Recalculated storage usage (${fileCount} files)`,
+    });
   }, [user, pushToast, logUserActivity]);
 
   return (
@@ -3253,7 +3467,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         preferencesLoading,
         toasts,
         undoBusy,
-        signInGoogle,
+        passwordRecoveryMode,
+        clearPasswordRecovery,
+        signInWithProvider,
+        signInWithEmail,
+        signUpWithEmail,
+        resendEmailConfirmation,
+        sendPasswordReset,
+        updatePassword,
         signOutUser,
         unlockTeam,
         unlockAdmin,
@@ -3264,6 +3485,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         fetchUserActivity,
         clearUserActivity,
         registerProjectMetadata,
+        subscribeProjectRefresh,
         pushToast,
         dismissToast,
         recordUndo,
@@ -3304,7 +3526,12 @@ export function useApp() {
 }
 
 export function useProjectDetails(projectId: string | null) {
-  const { user, authReady, registerProjectMetadata } = useApp();
+  const {
+    user,
+    authReady,
+    registerProjectMetadata,
+    subscribeProjectRefresh,
+  } = useApp();
   const [subassemblies, setSubassemblies] = useState<Subassembly[]>([]);
   const [partsBySub, setPartsBySub] = useState<Record<string, Part[]>>({});
   const [loading, setLoading] = useState<boolean>(false);
@@ -3315,6 +3542,13 @@ export function useProjectDetails(projectId: string | null) {
   }, []);
 
   useEffect(() => {
+    if (!projectId) return;
+    return subscribeProjectRefresh(projectId, () => {
+      setRefreshNonce((n) => n + 1);
+    });
+  }, [projectId, subscribeProjectRefresh]);
+
+  useEffect(() => {
     if (!authReady || !user || !user.emailVerified || !projectId) {
       setSubassemblies([]);
       setPartsBySub({});
@@ -3322,143 +3556,97 @@ export function useProjectDetails(projectId: string | null) {
       return;
     }
 
+    let cancelled = false;
     setLoading(true);
-    const nextPartsMap: Record<string, Part[]> = {};
-    let mainResolved = false;
-    let subsResolved = false;
-    let currentSubs: Subassembly[] = [];
-    const resolvedSubIds = new Set<string>();
 
-    const checkFinished = () => {
-      if (mainResolved && subsResolved && resolvedSubIds.size >= currentSubs.length) {
+    const fetchProjectDetails = async () => {
+      const [subsRes, partsRes] = await Promise.all([
+        supabase
+          .from('subassemblies')
+          .select('*')
+          .eq('project_id', projectId)
+          .eq('team_code', 'FRC451'),
+        supabase
+          .from('parts')
+          .select('*')
+          .eq('project_id', projectId)
+          .eq('team_code', 'FRC451'),
+      ]);
+
+      if (cancelled) return;
+
+      if (subsRes.error) {
+        if (!isMissingSchemaError(subsRes.error)) {
+          console.error('Error loading subassemblies:', subsRes.error.message);
+        }
         setLoading(false);
+        return;
       }
+      if (partsRes.error) {
+        if (!isMissingSchemaError(partsRes.error)) {
+          console.error('Error loading parts:', partsRes.error.message);
+        }
+        setLoading(false);
+        return;
+      }
+
+      const subs = (subsRes.data || []).map((r) =>
+        mapSubassemblyRow(r as Record<string, unknown>)
+      );
+      subs.sort((a, b) => a.assemblyNumber.localeCompare(b.assemblyNumber));
+
+      const nextPartsMap: Record<string, Part[]> = {
+        [MAIN_BOM_SUBASSEMBLY_ID]: [],
+      };
+      for (const s of subs) {
+        nextPartsMap[s.id] = [];
+      }
+      for (const r of partsRes.data || []) {
+        const part = mapPartRow(r as Record<string, unknown>);
+        const key = part.subassemblyId || MAIN_BOM_SUBASSEMBLY_ID;
+        if (!nextPartsMap[key]) nextPartsMap[key] = [];
+        nextPartsMap[key].push(part);
+      }
+
+      setSubassemblies(subs);
+      setPartsBySub(nextPartsMap);
+      registerProjectMetadata(subs, nextPartsMap);
+      setLoading(false);
     };
 
-    // Listen to direct Main BOM parts (main_bom)
-    const mainPartsQ = query(
-      collection(
-        db,
-        'projects',
-        projectId,
-        'subassemblies',
-        MAIN_BOM_SUBASSEMBLY_ID,
-        'parts'
-      ),
-      where('teamCode', '==', 'FRC451')
-    );
-    const unsubMainParts = onSnapshot(
-      mainPartsQ,
-      (pSnap) => {
-        nextPartsMap[MAIN_BOM_SUBASSEMBLY_ID] = pSnap.docs.map((pd) => ({
-          ...(pd.data() as Omit<Part, 'id'>),
-          id: pd.id,
-          projectId,
-          subassemblyId: MAIN_BOM_SUBASSEMBLY_ID,
-        }));
-        const mapCopy = { ...nextPartsMap };
-        setPartsBySub(mapCopy);
-        registerProjectMetadata(currentSubs, mapCopy);
-        mainResolved = true;
-        checkFinished();
-      },
-      (err) => {
-        mainResolved = true;
-        checkFinished();
-        handleFirestoreError(
-          err,
-          OperationType.LIST,
-          `projects/${projectId}/subassemblies/${MAIN_BOM_SUBASSEMBLY_ID}/parts`
-        );
-      }
-    );
+    void fetchProjectDetails();
 
-    const subsQ = query(
-      collection(db, 'projects', projectId, 'subassemblies'),
-      where('teamCode', '==', 'FRC451')
-    );
-
-    const partUnsubs: Array<() => void> = [];
-
-    const unsubSubs = onSnapshot(
-      subsQ,
-      (snap) => {
-        const list: Subassembly[] = snap.docs.map((d) => ({
-          ...(d.data() as Omit<Subassembly, 'id'>),
-          id: d.id,
-        }));
-        list.sort((a, b) => a.assemblyNumber.localeCompare(b.assemblyNumber));
-        currentSubs = list;
-        subsResolved = true;
-        setSubassemblies(list);
-        registerProjectMetadata(list, { ...nextPartsMap });
-
-        // Remove stale subassembly part entries (keep main_bom)
-        const validSubSet = new Set(list.map((s) => s.id));
-        Object.keys(nextPartsMap).forEach((k) => {
-          if (k !== MAIN_BOM_SUBASSEMBLY_ID && !validSubSet.has(k)) {
-            delete nextPartsMap[k];
-          }
-        });
-
-        // Clean up old part listeners and attach fresh listeners per subassembly
-        partUnsubs.forEach((fn) => fn());
-        partUnsubs.length = 0;
-        resolvedSubIds.clear();
-
-        if (list.length === 0) {
-          setPartsBySub({ ...nextPartsMap });
-          checkFinished();
-          return;
+    const channel = supabase
+      .channel(`scratchpad-project-${projectId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'subassemblies',
+          filter: `project_id=eq.${projectId}`,
+        },
+        () => {
+          void fetchProjectDetails();
         }
-
-        list.forEach((sub) => {
-          const partsQ = query(
-            collection(db, 'projects', projectId, 'subassemblies', sub.id, 'parts'),
-            where('teamCode', '==', 'FRC451')
-          );
-          const unsubPart = onSnapshot(
-            partsQ,
-            (pSnap) => {
-              nextPartsMap[sub.id] = pSnap.docs.map((pd) => ({
-                ...(pd.data() as Omit<Part, 'id'>),
-                id: pd.id,
-                projectId,
-                subassemblyId: sub.id,
-              }));
-              const mapCopy = { ...nextPartsMap };
-              setPartsBySub(mapCopy);
-              registerProjectMetadata(list, mapCopy);
-              resolvedSubIds.add(sub.id);
-              checkFinished();
-            },
-            (err) => {
-              resolvedSubIds.add(sub.id);
-              checkFinished();
-              handleFirestoreError(
-                err,
-                OperationType.LIST,
-                `projects/${projectId}/subassemblies/${sub.id}/parts`
-              );
-            }
-          );
-          partUnsubs.push(unsubPart);
-        });
-      },
-      (err) => {
-        setLoading(false);
-        handleFirestoreError(
-          err,
-          OperationType.LIST,
-          `projects/${projectId}/subassemblies`
-        );
-      }
-    );
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'parts',
+          filter: `project_id=eq.${projectId}`,
+        },
+        () => {
+          void fetchProjectDetails();
+        }
+      )
+      .subscribe();
 
     return () => {
-      unsubMainParts();
-      unsubSubs();
-      partUnsubs.forEach((fn) => fn());
+      cancelled = true;
+      void supabase.removeChannel(channel);
     };
   }, [authReady, user, projectId, refreshNonce, registerProjectMetadata]);
 

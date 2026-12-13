@@ -1,22 +1,201 @@
 import React, { useState } from 'react';
-import { ArrowRight, KeyRound, Lock, ShieldCheck } from 'lucide-react';
+import {
+  ArrowRight,
+  KeyRound,
+  LogOut,
+  Mail,
+  ShieldCheck,
+  User as UserIcon,
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { initialOAuthUrlError, type OAuthProviderId } from '../supabase';
 import { ScratchpadLogo } from './ui/ScratchpadLogo';
 
 interface TeamGateProps {
   onUnlocked: () => void;
 }
 
-export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
-  const { user, authReady, signInGoogle, unlockTeam, teamUnlocked } = useApp();
-  const [passkey, setPasskey] = useState('');
-  const [error, setError] = useState('');
+type AuthTabMode = 'signin' | 'signup' | 'reset';
 
-  const handleSubmit = (e: React.FormEvent) => {
+const DiscordIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="currentColor"
+    aria-hidden="true"
+    className={className}
+  >
+    <path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994.021-.041.001-.09-.041-.106a13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.061 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z" />
+  </svg>
+);
+
+const GitHubIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="currentColor"
+    aria-hidden="true"
+    className={className}
+  >
+    <path
+      fillRule="evenodd"
+      clipRule="evenodd"
+      d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"
+    />
+  </svg>
+);
+
+export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
+  const {
+    user,
+    authReady,
+    passwordRecoveryMode,
+    signInWithProvider,
+    signInWithEmail,
+    signUpWithEmail,
+    resendEmailConfirmation,
+    sendPasswordReset,
+    updatePassword,
+    signOutUser,
+    unlockTeam,
+    teamUnlocked,
+  } = useApp();
+
+  const [authTab, setAuthTab] = useState<AuthTabMode>('signin');
+  const [displayName, setDisplayName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState(() => initialOAuthUrlError || '');
+  const [authNotice, setAuthNotice] = useState('');
+  const [needsConfirmationEmail, setNeedsConfirmationEmail] = useState('');
+
+  const [passkey, setPasskey] = useState('');
+  const [passkeyError, setPasskeyError] = useState('');
+
+  const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
+    setAuthError('');
+    setAuthNotice('');
+    setNeedsConfirmationEmail('');
+
+    const cleanEmail = email.trim();
+    if (!cleanEmail) {
+      setAuthError('Please enter your email address.');
+      return;
+    }
+
+    if (authTab === 'reset') {
+      setAuthBusy(true);
+      try {
+        await sendPasswordReset(cleanEmail);
+        setAuthNotice(
+          'If an account exists for that email, a password reset link has been sent.'
+        );
+      } catch (err) {
+        setAuthError(
+          err instanceof Error ? err.message : 'Failed to send reset email.'
+        );
+      } finally {
+        setAuthBusy(false);
+      }
+      return;
+    }
+
+    if (password.length < 6) {
+      setAuthError('Password must be at least 6 characters.');
+      return;
+    }
+
+    setAuthBusy(true);
+    try {
+      if (authTab === 'signin') {
+        await signInWithEmail(cleanEmail, password);
+      } else {
+        if (!displayName.trim()) {
+          setAuthError('Please enter your name so teammates recognize your edits.');
+          setAuthBusy(false);
+          return;
+        }
+        const res = await signUpWithEmail(cleanEmail, password, displayName);
+        if (res.needsEmailConfirmation) {
+          setNeedsConfirmationEmail(cleanEmail);
+          setAuthNotice(
+            `Account created! Check ${cleanEmail} and click the confirmation link, then sign in.`
+          );
+          setAuthTab('signin');
+          setPassword('');
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Authentication failed.';
+      if (msg.toLowerCase().includes('email not confirmed')) {
+        setNeedsConfirmationEmail(cleanEmail);
+        setAuthError(
+          'Your email is not confirmed yet. Check your inbox or click Resend Confirmation below.'
+        );
+      } else {
+        setAuthError(msg);
+      }
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleResendConfirmation = async () => {
+    const targetEmail = (needsConfirmationEmail || email).trim();
+    if (!targetEmail) return;
+    setAuthBusy(true);
+    setAuthError('');
+    try {
+      await resendEmailConfirmation(targetEmail);
+      setAuthNotice(`Confirmation email resent to ${targetEmail}.`);
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? err.message : 'Failed to resend confirmation email.'
+      );
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handlePasswordUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    if (newPassword.length < 6) {
+      setAuthError('New password must be at least 6 characters.');
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      await updatePassword(newPassword);
+      setNewPassword('');
+      setAuthNotice('Password updated. Enter the team passkey below to continue.');
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? err.message : 'Failed to update password.'
+      );
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleOAuthSignIn = async (provider: OAuthProviderId) => {
+    setAuthError('');
+    setAuthNotice('');
+    setNeedsConfirmationEmail('');
+    setAuthBusy(true);
+    try {
+      await signInWithProvider(provider);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handlePasskeySubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasskeyError('');
     if (!unlockTeam(passkey)) {
-      setError('Incorrect team passkey. Please verify with your team lead.');
+      setPasskeyError('Incorrect team passkey. Please verify with your team lead.');
       return;
     }
     onUnlocked();
@@ -32,16 +211,16 @@ export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
               Scratchpad
             </h1>
             <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-              FRC #451 Cat Attack • Parts, BOM & Shop Portal
+              FRC #451 Cat Attack • Parts, BOM &amp; Shop Portal
             </p>
           </div>
         </div>
 
-        {/* Step 1: Google Sign-In for Firebase database access */}
-        <div className="space-y-2.5 pt-2 border-t border-zinc-200 dark:border-zinc-800">
+        {/* Step 1: Team Member Account (Email, Discord, or GitHub) */}
+        <div className="space-y-3 pt-2 border-t border-zinc-200 dark:border-zinc-800">
           <div className="flex items-center justify-between text-xs font-semibold text-zinc-700 dark:text-zinc-300">
             <span>1. Team Member Account</span>
-            {user ? (
+            {user && user.emailVerified ? (
               <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
                 <ShieldCheck className="w-3.5 h-3.5" />
                 Signed In
@@ -50,7 +229,38 @@ export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
           </div>
 
           {!authReady ? (
-            <div className="h-11 rounded-lg bg-zinc-100 dark:bg-zinc-800/60 animate-pulse" />
+            <div className="h-12 rounded-lg bg-zinc-100 dark:bg-zinc-800/60 animate-pulse" />
+          ) : passwordRecoveryMode && user ? (
+            <form onSubmit={handlePasswordUpdate} className="space-y-3">
+              <p className="text-xs text-zinc-600 dark:text-zinc-300">
+                Choose a new password for <strong>{user.email}</strong>:
+              </p>
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={newPassword}
+                onChange={(e) => {
+                  setNewPassword(e.target.value);
+                  setAuthError('');
+                }}
+                placeholder="New password (min 6 characters)"
+                autoComplete="new-password"
+                className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-[#09090B] text-sm text-zinc-900 dark:text-white placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600 focus:border-transparent"
+              />
+              {authError ? (
+                <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                  {authError}
+                </p>
+              ) : null}
+              <button
+                type="submit"
+                disabled={authBusy}
+                className="w-full py-2.5 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 hover:opacity-90 disabled:opacity-50 text-xs font-semibold transition-all"
+              >
+                {authBusy ? 'Updating Password...' : 'Save New Password'}
+              </button>
+            </form>
           ) : user ? (
             <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] text-xs">
               <div className="min-w-0">
@@ -58,29 +268,217 @@ export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
                   {user.displayName || 'Cat Attack Member'}
                 </div>
                 <div className="text-zinc-500 dark:text-zinc-400 truncate">
-                  {user.email}
+                  {user.email || 'Authenticated Account'}
                 </div>
               </div>
-              {!user.emailVerified ? (
-                <span className="text-red-500 font-medium shrink-0">
-                  Unverified
-                </span>
-              ) : null}
+              <div className="flex items-center gap-2 shrink-0">
+                {!user.emailVerified ? (
+                  <span className="text-red-500 font-medium">Unverified</span>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => void signOutUser()}
+                  title="Switch account"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-zinc-300 dark:border-zinc-700 text-[11px] font-semibold text-zinc-700 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 transition-colors"
+                >
+                  <LogOut className="w-3 h-3" />
+                  <span>Switch</span>
+                </button>
+              </div>
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={() => void signInGoogle()}
-              className="w-full flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#1C1C22] hover:bg-zinc-50 dark:hover:bg-zinc-800 text-sm font-semibold text-zinc-900 dark:text-white transition-all active:scale-[0.98]"
-            >
-              <Lock className="w-4 h-4 text-red-500" />
-              <span>Sign in with Google to Sync Database</span>
-            </button>
+            <div className="space-y-3.5">
+              {/* Sign In / Create Account switcher */}
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-zinc-100 dark:bg-[#09090B] border border-zinc-200 dark:border-zinc-800 text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthTab('signin');
+                    setAuthError('');
+                    setAuthNotice('');
+                  }}
+                  className={`py-1.5 rounded-md transition-colors ${
+                    authTab === 'signin' || authTab === 'reset'
+                      ? 'bg-white dark:bg-[#1C1C22] text-zinc-900 dark:text-white shadow-sm'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthTab('signup');
+                    setAuthError('');
+                    setAuthNotice('');
+                  }}
+                  className={`py-1.5 rounded-md transition-colors ${
+                    authTab === 'signup'
+                      ? 'bg-white dark:bg-[#1C1C22] text-zinc-900 dark:text-white shadow-sm'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  Create Account
+                </button>
+              </div>
+
+              <form onSubmit={handleAuthSubmit} className="space-y-2.5">
+                {authTab === 'signup' ? (
+                  <div className="relative">
+                    <UserIcon className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      maxLength={80}
+                      value={displayName}
+                      onChange={(e) => {
+                        setDisplayName(e.target.value);
+                        setAuthError('');
+                      }}
+                      placeholder="Your name (e.g., Alex Rivera)"
+                      autoComplete="name"
+                      className="w-full pl-10 pr-3.5 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-[#09090B] text-sm text-zinc-900 dark:text-white placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600 focus:border-transparent"
+                    />
+                  </div>
+                ) : null}
+
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      setAuthError('');
+                    }}
+                    placeholder="Email address"
+                    autoComplete="email"
+                    className="w-full pl-10 pr-3.5 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-[#09090B] text-sm text-zinc-900 dark:text-white placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600 focus:border-transparent"
+                  />
+                </div>
+
+                {authTab !== 'reset' ? (
+                  <div className="space-y-1">
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      value={password}
+                      onChange={(e) => {
+                        setPassword(e.target.value);
+                        setAuthError('');
+                      }}
+                      placeholder="Password (min 6 characters)"
+                      autoComplete={
+                        authTab === 'signup' ? 'new-password' : 'current-password'
+                      }
+                      className="w-full px-3.5 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-[#09090B] text-sm text-zinc-900 dark:text-white placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600 focus:border-transparent"
+                    />
+                    {authTab === 'signin' ? (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAuthTab('reset');
+                            setAuthError('');
+                            setAuthNotice('');
+                          }}
+                          className="text-[11px] font-medium text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200"
+                        >
+                          Forgot password?
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthTab('signin');
+                        setAuthError('');
+                        setAuthNotice('');
+                      }}
+                      className="text-[11px] font-medium text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200"
+                    >
+                      Back to sign in
+                    </button>
+                  </div>
+                )}
+
+                {authError ? (
+                  <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                    {authError}
+                  </p>
+                ) : null}
+
+                {authNotice ? (
+                  <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                    {authNotice}
+                  </p>
+                ) : null}
+
+                {needsConfirmationEmail ? (
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onClick={() => void handleResendConfirmation()}
+                    className="text-xs font-semibold text-red-600 dark:text-red-400 hover:underline disabled:opacity-50"
+                  >
+                    Resend confirmation email
+                  </button>
+                ) : null}
+
+                <button
+                  type="submit"
+                  disabled={authBusy}
+                  className="w-full py-2.5 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 hover:opacity-90 disabled:opacity-50 text-xs font-semibold transition-all active:scale-[0.98]"
+                >
+                  {authBusy
+                    ? 'Please wait...'
+                    : authTab === 'signup'
+                    ? 'Create Account'
+                    : authTab === 'reset'
+                    ? 'Send Reset Link'
+                    : 'Sign In with Email'}
+                </button>
+              </form>
+
+              <div className="relative flex items-center py-0.5">
+                <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800" />
+                <span className="shrink mx-3 text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+                  or continue with
+                </span>
+                <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800" />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={() => void handleOAuthSignIn('discord')}
+                  className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#1C1C22] hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-semibold text-zinc-900 dark:text-white transition-all active:scale-[0.98] disabled:opacity-50"
+                >
+                  <DiscordIcon className="w-4 h-4 text-[#5865F2] shrink-0" />
+                  <span>Discord</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={() => void handleOAuthSignIn('github')}
+                  className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#1C1C22] hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-semibold text-zinc-900 dark:text-white transition-all active:scale-[0.98] disabled:opacity-50"
+                >
+                  <GitHubIcon className="w-4 h-4 shrink-0" />
+                  <span>GitHub</span>
+                </button>
+              </div>
+            </div>
           )}
         </div>
 
         {/* Step 2: Team Passkey */}
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handlePasskeySubmit} className="space-y-4">
           <div className="space-y-1.5">
             <label
               htmlFor="team-passkey-input"
@@ -101,23 +499,23 @@ export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
                 value={passkey}
                 onChange={(e) => {
                   setPasskey(e.target.value);
-                  setError('');
+                  setPasskeyError('');
                 }}
                 placeholder="Enter team passkey"
                 autoComplete="off"
                 className="w-full pl-10 pr-4 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-[#09090B] text-sm text-zinc-900 dark:text-white placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600 focus:border-transparent"
               />
             </div>
-            {error ? (
+            {passkeyError ? (
               <p className="text-xs font-medium text-red-600 dark:text-red-400">
-                {error}
+                {passkeyError}
               </p>
             ) : null}
           </div>
 
           <button
             type="submit"
-            disabled={!user}
+            disabled={!user || !user.emailVerified}
             className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-45 disabled:pointer-events-none text-white text-sm font-semibold transition-all active:scale-[0.98]"
           >
             <span>Enter Scratchpad</span>

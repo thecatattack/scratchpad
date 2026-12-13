@@ -1,40 +1,35 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
-import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { getApp, getApps, initializeApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
+import { createClient } from '@supabase/supabase-js';
+
+dotenv.config({ path: '.env.local' });
+dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-interface FirebaseClientConfig {
-  projectId?: string;
-}
+const SUPABASE_URL =
+  process.env.SUPABASE_URL?.trim() ||
+  process.env.VITE_SUPABASE_URL?.trim() ||
+  'https://owltmomxktqfnnbvodqr.supabase.co';
+const SUPABASE_PUBLISHABLE_KEY =
+  process.env.SUPABASE_PUBLISHABLE_KEY?.trim() ||
+  process.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim() ||
+  'sb_publishable_uWX2nOMbEQLMgcx8ZGMrWw_gQjMZ4Rd';
 
-function loadFirebaseProjectId(): string {
-  try {
-    const raw = fs.readFileSync(
-      path.resolve(__dirname, 'firebase-applet-config.json'),
-      'utf8'
-    );
-    const parsed = JSON.parse(raw) as FirebaseClientConfig;
-    return typeof parsed.projectId === 'string' ? parsed.projectId.trim() : '';
-  } catch {
-    return '';
-  }
-}
-
-const FIREBASE_PROJECT_ID = loadFirebaseProjectId();
-const adminApp =
-  FIREBASE_PROJECT_ID && FIREBASE_PROJECT_ID !== 'remixed-project-id'
-    ? getApps().length
-      ? getApp()
-      : initializeApp({ projectId: FIREBASE_PROJECT_ID })
+const supabaseAuthClient =
+  SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY
+    ? createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+          detectSessionInUrl: false,
+        },
+      })
     : null;
-const adminAuth = adminApp ? getAuth(adminApp) : null;
 
 interface PurchaseRequestItemInput {
   partName: string;
@@ -484,15 +479,15 @@ function sanitizeSpendingUrl(raw: unknown, req: Request): string {
   return '';
 }
 
-async function verifyFirebaseCaller(
+async function verifySupabaseCaller(
   req: AuthenticatedRequest,
   res: Response,
   next: NextFunction
 ): Promise<void> {
-  if (!adminAuth) {
+  if (!supabaseAuthClient) {
     res.status(503).json({
       ok: false,
-      error: 'Firebase authentication verification is not configured on this server.',
+      error: 'Supabase authentication verification is not configured on this server.',
     });
     return;
   }
@@ -505,18 +500,41 @@ async function verifyFirebaseCaller(
   }
 
   try {
-    const decoded = await adminAuth.verifyIdToken(match[1].trim());
-    if (!decoded.uid || decoded.email_verified !== true) {
+    const { data, error } = await supabaseAuthClient.auth.getUser(
+      match[1].trim()
+    );
+    if (error || !data?.user) {
+      res.status(401).json({ ok: false, error: 'Invalid or expired authentication token.' });
+      return;
+    }
+
+    const sbUser = data.user;
+    const meta = (sbUser.user_metadata || {}) as Record<string, unknown>;
+    const emailVerified = Boolean(
+      sbUser.email_confirmed_at ||
+        sbUser.confirmed_at ||
+        meta.email_verified === true
+    );
+
+    if (!sbUser.id || !emailVerified) {
       res.status(403).json({
         ok: false,
-        error: 'Verified Google account is required.',
+        error: 'Verified team account is required.',
       });
       return;
     }
+
+    const displayName =
+      typeof meta.full_name === 'string' && meta.full_name.trim()
+        ? meta.full_name.trim()
+        : typeof meta.name === 'string' && meta.name.trim()
+        ? meta.name.trim()
+        : '';
+
     req.verifiedUser = {
-      uid: decoded.uid,
-      email: typeof decoded.email === 'string' ? decoded.email : '',
-      name: typeof decoded.name === 'string' ? decoded.name : '',
+      uid: sbUser.id,
+      email: typeof sbUser.email === 'string' ? sbUser.email : '',
+      name: displayName,
     };
     next();
   } catch {
@@ -550,7 +568,7 @@ async function startServer() {
 
   app.post(
     '/api/discord/purchase-request',
-    verifyFirebaseCaller,
+    verifySupabaseCaller,
     async (req: AuthenticatedRequest, res: Response) => {
       const webhookUrl = validateDiscordWebhookUrl(
         process.env.DISCORD_WEBHOOK_URL

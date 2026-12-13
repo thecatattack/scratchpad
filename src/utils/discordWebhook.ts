@@ -1,4 +1,4 @@
-import { auth } from '../firebase';
+import { supabase } from '../supabase';
 import { PartPriority } from '../types';
 
 export interface DiscordPurchaseRequestItem {
@@ -67,20 +67,20 @@ export async function notifyDiscordPurchaseRequests(params: {
     return { ok: true };
   }
 
-  const currentUser = auth.currentUser;
-  if (!currentUser) {
+  const { data: sessionData } = await supabase.auth.getSession();
+  const accessToken = sessionData.session?.access_token;
+  if (!accessToken) {
     return { ok: false, error: 'Not signed in.' };
   }
 
   try {
-    const idToken = await currentUser.getIdToken();
     const endpoint = getBackendEndpoint();
     const spendingUrl = buildSpendingUrl(params.projectId);
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`,
+        Authorization: `Bearer ${accessToken}`,
       },
       body: JSON.stringify({
         projectName: params.projectName,

@@ -11,12 +11,19 @@ import { SpendingManagerView } from './components/SpendingManagerView';
 import { AdminView } from './components/AdminView';
 
 const AppShell: React.FC = () => {
-  const { user, authReady, teamUnlocked, userPreferences, preferencesLoading } =
-    useApp();
+  const {
+    user,
+    authReady,
+    teamUnlocked,
+    passwordRecoveryMode,
+    userPreferences,
+    preferencesLoading,
+  } = useApp();
   const { route, navigate } = useHashRoute();
   const appliedLandingRef = useRef(false);
 
-  const isGateOpen = !authReady || !user || !user.emailVerified || !teamUnlocked;
+  const isGateOpen =
+    !authReady || !user || !user.emailVerified || !teamUnlocked || passwordRecoveryMode;
 
   useEffect(() => {
     if (isGateOpen) {

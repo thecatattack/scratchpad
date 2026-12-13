@@ -53,7 +53,7 @@ import {
 } from '../utils/bomAggregator';
 import { notifyDiscordPurchaseRequests } from '../utils/discordWebhook';
 import { computeNextPartSnapshot } from '../utils/undoHelpers';
-import { uploadTeamFile, validateFileSize } from '../firebase';
+import { uploadTeamFile, validateFileSize } from '../supabase';
 import { Modal } from './ui/Modal';
 import { StatusProgressBar } from './ui/StatusProgressBar';
 import { PriorityLabel, StatusLabel } from './ui/StatusText';

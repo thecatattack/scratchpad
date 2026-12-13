@@ -25,7 +25,7 @@ import {
   formatFileSize,
   uploadTeamFile,
   validateFileSize,
-} from '../../firebase';
+} from '../../supabase';
 import {
   formatActorDisplay,
   formatTimestamp,
@@ -82,7 +82,7 @@ function extractReadableError(err: unknown, fallback: string): string {
       return parsed.path ? `${parsed.error} (${parsed.path})` : parsed.error;
     }
   } catch {
-    // Not a JSON-wrapped Firestore error
+    // Not a JSON-wrapped backend error
   }
   return raw || fallback;
 }
@@ -480,12 +480,22 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
     const handleDeleteFile = async (key: string) => {
       const target = files.find((f) => (f.storagePath || f.url) === key);
       const nextFiles = files.filter((f) => (f.storagePath || f.url) !== key);
-      await updateAllContributingParts(
-        { attachedFiles: nextFiles },
-        `Remove attachment "${target?.name || 'file'}" from "${part.name}"`
-      );
-      pushToast('success', 'Attachment removed from BOM.');
-      onClose();
+      setBusy(true);
+      setActionError('');
+      try {
+        await updateAllContributingParts(
+          { attachedFiles: nextFiles },
+          `Remove attachment "${target?.name || 'file'}" from "${part.name}"`
+        );
+        pushToast('success', 'Attachment removed from BOM.');
+        onClose();
+      } catch (err) {
+        const msg = extractReadableError(err, 'Failed to remove attachment.');
+        setActionError(msg);
+        pushToast('error', msg);
+      } finally {
+        setBusy(false);
+      }
     };
 
     return (

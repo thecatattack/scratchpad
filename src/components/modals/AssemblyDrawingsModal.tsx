@@ -12,7 +12,7 @@ import {
   formatFileSize,
   uploadTeamFile,
   validateFileSize,
-} from '../../firebase';
+} from '../../supabase';
 import { formatMainBomLabel } from '../../utils/bomAggregator';
 import { Modal } from '../ui/Modal';
 

@@ -31,7 +31,7 @@ import {
   ModePasskeys,
   Project,
 } from '../types';
-import { formatFileSize, getCurrentMonthKey } from '../firebase';
+import { formatFileSize, getCurrentMonthKey } from '../supabase';
 import { Modal } from './ui/Modal';
 import { UndoRedoButtons } from './ui/UndoRedoButtons';
 
@@ -241,6 +241,10 @@ export const AdminView: React.FC = () => {
         undo: () => saveModePasskeys(prevPasskeys, { silent: true }),
         redo: () => saveModePasskeys(nextPasskeys, { silent: true }),
       });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to reset passkeys.';
+      setPasskeyFormError(msg);
+      pushToast('error', msg);
     } finally {
       setBusy(false);
     }
@@ -266,6 +270,8 @@ export const AdminView: React.FC = () => {
         undo: () => saveMachinesRoster(prevMachines, { silent: true }),
         redo: () => saveMachinesRoster(nextMachines, { silent: true }),
       });
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Failed to add machine.');
     } finally {
       setBusy(false);
     }
@@ -284,6 +290,8 @@ export const AdminView: React.FC = () => {
         undo: () => saveMachinesRoster(prevMachines, { silent: true }),
         redo: () => saveMachinesRoster(next, { silent: true }),
       });
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Failed to reorder machine.');
     } finally {
       setBusy(false);
     }
@@ -300,6 +308,8 @@ export const AdminView: React.FC = () => {
         undo: () => saveMachinesRoster(prevMachines, { silent: true }),
         redo: () => saveMachinesRoster(nextMachines, { silent: true }),
       });
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Failed to remove machine.');
     } finally {
       setBusy(false);
     }
@@ -316,6 +326,8 @@ export const AdminView: React.FC = () => {
         undo: () => saveMachinesRoster(prevMachines, { silent: true }),
         redo: () => saveMachinesRoster(nextMachines, { silent: true }),
       });
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Failed to reset machines.');
     } finally {
       setBusy(false);
     }
@@ -351,6 +363,8 @@ export const AdminView: React.FC = () => {
         undo: () => saveCatalogLists(prevCatalog, { silent: true }),
         redo: () => saveCatalogLists(nextCatalog, { silent: true }),
       });
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Failed to add catalog item.');
     } finally {
       setBusy(false);
     }
@@ -373,6 +387,8 @@ export const AdminView: React.FC = () => {
         undo: () => saveCatalogLists(prevCatalog, { silent: true }),
         redo: () => saveCatalogLists(nextCatalog, { silent: true }),
       });
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Failed to reorder item.');
     } finally {
       setBusy(false);
     }
@@ -392,6 +408,8 @@ export const AdminView: React.FC = () => {
         undo: () => saveCatalogLists(prevCatalog, { silent: true }),
         redo: () => saveCatalogLists(nextCatalog, { silent: true }),
       });
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Failed to remove item.');
     } finally {
       setBusy(false);
     }
@@ -411,6 +429,8 @@ export const AdminView: React.FC = () => {
         undo: () => saveCatalogLists(prevCatalog, { silent: true }),
         redo: () => saveCatalogLists(nextCatalog, { silent: true }),
       });
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Failed to reset list.');
     } finally {
       setBusy(false);
     }
@@ -439,6 +459,8 @@ export const AdminView: React.FC = () => {
             updateProjectPassword(projectId, trimmed, { silent: true }),
         });
       }
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Failed to update password.');
     } finally {
       setBusy(false);
     }
@@ -454,13 +476,13 @@ export const AdminView: React.FC = () => {
           <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-0.5">
             Manage mode passkeys, reorder shop machines, customize materials,
             vendors &amp; outsourcers, inspect or update Project passwords, and
-            monitor Blaze storage caps.
+            monitor Supabase storage caps.
           </p>
         </div>
         <UndoRedoButtons scope="admin" />
       </div>
 
-      {/* Blaze Free-Tier Storage Guard */}
+      {/* Supabase Free-Tier Storage Guard */}
       {(() => {
         const bytesUsed = storageUsage?.totalBytesUsed || 0;
         const pctBytes = Math.min(
@@ -484,12 +506,12 @@ export const AdminView: React.FC = () => {
                 <ShieldCheck className="w-5 h-5 text-emerald-500" />
                 <div>
                   <h2 className="text-lg font-bold">
-                    Blaze Free-Tier Storage Guard
+                    Team Storage Guard
                   </h2>
                   <p className="text-xs text-zinc-500">
-                    Automatic hard caps keep your team safely inside Firebase
-                    Storage&apos;s free tier (5 GB stored / 5,000 monthly uploads)
-                    and auto-compress uploaded images.
+                    Automatic hard caps keep your team safely inside Supabase
+                    Storage&apos;s free tier (1 GB stored) and auto-compress
+                    uploaded images.
                   </p>
                 </div>
               </div>
@@ -500,6 +522,11 @@ export const AdminView: React.FC = () => {
                   setBusy(true);
                   try {
                     await recalculateStorageUsage();
+                  } catch (err) {
+                    pushToast(
+                      'error',
+                      err instanceof Error ? err.message : 'Failed to recalculate storage.'
+                    );
                   } finally {
                     setBusy(false);
                   }
@@ -519,7 +546,7 @@ export const AdminView: React.FC = () => {
                     <span>Stored Files Safety Cap</span>
                   </span>
                   <span className="font-mono-tabular font-semibold">
-                    {formatFileSize(bytesUsed)} / 4.00 GB
+                    {formatFileSize(bytesUsed)} / 900 MB
                   </span>
                 </div>
                 <div className="h-2 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
@@ -531,8 +558,8 @@ export const AdminView: React.FC = () => {
                   />
                 </div>
                 <div className="text-[11px] text-zinc-500 font-mono-tabular">
-                  {storageUsage?.fileCount || 0} tracked files · 1.00 GB safety
-                  buffer below 5 GB limit
+                  {storageUsage?.fileCount || 0} tracked files · 100 MB safety
+                  buffer below 1 GB limit
                 </div>
               </div>
 
@@ -554,7 +581,7 @@ export const AdminView: React.FC = () => {
                   />
                 </div>
                 <div className="text-[11px] text-zinc-500 font-mono-tabular">
-                  1,000-upload buffer below 5,000 monthly free Class A ops · 10
+                  {MAX_MONTHLY_UPLOADS.toLocaleString()} monthly upload safety cap · 10
                   MB max per file
                 </div>
               </div>
@@ -606,7 +633,7 @@ export const AdminView: React.FC = () => {
                 {
                   key: 'teamPasskey',
                   label: 'Team Gate Password',
-                  hint: 'Required after Google Sign-In to enter Scratchpad.',
+                  hint: 'Required after signing in to enter Scratchpad.',
                 },
                 {
                   key: 'spendingPasskey',
@@ -1090,6 +1117,11 @@ export const AdminView: React.FC = () => {
                         }),
                     });
                   }
+                } catch (err) {
+                  pushToast(
+                    'error',
+                    err instanceof Error ? err.message : 'Failed to delete project.'
+                  );
                 } finally {
                   setBusy(false);
                 }

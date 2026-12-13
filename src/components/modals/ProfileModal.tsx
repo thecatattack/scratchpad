@@ -247,7 +247,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 {displayName}
               </div>
               <div className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                {user.email || 'Signed-in Google Account'}
+                {user.email || 'Signed-in Team Account'}
                 {' · '}
                 {user.emailVerified ? 'Verified Account' : 'Unverified'}
                 {' · '}

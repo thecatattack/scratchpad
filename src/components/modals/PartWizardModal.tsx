@@ -26,7 +26,7 @@ import {
   formatFileSize,
   uploadTeamFile,
   validateFileSize,
-} from '../../firebase';
+} from '../../supabase';
 import { getPartDrawingPdfs } from '../../utils/bomAggregator';
 import { computeNextPartSnapshot } from '../../utils/undoHelpers';
 import { notifyDiscordPurchaseRequests } from '../../utils/discordWebhook';

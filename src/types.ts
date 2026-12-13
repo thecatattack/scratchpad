@@ -2,8 +2,8 @@ export const TEAM_PASSKEY = 'FRC451';
 export const ADMIN_PASSKEY = 'CADisthebest451';
 export const SPENDING_PASSKEY = 'RIP451budget';
 export const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB per file
-export const MAX_TOTAL_STORAGE_BYTES = 4 * 1024 * 1024 * 1024; // 4 GB cap (1 GB safety buffer under 5 GB Blaze free tier)
-export const MAX_MONTHLY_UPLOADS = 4000; // 4,000/month cap (1,000 buffer under 5,000 free Class A ops)
+export const MAX_TOTAL_STORAGE_BYTES = 900 * 1024 * 1024; // 900 MB cap (100 MB safety buffer under 1 GB Supabase free tier)
+export const MAX_MONTHLY_UPLOADS = 4000; // 4,000/month cap
 
 export interface ModePasskeys {
   teamPasskey: string;
