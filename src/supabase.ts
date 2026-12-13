@@ -354,6 +354,31 @@ export async function signInWithOAuthProvider(
   });
 }
 
+function formatEmailAuthError(err: unknown): Error {
+  const msg =
+    err && typeof err === 'object' && 'message' in err
+      ? String((err as { message?: unknown }).message)
+      : err instanceof Error
+      ? err.message
+      : String(err);
+  const code =
+    err && typeof err === 'object' && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  const lower = msg.toLowerCase();
+
+  if (
+    code === 'over_email_send_rate_limit' ||
+    lower.includes('rate limit') ||
+    lower.includes('for security purposes, you can only request this after')
+  ) {
+    return new Error(
+      'Supabase email limit reached (the built-in mailer allows only 2 emails/hour and a 60s cooldown). Wait or configure custom SMTP in Supabase, or sign in with Discord/GitHub.'
+    );
+  }
+  return err instanceof Error ? err : new Error(msg);
+}
+
 export async function signInWithEmailPassword(
   email: string,
   password: string
@@ -380,7 +405,18 @@ export async function signUpWithEmailPassword(
       data: cleanName ? { full_name: cleanName } : undefined,
     },
   });
-  if (error) throw error;
+  if (error) throw formatEmailAuthError(error);
+
+  if (
+    data.user &&
+    Array.isArray(data.user.identities) &&
+    data.user.identities.length === 0
+  ) {
+    throw new Error(
+      'An account with this email already exists (including via Discord or GitHub), so no new confirmation email was sent. Sign in directly or use "Forgot password?".'
+    );
+  }
+
   return {
     needsEmailConfirmation: !data.session,
   };
@@ -393,7 +429,7 @@ export async function resendSignupConfirmation(email: string): Promise<void> {
     email: email.trim(),
     options: { emailRedirectTo: redirectTo },
   });
-  if (error) throw error;
+  if (error) throw formatEmailAuthError(error);
 }
 
 export async function sendPasswordResetEmail(email: string): Promise<void> {
@@ -401,7 +437,7 @@ export async function sendPasswordResetEmail(email: string): Promise<void> {
   const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
     redirectTo,
   });
-  if (error) throw error;
+  if (error) throw formatEmailAuthError(error);
 }
 
 export async function updateAccountPassword(newPassword: string): Promise<void> {
