@@ -629,7 +629,7 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
           {modal.canEdit ? (
             <label className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-dashed border-zinc-300 dark:border-zinc-700 hover:border-red-500 cursor-pointer text-xs font-semibold">
               <Upload className="w-4 h-4 text-red-500" />
-              <span>{busy ? 'Uploading...' : 'Attach More Files (max 10 MB each)'}</span>
+              <span>{busy ? 'Uploading...' : 'Attach More Files (max 50 MB each)'}</span>
               <input
                 type="file"
                 multiple
@@ -947,7 +947,7 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
               <span>
                 {busy
                   ? 'Uploading PDFs...'
-                  : `Attach Drawing PDFs (select 1 or more, max 10 MB each · ${
+                  : `Attach Drawing PDFs (select 1 or more, max 50 MB each · ${
                       MAX_PART_PDFS - partPdfs.length
                     } remaining)`}
               </span>
@@ -1077,8 +1077,8 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                 {busy
                   ? 'Uploading...'
                   : part.pictureUrl
-                  ? 'Replace Part Picture (max 10 MB)'
-                  : 'Upload Part Picture (max 10 MB)'}
+                  ? 'Replace Part Picture (max 50 MB)'
+                  : 'Upload Part Picture (max 50 MB)'}
               </span>
               <input
                 type="file"

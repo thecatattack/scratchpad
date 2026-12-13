@@ -323,7 +323,7 @@ export const AssemblyDrawingsModal: React.FC<AssemblyDrawingsModalProps> = ({
             <span>
               {busy
                 ? 'Uploading PDFs...'
-                : `Attach Drawing PDFs (select 1 or more, max 10 MB each · ${
+                : `Attach Drawing PDFs (select 1 or more, max 50 MB each · ${
                     MAX_ASSEMBLY_PDFS - pdfs.length
                   } remaining)`}
             </span>

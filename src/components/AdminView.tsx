@@ -26,7 +26,6 @@ import {
   DEFAULT_CATALOG_LISTS,
   DEFAULT_MACHINES,
   DEFAULT_MODE_PASSKEYS,
-  MAX_MONTHLY_UPLOADS,
   MAX_TOTAL_STORAGE_BYTES,
   ModePasskeys,
   Project,
@@ -494,10 +493,6 @@ export const AdminView: React.FC = () => {
           storageUsage?.monthKey === currentMonth
             ? storageUsage.monthlyUploadsCount || 0
             : 0;
-        const pctUploads = Math.min(
-          100,
-          Math.round((monthlyUploads / MAX_MONTHLY_UPLOADS) * 100)
-        );
 
         return (
           <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] p-5 space-y-4">
@@ -509,9 +504,9 @@ export const AdminView: React.FC = () => {
                     Team Storage Guard
                   </h2>
                   <p className="text-xs text-zinc-500">
-                    Automatic hard caps keep your team safely inside Supabase
-                    Storage&apos;s free tier (1 GB stored) and auto-compress
-                    uploaded images.
+                    Automatic caps track your team against Supabase Free plan
+                    limits (1 GB total storage, 50 MB max per file, unlimited
+                    monthly uploads) and auto-compress uploaded images.
                   </p>
                 </div>
               </div>
@@ -546,7 +541,7 @@ export const AdminView: React.FC = () => {
                     <span>Stored Files Safety Cap</span>
                   </span>
                   <span className="font-mono-tabular font-semibold">
-                    {formatFileSize(bytesUsed)} / 900 MB
+                    {formatFileSize(bytesUsed)} / 1 GB
                   </span>
                 </div>
                 <div className="h-2 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
@@ -558,8 +553,8 @@ export const AdminView: React.FC = () => {
                   />
                 </div>
                 <div className="text-[11px] text-zinc-500 font-mono-tabular">
-                  {storageUsage?.fileCount || 0} tracked files · 100 MB safety
-                  buffer below 1 GB limit
+                  {storageUsage?.fileCount || 0} tracked files · 1 GB Supabase
+                  Free plan storage limit · 50 MB max per file
                 </div>
               </div>
 
@@ -568,21 +563,16 @@ export const AdminView: React.FC = () => {
                   <span className="font-semibold">
                     Monthly Upload Cap ({currentMonth})
                   </span>
-                  <span className="font-mono-tabular font-semibold">
-                    {monthlyUploads} / {MAX_MONTHLY_UPLOADS.toLocaleString()}
+                  <span className="font-mono-tabular font-semibold text-emerald-600 dark:text-emerald-400">
+                    {monthlyUploads.toLocaleString()} / Unlimited
                   </span>
                 </div>
-                <div className="h-2 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
-                  <div
-                    className={`h-full transition-all ${
-                      pctUploads > 85 ? 'bg-red-600' : 'bg-emerald-500'
-                    }`}
-                    style={{ width: `${pctUploads}%` }}
-                  />
+                <div className="h-2 rounded-full bg-emerald-500/20 overflow-hidden">
+                  <div className="h-full w-full bg-emerald-500/45" />
                 </div>
                 <div className="text-[11px] text-zinc-500 font-mono-tabular">
-                  {MAX_MONTHLY_UPLOADS.toLocaleString()} monthly upload safety cap · 10
-                  MB max per file
+                  Unlimited upload requests on Supabase Free plan · 5 GB
+                  uncached + 5 GB cached egress/mo
                 </div>
               </div>
             </div>

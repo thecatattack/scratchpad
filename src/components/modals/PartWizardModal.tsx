@@ -364,7 +364,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
         validateFileSize(file);
         valid.push(file);
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'PDF exceeds 10 MB.');
+        setErrorMsg(err instanceof Error ? err.message : 'PDF exceeds 50 MB.');
         return;
       }
     }
@@ -382,7 +382,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
         validateFileSize(file);
         valid.push(file);
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'File exceeds 10 MB.');
+        setErrorMsg(err instanceof Error ? err.message : 'File exceeds 50 MB.');
         return;
       }
     }
@@ -1279,7 +1279,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
 
               <div className="space-y-1.5">
                 <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-                  Optional Part Picture (max 10 MB)
+                  Optional Part Picture (max 50 MB)
                 </label>
                 <div className="flex items-center gap-2">
                   <label className="flex-1 min-w-0 flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg border border-dashed border-zinc-300 dark:border-zinc-700 hover:border-red-500 cursor-pointer text-xs font-medium text-zinc-700 dark:text-zinc-300 bg-zinc-50 dark:bg-[#09090B]">
@@ -1826,7 +1826,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-                  Optional Drawing PDFs (up to 15, max 10 MB each)
+                  Optional Drawing PDFs (up to 15, max 50 MB each)
                 </label>
                 <label className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border border-dashed border-zinc-300 dark:border-zinc-700 hover:border-red-500 cursor-pointer text-xs font-medium bg-zinc-50 dark:bg-[#09090B]">
                   <Upload className="w-4 h-4 text-red-500 shrink-0" />
@@ -1849,7 +1849,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
 
               <div className="space-y-1.5">
                 <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-                  Optional Attached Files (CAD / STEP / STL, max 10 MB each)
+                  Optional Attached Files (CAD / STEP / STL, max 50 MB each)
                 </label>
                 <label className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border border-dashed border-zinc-300 dark:border-zinc-700 hover:border-red-500 cursor-pointer text-xs font-medium bg-zinc-50 dark:bg-[#09090B]">
                   <Paperclip className="w-4 h-4 text-red-500 shrink-0" />

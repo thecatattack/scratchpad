@@ -1020,7 +1020,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
 
         <div className="space-y-2">
           <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-            Cover Picture (max 10 MB)
+            Cover Picture (max 50 MB)
           </label>
           {editProjCoverPreview ? (
             <div className="relative h-32 rounded-lg border border-zinc-200 dark:border-zinc-800 overflow-hidden bg-zinc-100 dark:bg-[#09090B]">
@@ -1454,7 +1454,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
 
             <div className="space-y-1.5">
               <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-                Optional Cover Picture (max 10 MB)
+                Optional Cover Picture (max 50 MB)
               </label>
               <label className="flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg border border-dashed border-zinc-300 dark:border-zinc-700 hover:border-red-500 cursor-pointer text-xs font-medium">
                 <Upload className="w-4 h-4 text-red-500" />
@@ -4385,7 +4385,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           </div>
           <div className="space-y-2">
             <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-              Drawing PDFs (Optional · up to 15, max 10 MB each)
+              Drawing PDFs (Optional · up to 15, max 50 MB each)
             </label>
             <label className="flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg border border-dashed border-zinc-300 dark:border-zinc-700 hover:border-red-500 cursor-pointer text-xs font-medium">
               <Upload className="w-4 h-4 text-red-500" />

@@ -1,7 +1,6 @@
 import { createClient, type User as SupabaseAuthUser } from '@supabase/supabase-js';
 import {
   MAX_FILE_SIZE_BYTES,
-  MAX_MONTHLY_UPLOADS,
   MAX_TOTAL_STORAGE_BYTES,
   StoredFileRef,
 } from './types';
@@ -498,7 +497,7 @@ export function getCurrentMonthKey(): string {
 export function validateFileSize(file: File): void {
   if (file.size > MAX_FILE_SIZE_BYTES) {
     throw new Error(
-      `File "${file.name}" (${formatFileSize(file.size)}) exceeds the 10 MB upload limit.`
+      `File "${file.name}" (${formatFileSize(file.size)}) exceeds the 50 MB Supabase Free plan upload limit.`
     );
   }
 }
@@ -574,27 +573,19 @@ function sanitizeStoragePath(rawPath: string): string {
 async function checkStorageQuotaBeforeUpload(fileSizeBytes: number): Promise<void> {
   const { data, error } = await supabase
     .from('storage_meta')
-    .select('total_bytes_used, monthly_uploads_count, month_key')
+    .select('total_bytes_used')
     .eq('id', 'usage')
     .maybeSingle();
 
   if (error || !data) return;
 
-  const currentMonth = getCurrentMonthKey();
   const totalBytesUsed = Number(data.total_bytes_used) || 0;
-  const monthlyCount =
-    data.month_key === currentMonth ? Number(data.monthly_uploads_count) || 0 : 0;
 
   if (totalBytesUsed + fileSizeBytes > MAX_TOTAL_STORAGE_BYTES) {
     throw new Error(
       `Upload blocked: team storage (${formatFileSize(
         totalBytesUsed
-      )}) would exceed the 900 MB safety cap.`
-    );
-  }
-  if (monthlyCount >= MAX_MONTHLY_UPLOADS) {
-    throw new Error(
-      `Upload blocked: monthly upload limit (${MAX_MONTHLY_UPLOADS} files) reached for ${currentMonth}.`
+      )}) would exceed the 1 GB Supabase Free plan storage cap.`
     );
   }
 }
@@ -632,7 +623,7 @@ async function recordStorageUpload(fileSizeBytes: number): Promise<void> {
     team_code: 'FRC451',
     total_bytes_used: Math.min(prevBytes + fileSizeBytes, MAX_TOTAL_STORAGE_BYTES),
     file_count: prevCount + 1,
-    monthly_uploads_count: Math.min(prevMonthCount + 1, 4500),
+    monthly_uploads_count: prevMonthCount + 1,
     month_key: currentMonth,
     updated_by: uid,
     updated_at: new Date().toISOString(),

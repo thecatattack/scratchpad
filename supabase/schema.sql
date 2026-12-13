@@ -168,7 +168,7 @@ create index if not exists idx_user_activity_uid_created on public.user_activity
 create or replace function public.record_team_storage_upload(
   p_bytes bigint,
   p_month_key text,
-  p_max_bytes bigint default 943718400
+  p_max_bytes bigint default 1073741824
 )
 returns void
 language plpgsql
@@ -208,7 +208,7 @@ begin
     file_count = greatest(0, public.storage_meta.file_count + 1),
     monthly_uploads_count = case
       when public.storage_meta.month_key = p_month_key
-        then least(public.storage_meta.monthly_uploads_count + 1, 4500)
+        then public.storage_meta.monthly_uploads_count + 1
       else 1
     end,
     month_key = p_month_key,
