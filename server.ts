@@ -1,6 +1,7 @@
 import dotenv from 'dotenv';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
+import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createClient } from '@supabase/supabase-js';
@@ -669,12 +670,54 @@ async function startServer() {
     }
   );
 
+  const httpServer = http.createServer(app);
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
+    const hmrEnvDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ...(hmrEnvDisabled
+          ? { hmr: false, ws: false }
+          : { hmr: { server: httpServer } }),
+      },
       appType: 'spa',
     });
+
+    const hmrDisabled =
+      hmrEnvDisabled ||
+      vite.config.server.hmr === false ||
+      vite.config.server.ws === false;
+
+    if (hmrDisabled) {
+      app.get(
+        '/@vite/client',
+        async (_req: Request, res: Response, next: NextFunction) => {
+          try {
+            const result = await vite.transformRequest('/@vite/client');
+            if (!result?.code) {
+              next();
+              return;
+            }
+            const patchedCode = result.code.replace(
+              'transport.connect(createHMRHandler(handleMessage));',
+              '/* HMR disabled: WebSocket connection skipped */'
+            );
+            res.status(200);
+            res.setHeader(
+              'Content-Type',
+              'application/javascript; charset=utf-8'
+            );
+            res.setHeader('Cache-Control', 'no-cache');
+            res.send(patchedCode);
+          } catch {
+            next();
+          }
+        }
+      );
+    }
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
@@ -685,7 +728,7 @@ async function startServer() {
   }
 
   const port = Number(process.env.PORT) || 3000;
-  app.listen(port, '0.0.0.0', () => {
+  httpServer.listen(port, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${port}`);
   });
 }

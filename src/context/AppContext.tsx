@@ -2127,7 +2127,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       });
       return projectId;
     },
-    [user, pushToast, logUserActivity]
+    [user, pushToast, logUserActivity, persistAdminVault]
   );
 
   const updateProject = useCallback(
