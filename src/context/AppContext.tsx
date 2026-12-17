@@ -174,6 +174,16 @@ interface AppContextValue {
     projectId: string,
     listener: () => void
   ) => () => void;
+  subscribeOptimisticPartMoves: (
+    projectId: string,
+    listener: (
+      updates: Array<{
+        partId: string;
+        subassemblyId?: string;
+        sortOrder?: number;
+      }>
+    ) => void
+  ) => () => void;
   pushToast: (type: ToastMessage['type'], text: string) => void;
   dismissToast: (id: string) => void;
   recordUndo: (scope: UndoScope, entry: Omit<UndoEntry, 'id'>) => void;
@@ -797,6 +807,53 @@ function prefsLocalKey(uid: string): string {
   return `ca451_user_prefs_${uid}`;
 }
 
+function sortOrderLocalKey(projectId: string): string {
+  return `ca451_part_sort_${projectId}`;
+}
+
+function readLocalSortOrders(projectId: string): Record<string, number> {
+  const raw = safeLocalGet(sortOrderLocalKey(projectId));
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {};
+    }
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        out[k] = Math.trunc(v);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalSortOrders(
+  projectId: string,
+  updates: Array<{ partId: string; sortOrder?: number }>
+): void {
+  const existing = readLocalSortOrders(projectId);
+  let changed = false;
+  for (const item of updates) {
+    if (
+      typeof item.sortOrder === 'number' &&
+      Number.isFinite(item.sortOrder)
+    ) {
+      const nextVal = Math.trunc(item.sortOrder);
+      if (existing[item.partId] !== nextVal) {
+        existing[item.partId] = nextVal;
+        changed = true;
+      }
+    }
+  }
+  if (changed) {
+    safeLocalSet(sortOrderLocalKey(projectId), JSON.stringify(existing));
+  }
+}
+
 function normalizeUserPreferences(
   raw: Partial<UserPreferences> | null | undefined,
   fallbackDarkMode = true
@@ -930,6 +987,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const projectRefreshListenersRef = useRef<Map<string, Set<() => void>>>(
     new Map()
   );
+  const optimisticPartMoveListenersRef = useRef<
+    Map<
+      string,
+      Set<
+        (
+          updates: Array<{
+            partId: string;
+            subassemblyId?: string;
+            sortOrder?: number;
+          }>
+        ) => void
+      >
+    >
+  >(new Map());
   const schemaWarnedRef = useRef(false);
   const permWarnedRef = useRef(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -982,6 +1053,51 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         cur.delete(listener);
         if (cur.size === 0) {
           projectRefreshListenersRef.current.delete(projectId);
+        }
+      };
+    },
+    []
+  );
+
+  const notifyOptimisticPartMoves = useCallback(
+    (
+      projectId: string,
+      updates: Array<{
+        partId: string;
+        subassemblyId?: string;
+        sortOrder?: number;
+      }>
+    ) => {
+      const listeners = optimisticPartMoveListenersRef.current.get(projectId);
+      if (!listeners) return;
+      listeners.forEach((fn) => fn(updates));
+    },
+    []
+  );
+
+  const subscribeOptimisticPartMoves = useCallback(
+    (
+      projectId: string,
+      listener: (
+        updates: Array<{
+          partId: string;
+          subassemblyId?: string;
+          sortOrder?: number;
+        }>
+      ) => void
+    ) => {
+      let set = optimisticPartMoveListenersRef.current.get(projectId);
+      if (!set) {
+        set = new Set();
+        optimisticPartMoveListenersRef.current.set(projectId, set);
+      }
+      set.add(listener);
+      return () => {
+        const cur = optimisticPartMoveListenersRef.current.get(projectId);
+        if (!cur) return;
+        cur.delete(listener);
+        if (cur.size === 0) {
+          optimisticPartMoveListenersRef.current.delete(projectId);
         }
       };
     },
@@ -3348,6 +3464,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           error.code === '42703' ||
           /sort_order/i.test(error.message || ''))
       ) {
+        if (typeof partData.sortOrder === 'number') {
+          writeLocalSortOrders(projectId, [
+            { partId, sortOrder: partData.sortOrder },
+          ]);
+        }
         const legacyRow = { ...insertRow };
         delete legacyRow.sort_order;
         const retry = await supabase.from('parts').insert(legacyRow);
@@ -3542,6 +3663,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       const ts = nowIso();
       let missingSortColumn = false;
 
+      // Persist client fallback & update visible state immediately
+      writeLocalSortOrders(projectId, updates);
+      notifyOptimisticPartMoves(projectId, updates);
+
       await Promise.all(
         updates.map(async (item) => {
           const rowUpdates: Record<string, unknown> = {
@@ -3601,7 +3726,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       if (missingSortColumn && !options?.silent) {
         pushToast(
           'info',
-          'Re-run supabase/schema.sql in Supabase SQL Editor to persist custom part order.'
+          'Order saved locally. Run supabase/schema.sql in Supabase SQL Editor to sync custom order across devices.'
         );
       }
 
@@ -3618,7 +3743,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         });
       }
     },
-    [user, logUserActivity, notifyProjectRefresh, pushToast]
+    [
+      user,
+      logUserActivity,
+      notifyOptimisticPartMoves,
+      notifyProjectRefresh,
+      pushToast,
+    ]
   );
 
   const deletePart = useCallback(
@@ -4156,6 +4287,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         clearUserActivity,
         registerProjectMetadata,
         subscribeProjectRefresh,
+        subscribeOptimisticPartMoves,
         pushToast,
         dismissToast,
         recordUndo,
@@ -4202,12 +4334,15 @@ export function useProjectDetails(projectId: string | null) {
     authReady,
     registerProjectMetadata,
     subscribeProjectRefresh,
+    subscribeOptimisticPartMoves,
     pushToast,
   } = useApp();
   const [subassemblies, setSubassemblies] = useState<Subassembly[]>([]);
   const [partsBySub, setPartsBySub] = useState<Record<string, Part[]>>({});
   const [loading, setLoading] = useState<boolean>(false);
   const [refreshNonce, setRefreshNonce] = useState(0);
+  const loadedProjectIdRef = useRef<string | null>(null);
+  const fetchSeqRef = useRef(0);
 
   const refresh = useCallback(() => {
     setRefreshNonce((n) => n + 1);
@@ -4221,7 +4356,50 @@ export function useProjectDetails(projectId: string | null) {
   }, [projectId, subscribeProjectRefresh]);
 
   useEffect(() => {
+    if (!projectId) return;
+    return subscribeOptimisticPartMoves(projectId, (updates) => {
+      if (updates.length === 0) return;
+      const updateMap = new Map(updates.map((u) => [u.partId, u]));
+      setPartsBySub((prev) => {
+        const next: Record<string, Part[]> = {};
+        for (const subKey of Object.keys(prev)) {
+          next[subKey] = [];
+        }
+        for (const list of Object.values(prev)) {
+          for (const part of list) {
+            const u = updateMap.get(part.id);
+            const targetSub = u?.subassemblyId ?? part.subassemblyId;
+            const nextSort =
+              u?.sortOrder !== undefined && Number.isFinite(u.sortOrder)
+                ? Math.trunc(u.sortOrder)
+                : part.sortOrder;
+            const nextPart: Part = u
+              ? {
+                  ...part,
+                  subassemblyId: targetSub,
+                  sortOrder: nextSort,
+                }
+              : part;
+            const key = targetSub || MAIN_BOM_SUBASSEMBLY_ID;
+            if (!next[key]) next[key] = [];
+            next[key].push(nextPart);
+          }
+        }
+        for (const list of Object.values(next)) {
+          list.sort(
+            (a, b) =>
+              (a.sortOrder ?? 0) - (b.sortOrder ?? 0) ||
+              a.partNumber.localeCompare(b.partNumber)
+          );
+        }
+        return next;
+      });
+    });
+  }, [projectId, subscribeOptimisticPartMoves]);
+
+  useEffect(() => {
     if (!authReady || !user || !user.emailVerified || !projectId) {
+      loadedProjectIdRef.current = null;
       setSubassemblies([]);
       setPartsBySub({});
       setLoading(false);
@@ -4229,9 +4407,13 @@ export function useProjectDetails(projectId: string | null) {
     }
 
     let cancelled = false;
-    setLoading(true);
+    const isInitialProjectLoad = loadedProjectIdRef.current !== projectId;
+    if (isInitialProjectLoad) {
+      setLoading(true);
+    }
 
     const fetchProjectDetails = async () => {
+      const seq = ++fetchSeqRef.current;
       const [subsRes, partsRes] = await Promise.all([
         supabase
           .from('subassemblies')
@@ -4245,7 +4427,7 @@ export function useProjectDetails(projectId: string | null) {
           .eq('team_code', 'FRC451'),
       ]);
 
-      if (cancelled) return;
+      if (cancelled || seq !== fetchSeqRef.current) return;
 
       if (subsRes.error) {
         if (isPermissionDeniedError(subsRes.error)) {
@@ -4277,6 +4459,7 @@ export function useProjectDetails(projectId: string | null) {
       );
       subs.sort((a, b) => a.assemblyNumber.localeCompare(b.assemblyNumber));
 
+      const localSortOrders = readLocalSortOrders(projectId);
       const nextPartsMap: Record<string, Part[]> = {
         [MAIN_BOM_SUBASSEMBLY_ID]: [],
       };
@@ -4284,7 +4467,11 @@ export function useProjectDetails(projectId: string | null) {
         nextPartsMap[s.id] = [];
       }
       for (const r of partsRes.data || []) {
-        const part = mapPartRow(r as Record<string, unknown>);
+        const rawRow = r as Record<string, unknown>;
+        const part = mapPartRow(rawRow);
+        if (!('sort_order' in rawRow) && localSortOrders[part.id] !== undefined) {
+          part.sortOrder = localSortOrders[part.id];
+        }
         const key = part.subassemblyId || MAIN_BOM_SUBASSEMBLY_ID;
         if (!nextPartsMap[key]) nextPartsMap[key] = [];
         nextPartsMap[key].push(part);
@@ -4297,6 +4484,7 @@ export function useProjectDetails(projectId: string | null) {
         );
       }
 
+      loadedProjectIdRef.current = projectId;
       setSubassemblies(subs);
       setPartsBySub(nextPartsMap);
       registerProjectMetadata(subs, nextPartsMap);

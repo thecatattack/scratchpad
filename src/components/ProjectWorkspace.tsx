@@ -3,6 +3,10 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
+  Copy,
+  Download,
+  FileSpreadsheet,
   FileText,
   FolderInput,
   FolderOpen,
@@ -52,6 +56,13 @@ import {
   getPartDrawingPdfs,
   getSubassemblyBreadcrumb,
 } from '../utils/bomAggregator';
+import {
+  buildBomExportFilename,
+  buildBomExportTable,
+  serializeBomCsv,
+  serializeBomTsv,
+  triggerCsvDownload,
+} from '../utils/bomExporter';
 import { notifyDiscordPurchaseRequests } from '../utils/discordWebhook';
 import { computeNextPartSnapshot } from '../utils/undoHelpers';
 import { uploadTeamFile, validateFileSize } from '../supabase';
@@ -227,11 +238,17 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
 
   // Table / Sidebar Drag-and-Drop Reorder & Move state (Parts Manager only)
   const [dragPartIds, setDragPartIds] = useState<string[] | null>(null);
+  const dragPartIdsRef = useRef<string[] | null>(null);
+  const dragRafRef = useRef<number | null>(null);
   const [dragOverRow, setDragOverRow] = useState<{
     key: string;
     position: 'before' | 'after';
   } | null>(null);
   const [dragOverSubId, setDragOverSubId] = useState<string | null>(null);
+
+  // Export dropdown menu state
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
 
   const selectedProjectIdRef = useRef(selectedProjectId);
   selectedProjectIdRef.current = selectedProjectId;
@@ -499,6 +516,37 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       }
     };
   }, [editProjCoverPreview]);
+
+  useEffect(() => {
+    return () => {
+      if (dragRafRef.current !== null) {
+        cancelAnimationFrame(dragRafRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (
+        exportMenuRef.current &&
+        !exportMenuRef.current.contains(e.target as Node)
+      ) {
+        setExportMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setExportMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [exportMenuOpen]);
 
   const handleOpenProject = (proj: Project) => {
     setSelectedSubId('main');
@@ -2164,6 +2212,11 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   };
 
   const clearPartDragState = () => {
+    if (dragRafRef.current !== null) {
+      cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
+    dragPartIdsRef.current = null;
     setDragPartIds(null);
     setDragOverRow(null);
     setDragOverSubId(null);
@@ -2171,6 +2224,9 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   };
 
   const getDraggedPartIds = (e?: React.DragEvent): string[] | null => {
+    if (dragPartIdsRef.current && dragPartIdsRef.current.length > 0) {
+      return dragPartIdsRef.current;
+    }
     if (dragPartIds && dragPartIds.length > 0) return dragPartIds;
     if (draggedKanbanPart && draggedKanbanPart.sourceParts.length > 0) {
       return draggedKanbanPart.sourceParts.map((sp) => sp.part.id);
@@ -2303,7 +2359,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     const projId = selectedProject.id;
 
     if (bomMode === 'structured') {
-      const targetSubId = targetPart.subassemblyId;
+      const targetSubId = targetPart.subassemblyId || MAIN_BOM_SUBASSEMBLY_ID;
       const targetAnchorRawId = targetPart.sourceParts[0]?.part.id || targetPart.id;
       if (dragIdSet.has(targetAnchorRawId)) return;
 
@@ -2478,6 +2534,168 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
         err instanceof Error ? err.message : 'Failed to reorder parts.'
       );
     }
+  };
+
+  const partMatchesActiveTab = (p: AggregatedPart): boolean => {
+    if (activeTab === 'bom') {
+      if (typeFilter !== 'ALL' && p.type !== typeFilter) return false;
+      if (sourceFilter !== 'ALL' && p.source !== sourceFilter) return false;
+      if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
+      return matchesSearch(p);
+    }
+    if (activeTab === 'in-house') {
+      if (p.source !== 'In-House') return false;
+      if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
+      return matchesSearch(p);
+    }
+    if (activeTab === 'purchased') {
+      if (p.type !== 'COTS') return false;
+      if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
+      return matchesSearch(p);
+    }
+    if (activeTab === 'outsourced') {
+      if (p.source !== 'Outsourced') return false;
+      if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
+      return matchesSearch(p);
+    }
+    if (p.sparesCount <= 0) return false;
+    if (typeFilter !== 'ALL' && p.type !== typeFilter) return false;
+    if (sourceFilter !== 'ALL' && p.source !== sourceFilter) return false;
+    if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
+    return matchesSearch(p);
+  };
+
+  const structuredDirectMatchesMap = useMemo(() => {
+    const map = new Map<string, AggregatedPart[]>();
+    if (!structuredRoot) return map;
+    const walk = (node: StructuredBomNode) => {
+      map.set(node.id, node.directParts.filter(partMatchesActiveTab));
+      node.children.forEach(walk);
+    };
+    walk(structuredRoot);
+    return map;
+  }, [
+    structuredRoot,
+    activeTab,
+    typeFilter,
+    sourceFilter,
+    statusFilter,
+    searchQuery,
+  ]);
+
+  const executeStepReorderPart = async (
+    p: AggregatedPart,
+    direction: 'up' | 'down'
+  ) => {
+    if (!editable || !selectedProject) return;
+    if (bomMode === 'structured') {
+      const subKey = p.subassemblyId || MAIN_BOM_SUBASSEMBLY_ID;
+      const list = structuredDirectMatchesMap.get(subKey) || [];
+      const rawId = p.sourceParts[0]?.part.id || p.id;
+      const idx = list.findIndex(
+        (item) => (item.sourceParts[0]?.part.id || item.id) === rawId
+      );
+      if (idx === -1) return;
+      const neighborIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (neighborIdx < 0 || neighborIdx >= list.length) return;
+      const neighbor = list[neighborIdx];
+      await executeDropOnPartRow(
+        [rawId],
+        neighbor,
+        direction === 'up' ? 'before' : 'after'
+      );
+      return;
+    }
+
+    const idx = currentTabParts.findIndex(
+      (item) => item.id === p.id && item.subassemblyId === p.subassemblyId
+    );
+    if (idx === -1) return;
+    const neighborIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (neighborIdx < 0 || neighborIdx >= currentTabParts.length) return;
+    const neighbor = currentTabParts[neighborIdx];
+    await executeDropOnPartRow(
+      p.sourceParts.map((sp) => sp.part.id),
+      neighbor,
+      direction === 'up' ? 'before' : 'after'
+    );
+  };
+
+  const handleExportBom = async (
+    mode: 'csv-current' | 'csv-full' | 'tsv-copy'
+  ) => {
+    setExportMenuOpen(false);
+    if (!selectedProject) return;
+    const isFullScope = mode === 'csv-full';
+    const exportTab: ProjectTab = isFullScope ? 'bom' : activeTab;
+    const flattenedParts = isFullScope
+      ? buildFlattenedScopeParts(
+          allParts,
+          subassemblies,
+          selectedSubId,
+          selectedProject
+        )
+      : currentTabParts;
+
+    const table = buildBomExportTable({
+      tab: exportTab,
+      bomMode,
+      flattenedParts,
+      structuredRoot,
+      partMatchesFilter: isFullScope ? undefined : partMatchesActiveTab,
+      includeSubassemblyCol:
+        selectedSubId === 'main' || activeSubHasChildren,
+    });
+
+    if (table.rows.length === 0) {
+      pushToast('info', 'No parts in the selected BOM view to export.');
+      return;
+    }
+
+    if (mode === 'tsv-copy') {
+      const tsv = serializeBomTsv(table);
+      try {
+        await navigator.clipboard.writeText(tsv);
+        pushToast(
+          'success',
+          `Copied ${table.rows.length} row${table.rows.length === 1 ? '' : 's'} for Sheets / Excel.`
+        );
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = tsv;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand('copy');
+          pushToast(
+            'success',
+            `Copied ${table.rows.length} row${table.rows.length === 1 ? '' : 's'} for Sheets / Excel.`
+          );
+        } catch {
+          pushToast('error', 'Clipboard access was blocked by the browser.');
+        } finally {
+          document.body.removeChild(ta);
+        }
+      }
+      return;
+    }
+
+    const csv = serializeBomCsv(table);
+    const filename = buildBomExportFilename({
+      project: selectedProject,
+      selectedSubId,
+      subassemblies,
+      tab: exportTab,
+      bomMode,
+      fullScope: isFullScope,
+    });
+    triggerCsvDownload(filename, csv);
+    pushToast(
+      'success',
+      `Exported ${table.rows.length} row${table.rows.length === 1 ? '' : 's'} to CSV.`
+    );
   };
 
   const renderPriorityCell = (p: AggregatedPart, compact = false) => {
@@ -3369,6 +3587,99 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                 </button>
               </div>
             ) : null}
+
+            {/* BOM Table Export Dropdown */}
+            <div ref={exportMenuRef} className="relative">
+              <button
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={exportMenuOpen}
+                onClick={() => setExportMenuOpen((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
+                  exportMenuOpen
+                    ? 'border-red-500 bg-white dark:bg-[#131317] text-zinc-900 dark:text-white'
+                    : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-zinc-700 dark:text-zinc-200 hover:border-red-500'
+                }`}
+              >
+                <Download className="w-3.5 h-3.5 text-red-500" />
+                <span>Export</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 text-zinc-400 transition-transform ${
+                    exportMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {exportMenuOpen ? (
+                <div
+                  role="menu"
+                  aria-label="Export BOM options"
+                  className="absolute right-0 mt-1.5 w-64 z-40 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-[#131317] shadow-xl shadow-black/15 dark:shadow-black/50 p-1.5 space-y-0.5"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleExportBom('csv-current')}
+                    className="w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-zinc-100 dark:hover:bg-zinc-800/80 transition-colors"
+                  >
+                    <FileSpreadsheet className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                        Export Current View (CSV)
+                      </div>
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {bomMode === 'structured' ? 'Structured' : 'Flattened'} ·{' '}
+                        {activeTab === 'bom'
+                          ? 'BOM Table'
+                          : activeTab === 'in-house'
+                          ? 'In-House'
+                          : activeTab === 'purchased'
+                          ? 'Purchased'
+                          : activeTab === 'outsourced'
+                          ? 'Outsourced'
+                          : 'Spares'}
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleExportBom('csv-full')}
+                    className="w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-zinc-100 dark:hover:bg-zinc-800/80 transition-colors"
+                  >
+                    <Download className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                        Export Full Scope BOM (CSV)
+                      </div>
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                        All parts in {getSubassemblyDisplayLabel(selectedSubId)}
+                      </div>
+                    </div>
+                  </button>
+
+                  <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleExportBom('tsv-copy')}
+                    className="w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-zinc-100 dark:hover:bg-zinc-800/80 transition-colors"
+                  >
+                    <Copy className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                        Copy for Sheets / Excel
+                      </div>
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                        Paste directly into Google Sheets
+                      </div>
+                    </div>
+                  </button>
+                </div>
+              ) : null}
+            </div>
           </div>
         </div>
 
@@ -3484,35 +3795,6 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             tableIndentClasses[
               Math.min(Math.max(depth, 0), tableIndentClasses.length - 1)
             ];
-
-          const partMatchesActiveTab = (p: AggregatedPart): boolean => {
-            if (activeTab === 'bom') {
-              if (typeFilter !== 'ALL' && p.type !== typeFilter) return false;
-              if (sourceFilter !== 'ALL' && p.source !== sourceFilter) return false;
-              if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
-              return matchesSearch(p);
-            }
-            if (activeTab === 'in-house') {
-              if (p.source !== 'In-House') return false;
-              if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
-              return matchesSearch(p);
-            }
-            if (activeTab === 'purchased') {
-              if (p.type !== 'COTS') return false;
-              if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
-              return matchesSearch(p);
-            }
-            if (activeTab === 'outsourced') {
-              if (p.source !== 'Outsourced') return false;
-              if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
-              return matchesSearch(p);
-            }
-            if (p.sparesCount <= 0) return false;
-            if (typeFilter !== 'ALL' && p.type !== typeFilter) return false;
-            if (sourceFilter !== 'ALL' && p.source !== sourceFilter) return false;
-            if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
-            return matchesSearch(p);
-          };
 
           const hasStructuredFilters =
             searchQuery.trim() !== '' ||
@@ -3752,7 +4034,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
 
             return {
               rowKey,
-              rowClassName: `transition-colors cursor-grab active:cursor-grabbing ${
+              rowClassName: `group/row transition-colors ${
                 isDragging
                   ? 'opacity-45'
                   : dropPos
@@ -3770,6 +4052,16 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               rowHandlers: {
                 draggable: true,
                 onDragStart: (e: React.DragEvent<HTMLTableRowElement>) => {
+                  const targetEl = e.target as HTMLElement | null;
+                  if (
+                    targetEl &&
+                    targetEl.closest(
+                      'input, textarea, select, option, a, [role="listbox"], button:not([data-drag-handle="true"])'
+                    )
+                  ) {
+                    e.preventDefault();
+                    return;
+                  }
                   const ids =
                     bulkSelectMode && selectedPartIds.includes(p.id)
                       ? selectedParts.flatMap((agg) =>
@@ -3777,13 +4069,22 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                         )
                       : p.sourceParts.map((sp) => sp.part.id);
                   const deduped = Array.from(new Set(ids));
-                  setDragPartIds(deduped);
+                  dragPartIdsRef.current = deduped;
                   e.dataTransfer.effectAllowed = 'move';
                   e.dataTransfer.setData(
                     'application/x-scratchpad-parts',
                     JSON.stringify(deduped)
                   );
-                  e.dataTransfer.setData('text/plain', p.id);
+                  e.dataTransfer.setData('text/plain', deduped.join(','));
+                  if (dragRafRef.current !== null) {
+                    cancelAnimationFrame(dragRafRef.current);
+                  }
+                  dragRafRef.current = requestAnimationFrame(() => {
+                    dragRafRef.current = null;
+                    if (dragPartIdsRef.current) {
+                      setDragPartIds(dragPartIdsRef.current);
+                    }
+                  });
                 },
                 onDragOver: (e: React.DragEvent<HTMLTableRowElement>) => {
                   const ids = getDraggedPartIds(e);
@@ -3792,6 +4093,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                     return;
                   }
                   e.preventDefault();
+                  e.stopPropagation();
                   e.dataTransfer.dropEffect = 'move';
                   const rect = e.currentTarget.getBoundingClientRect();
                   const position: 'before' | 'after' =
@@ -3812,15 +4114,15 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                   }
                 },
                 onDrop: (e: React.DragEvent<HTMLTableRowElement>) => {
-                  e.preventDefault();
                   const ids = getDraggedPartIds(e);
+                  if (!ids || ids.length === 0) return;
+                  e.preventDefault();
+                  e.stopPropagation();
                   const rect = e.currentTarget.getBoundingClientRect();
                   const position: 'before' | 'after' =
                     e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
                   clearPartDragState();
-                  if (ids && ids.length > 0) {
-                    void executeDropOnPartRow(ids, p, position);
-                  }
+                  void executeDropOnPartRow(ids, p, position);
                 },
                 onDragEnd: () => {
                   clearPartDragState();
@@ -3829,19 +4131,80 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             };
           };
 
-          const renderPartNameCellContent = (name: string) => (
-            <div className="flex items-center gap-1.5 min-w-0">
-              {editable ? (
-                <span
-                  title="Drag to reorder or drop onto a subassembly"
-                  className="text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 shrink-0"
-                >
-                  <GripVertical className="w-3.5 h-3.5" />
-                </span>
-              ) : null}
-              <span className="min-w-0">{name}</span>
-            </div>
-          );
+          const getReorderBounds = (p: AggregatedPart) => {
+            if (!editable) return { canMoveUp: false, canMoveDown: false };
+            if (bomMode === 'structured') {
+              const subKey = p.subassemblyId || MAIN_BOM_SUBASSEMBLY_ID;
+              const list = structuredDirectMatchesMap.get(subKey) || [];
+              const rawId = p.sourceParts[0]?.part.id || p.id;
+              const idx = list.findIndex(
+                (item) => (item.sourceParts[0]?.part.id || item.id) === rawId
+              );
+              return {
+                canMoveUp: idx > 0,
+                canMoveDown: idx !== -1 && idx < list.length - 1,
+              };
+            }
+            const idx = currentTabParts.findIndex(
+              (item) =>
+                item.id === p.id && item.subassemblyId === p.subassemblyId
+            );
+            return {
+              canMoveUp: idx > 0,
+              canMoveDown: idx !== -1 && idx < currentTabParts.length - 1,
+            };
+          };
+
+          const renderPartNameCellContent = (p: AggregatedPart) => {
+            const { canMoveUp, canMoveDown } = getReorderBounds(p);
+            const showArrows = canMoveUp || canMoveDown;
+            return (
+              <div className="flex items-center gap-1.5 min-w-0">
+                {editable ? (
+                  <div className="flex items-center gap-0.5 shrink-0 select-none">
+                    <span
+                      data-drag-handle="true"
+                      title="Drag to reorder or drop onto a subassembly"
+                      className="text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 cursor-grab active:cursor-grabbing p-0.5 rounded"
+                    >
+                      <GripVertical className="w-3.5 h-3.5" />
+                    </span>
+                    {showArrows ? (
+                      <div className="flex flex-col -my-1 opacity-60 group-hover/row:opacity-100 focus-within:opacity-100 transition-opacity">
+                        <button
+                          type="button"
+                          disabled={!canMoveUp}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void executeStepReorderPart(p, 'up');
+                          }}
+                          title="Move part up"
+                          aria-label={`Move ${p.name} up`}
+                          className="p-0 leading-none text-zinc-400 hover:text-red-500 disabled:opacity-25 disabled:hover:text-zinc-400 cursor-pointer disabled:cursor-default"
+                        >
+                          <ChevronUp className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!canMoveDown}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void executeStepReorderPart(p, 'down');
+                          }}
+                          title="Move part down"
+                          aria-label={`Move ${p.name} down`}
+                          className="p-0 leading-none text-zinc-400 hover:text-red-500 disabled:opacity-25 disabled:hover:text-zinc-400 cursor-pointer disabled:cursor-default"
+                        >
+                          <ChevronDown className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+                <span className="min-w-0">{p.name}</span>
+              </div>
+            );
+          };
 
           const renderBomRow = (p: AggregatedPart, nameIndentClass = 'px-4') => {
             const { rowKey, rowClassName, rowHandlers } = getRowDragProps(p);
@@ -3861,7 +4224,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                 <td
                   className={`py-2.5 pr-4 font-semibold text-zinc-900 dark:text-white ${nameIndentClass}`}
                 >
-                  {renderPartNameCellContent(p.name)}
+                  {renderPartNameCellContent(p)}
                 </td>
               {showSubassemblyCol ? (
                 <td className="py-2.5 px-3">
@@ -4021,7 +4384,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                   </td>
                 ) : null}
                 <td className={`py-2.5 pr-4 font-semibold ${nameIndentClass}`}>
-                  {renderPartNameCellContent(p.name)}
+                  {renderPartNameCellContent(p)}
                 </td>
               {showSubassemblyCol ? (
                 <td className="py-2.5 px-3">
@@ -4158,7 +4521,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                   </td>
                 ) : null}
                 <td className={`py-2.5 pr-4 font-semibold ${nameIndentClass}`}>
-                  {renderPartNameCellContent(p.name)}
+                  {renderPartNameCellContent(p)}
                 </td>
               {showSubassemblyCol ? (
                 <td className="py-2.5 px-3">
@@ -4250,7 +4613,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                   </td>
                 ) : null}
                 <td className={`py-2.5 pr-4 font-semibold ${nameIndentClass}`}>
-                  {renderPartNameCellContent(p.name)}
+                  {renderPartNameCellContent(p)}
                 </td>
               {showSubassemblyCol ? (
                 <td className="py-2.5 px-3">
@@ -4421,7 +4784,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                   </td>
                 ) : null}
                 <td className={`py-2.5 pr-4 font-semibold ${nameIndentClass}`}>
-                  {renderPartNameCellContent(p.name)}
+                  {renderPartNameCellContent(p)}
                 </td>
               {showSubassemblyCol ? (
                 <td className="py-2.5 px-3">
