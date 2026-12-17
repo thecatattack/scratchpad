@@ -25,6 +25,12 @@ import {
   getSubassemblyBreadcrumb,
 } from '../utils/bomAggregator';
 import { computeNextPartSnapshot } from '../utils/undoHelpers';
+import { useResizableSidebar } from '../hooks/useResizableSidebar';
+import {
+  AssemblySidebarResizeHandle,
+  CollapseSidebarButton,
+  CollapsedAssemblyRail,
+} from './ui/ResizableAssemblySidebar';
 import { CustomSelect } from './ui/CustomSelect';
 import { StatusProgressBar } from './ui/StatusProgressBar';
 import { PriorityLabel, StatusLabel } from './ui/StatusText';
@@ -105,6 +111,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
   const [detailModal, setDetailModal] = useState<ActiveDetailModal>(null);
   const [draggedPartId, setDraggedPartId] = useState<string | null>(null);
   const [dragOverStatus, setDragOverStatus] = useState<PartStatus | null>(null);
+  const sidebar = useResizableSidebar();
 
   useEffect(() => {
     setViewMode(userPreferences.defaultQueueView);
@@ -731,42 +738,47 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
   const renderAssemblyTreeContent = (closeMobileOnSelect: boolean) => (
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2 px-1">
-        <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-          <ListTree className="w-3.5 h-3.5 text-red-500" />
-          <span>Assembly Hierarchy</span>
+        <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 min-w-0">
+          <ListTree className="w-3.5 h-3.5 text-red-500 shrink-0" />
+          <span className="truncate">Assembly Hierarchy</span>
         </div>
-        {hasNestedSubassemblies ? (
-          <button
-            type="button"
-            onClick={() => {
-              const anyCollapsed = subTreeList.some(
+        <div className="flex items-center gap-1.5 shrink-0">
+          {hasNestedSubassemblies ? (
+            <button
+              type="button"
+              onClick={() => {
+                const anyCollapsed = subTreeList.some(
+                  (item) =>
+                    item.childrenIds.length > 0 &&
+                    collapsedTreeIds[item.subassembly.id]
+                );
+                if (anyCollapsed) {
+                  setCollapsedTreeIds({});
+                } else {
+                  const next: Record<string, boolean> = {};
+                  for (const item of subTreeList) {
+                    if (item.childrenIds.length > 0) {
+                      next[item.subassembly.id] = true;
+                    }
+                  }
+                  setCollapsedTreeIds(next);
+                }
+              }}
+              className="text-[11px] font-medium text-zinc-500 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+            >
+              {subTreeList.some(
                 (item) =>
                   item.childrenIds.length > 0 &&
                   collapsedTreeIds[item.subassembly.id]
-              );
-              if (anyCollapsed) {
-                setCollapsedTreeIds({});
-              } else {
-                const next: Record<string, boolean> = {};
-                for (const item of subTreeList) {
-                  if (item.childrenIds.length > 0) {
-                    next[item.subassembly.id] = true;
-                  }
-                }
-                setCollapsedTreeIds(next);
-              }
-            }}
-            className="text-[11px] font-medium text-zinc-500 hover:text-red-600 dark:hover:text-red-400 transition-colors"
-          >
-            {subTreeList.some(
-              (item) =>
-                item.childrenIds.length > 0 &&
-                collapsedTreeIds[item.subassembly.id]
-            )
-              ? 'Expand all'
-              : 'Collapse all'}
-          </button>
-        ) : null}
+              )
+                ? 'Expand all'
+                : 'Collapse all'}
+            </button>
+          ) : null}
+          {!closeMobileOnSelect ? (
+            <CollapseSidebarButton onCollapse={sidebar.collapse} />
+          ) : null}
+        </div>
       </div>
 
       {/* Root Main BOM node */}
@@ -1000,9 +1012,29 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
       {/* Structured Workspace Layout: Assembly Tree Sidebar + Purchase Queue */}
       <div className="flex flex-col lg:flex-row gap-6 items-start">
         {/* Desktop Structured Assembly Tree Sidebar */}
-        <aside className="hidden lg:block w-72 xl:w-80 shrink-0 lg:sticky lg:top-20 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] p-3.5">
-          {renderAssemblyTreeContent(false)}
-        </aside>
+        {sidebar.collapsed ? (
+          <CollapsedAssemblyRail onExpand={sidebar.expand} label="Assemblies" />
+        ) : (
+          <aside
+            style={
+              {
+                '--assembly-sidebar-w': `${sidebar.width}px`,
+              } as React.CSSProperties
+            }
+            className="hidden lg:block relative w-[var(--assembly-sidebar-w)] shrink-0 lg:sticky lg:top-20 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] p-3.5"
+          >
+            {renderAssemblyTreeContent(false)}
+            <AssemblySidebarResizeHandle
+              isDragging={sidebar.isDragging}
+              width={sidebar.width}
+              minWidth={sidebar.minWidth}
+              maxWidth={sidebar.maxWidth}
+              onPointerDown={sidebar.startResize}
+              onDoubleClick={sidebar.resetWidth}
+              onKeyDown={sidebar.handleResizeKeyDown}
+            />
+          </aside>
+        )}
 
         {/* Mobile / Tablet Collapsible Assembly Scope Selector */}
         <div className="w-full lg:hidden rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] p-3 space-y-2.5">

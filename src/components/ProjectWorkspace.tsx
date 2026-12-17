@@ -71,6 +71,12 @@ import {
 } from '../utils/discordWebhook';
 import { computeNextPartSnapshot } from '../utils/undoHelpers';
 import { uploadTeamFile, validateFileSize } from '../supabase';
+import { useResizableSidebar } from '../hooks/useResizableSidebar';
+import {
+  AssemblySidebarResizeHandle,
+  CollapseSidebarButton,
+  CollapsedAssemblyRail,
+} from './ui/ResizableAssemblySidebar';
 import { CustomSelect } from './ui/CustomSelect';
 import { Modal } from './ui/Modal';
 import { StatusProgressBar } from './ui/StatusProgressBar';
@@ -193,6 +199,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   const [viewMode, setViewMode] = useState<'table' | 'kanban'>(
     userPreferences.defaultWorkspaceView
   );
+  const sidebar = useResizableSidebar();
 
   // Kanban drag-and-drop state (edit mode only)
   const [draggedKanbanPart, setDraggedKanbanPart] = useState<AggregatedPart | null>(null);
@@ -2960,19 +2967,40 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   };
 
   return (
-    <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-6 flex flex-col lg:flex-row gap-6">
+    <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-6 flex flex-col lg:flex-row gap-6 items-start">
+      {sidebar.collapsed ? (
+        <CollapsedAssemblyRail
+          onExpand={sidebar.expand}
+          label="Assemblies"
+          sticky={true}
+        />
+      ) : null}
+
       {/* Left Sidebar: Project + Subassemblies */}
-      <aside className="lg:w-64 shrink-0 space-y-4">
+      <aside
+        style={
+          sidebar.collapsed
+            ? undefined
+            : ({
+                '--assembly-sidebar-w': `${sidebar.width}px`,
+              } as React.CSSProperties)
+        }
+        className={
+          sidebar.collapsed
+            ? 'w-full lg:hidden shrink-0 space-y-4'
+            : 'relative w-full lg:w-[var(--assembly-sidebar-w)] shrink-0 space-y-4'
+        }
+      >
         <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => onSelectProject(null)}
-              className="text-xs font-semibold text-red-600 dark:text-red-400 hover:underline"
+              className="text-xs font-semibold text-red-600 dark:text-red-400 hover:underline truncate"
             >
               ← All Projects
             </button>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 shrink-0">
               {editable ? (
                 <>
                   <button
@@ -2998,6 +3026,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                   Viewer
                 </span>
               )}
+              <CollapseSidebarButton onCollapse={sidebar.collapse} />
             </div>
           </div>
           <div className="space-y-1">
@@ -3296,6 +3325,17 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             </button>
           ) : null}
         </div>
+        {!sidebar.collapsed ? (
+          <AssemblySidebarResizeHandle
+            isDragging={sidebar.isDragging}
+            width={sidebar.width}
+            minWidth={sidebar.minWidth}
+            maxWidth={sidebar.maxWidth}
+            onPointerDown={sidebar.startResize}
+            onDoubleClick={sidebar.resetWidth}
+            onKeyDown={sidebar.handleResizeKeyDown}
+          />
+        ) : null}
       </aside>
 
       {/* Main Content Area */}
