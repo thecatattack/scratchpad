@@ -308,9 +308,9 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
     return (
       <div className="min-h-[calc(100vh-3.5rem)] flex items-center justify-center p-4">
         <form
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
-            if (!unlockSpending(passInput)) {
+            if (!(await unlockSpending(passInput))) {
               setPassError('Incorrect Spending Manager passkey.');
             }
           }}
@@ -566,17 +566,26 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
 
         <div className="pt-3 border-t border-zinc-100 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() =>
-                setDetailModal({ type: 'notes', part: p, canEdit: false })
-              }
-              title="View Notes"
-              className="min-h-[40px] px-2.5 inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-red-500 text-xs font-medium text-zinc-600 dark:text-zinc-300"
-            >
-              <StickyNote className="w-4 h-4" />
-              <span>Notes</span>
-            </button>
+            {(() => {
+              const hasNotes = Boolean(p.notes && p.notes.trim());
+              return (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDetailModal({ type: 'notes', part: p, canEdit: false })
+                  }
+                  title={hasNotes ? 'View Notes (notes attached)' : 'View Notes'}
+                  className={`min-h-[40px] px-2.5 inline-flex items-center gap-1.5 rounded-lg border hover:border-red-500 text-xs font-medium ${
+                    hasNotes
+                      ? 'border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                      : 'border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'
+                  }`}
+                >
+                  <StickyNote className="w-4 h-4" />
+                  <span>Notes</span>
+                </button>
+              );
+            })()}
             <button
               type="button"
               onClick={() =>

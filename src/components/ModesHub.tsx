@@ -41,17 +41,17 @@ export const ModesHub: React.FC<ModesHubProps> = ({ onSelectMode }) => {
     onSelectMode(mode);
   };
 
-  const handlePassSubmit = (e: React.FormEvent) => {
+  const handlePassSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (pendingGate === 'admin') {
-      if (unlockAdmin(passInput)) {
+      if (await unlockAdmin(passInput)) {
         setPendingGate(null);
         onSelectMode('admin');
       } else {
         setPassError('Invalid Admin passkey.');
       }
     } else if (pendingGate === 'spending') {
-      if (unlockSpending(passInput)) {
+      if (await unlockSpending(passInput)) {
         setPendingGate(null);
         onSelectMode('spending');
       } else {
@@ -107,7 +107,7 @@ export const ModesHub: React.FC<ModesHubProps> = ({ onSelectMode }) => {
       title: 'Admin Console',
       subtitle: 'Admin Passkey Required',
       description:
-        'Edit the shop machine roster, view Project editor passwords, and remove old team Projects and BOMs.',
+        'Edit the shop machine roster, manage Project editor passwords, and remove old team Projects and BOMs.',
       icon: <ShieldAlert className="w-6 h-6 text-red-500" />,
       locked: !adminUnlocked,
     },

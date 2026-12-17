@@ -548,7 +548,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     setEditProjMainBomName(getMainBomName(proj));
     setEditProjMainBomNumber(getMainBomNumber(proj));
     setEditProjMainBomDesc(proj.mainBomDescription || '');
-    setEditProjPassword(proj.editorPassword);
+    setEditProjPassword('');
     setEditProjCoverFile(null);
     setEditProjCoverPreview(proj.coverImageUrl || '');
     setEditProjRemoveCover(false);
@@ -556,7 +556,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
 
   const handleUpdateProject = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingProject || !editProjName.trim() || !editProjPassword.trim()) return;
+    if (!editingProject || !editProjName.trim()) return;
     const targetId = editingProject.id;
     const before = {
       name: editingProject.name,
@@ -564,7 +564,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       mainBomName: getMainBomName(editingProject),
       mainBomNumber: getMainBomNumber(editingProject),
       mainBomDescription: editingProject.mainBomDescription || '',
-      editorPassword: editingProject.editorPassword,
+      editorPasswordHash: editingProject.editorPasswordHash,
       coverImageUrl: editingProject.coverImageUrl || '',
     };
     const afterBase = {
@@ -573,22 +573,25 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       mainBomName: (editProjMainBomName.trim() || 'Main BOM').slice(0, 100),
       mainBomNumber: editProjMainBomNumber.trim().slice(0, 40),
       mainBomDescription: editProjMainBomDesc.trim().slice(0, 500),
-      editorPassword: editProjPassword.trim().slice(0, 64),
     };
     setSavingProjEdit(true);
     try {
-      const nextCoverUrl = await updateProject(targetId, {
+      const updatedRes = await updateProject(targetId, {
         name: editProjName,
         description: editProjDesc,
         mainBomName: editProjMainBomName,
         mainBomNumber: editProjMainBomNumber,
         mainBomDescription: editProjMainBomDesc,
-        editorPassword: editProjPassword,
+        ...(editProjPassword.trim() ? { editorPassword: editProjPassword } : {}),
         coverImageFile: editProjCoverFile,
         removeCoverImage: editProjRemoveCover,
         preserveStorage: true,
       });
-      const after = { ...afterBase, coverImageUrl: nextCoverUrl };
+      const after = {
+        ...afterBase,
+        coverImageUrl: updatedRes.coverImageUrl,
+        editorPasswordHash: updatedRes.editorPasswordHash,
+      };
       recordUndo('parts-manager', {
         label: `Edit project "${after.name}"`,
         undo: async () => {
@@ -598,7 +601,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             mainBomName: before.mainBomName,
             mainBomNumber: before.mainBomNumber,
             mainBomDescription: before.mainBomDescription,
-            editorPassword: before.editorPassword,
+            editorPasswordHash: before.editorPasswordHash,
             coverImageUrlOverride: before.coverImageUrl,
             preserveStorage: true,
             silent: true,
@@ -611,7 +614,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             mainBomName: after.mainBomName,
             mainBomNumber: after.mainBomNumber,
             mainBomDescription: after.mainBomDescription,
-            editorPassword: after.editorPassword,
+            editorPasswordHash: after.editorPasswordHash,
             coverImageUrlOverride: after.coverImageUrl,
             preserveStorage: true,
             silent: true,
@@ -1005,15 +1008,15 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
 
         <div className="space-y-1.5">
           <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-            Editor Password
+            New Editor Password (Optional)
           </label>
           <input
-            type="text"
-            required
+            type="password"
             maxLength={64}
+            autoComplete="new-password"
             value={editProjPassword}
             onChange={(e) => setEditProjPassword(e.target.value)}
-            placeholder="Shared with CAD leads to edit this Project"
+            placeholder="Leave blank to keep current password"
             className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
           />
         </div>
@@ -1307,10 +1310,10 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           maxWidth="sm"
         >
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
               if (!pwdTargetProject) return;
-              if (unlockProjectEditor(pwdTargetProject.id, pwdInput)) {
+              if (await unlockProjectEditor(pwdTargetProject.id, pwdInput)) {
                 const id = pwdTargetProject.id;
                 setPwdTargetProject(null);
                 onSelectProject(id);
@@ -1442,9 +1445,10 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                 Create Editor Password
               </label>
               <input
-                type="text"
+                type="password"
                 required
                 maxLength={64}
+                autoComplete="new-password"
                 value={newProjPassword}
                 onChange={(e) => setNewProjPassword(e.target.value)}
                 placeholder="Shared with CAD leads to edit this Project"
@@ -1893,8 +1897,14 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                                 canEdit: editable,
                               })
                             }
-                            title="Notes"
-                            className="p-1.5 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                            title={
+                              p.notes?.trim() ? 'Notes attached' : 'Notes'
+                            }
+                            className={`p-1.5 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 ${
+                              p.notes?.trim()
+                                ? 'text-amber-500'
+                                : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                            }`}
                           >
                             <StickyNote className="w-3.5 h-3.5" />
                           </button>
@@ -3329,8 +3339,12 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                         canEdit: editable,
                       })
                     }
-                    title="Notes"
-                    className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                    title={p.notes?.trim() ? 'Notes attached' : 'Notes'}
+                    className={`p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 ${
+                      p.notes?.trim()
+                        ? 'text-amber-500'
+                        : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                    }`}
                   >
                     <StickyNote className="w-4 h-4" />
                   </button>
@@ -3479,8 +3493,10 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                         canEdit: editable,
                       })
                     }
-                    title="Notes"
-                    className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
+                    title={p.notes?.trim() ? 'Notes attached' : 'Notes'}
+                    className={`p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 ${
+                      p.notes?.trim() ? 'text-amber-500' : 'text-zinc-500'
+                    }`}
                   >
                     <StickyNote className="w-4 h-4" />
                   </button>
@@ -3617,8 +3633,10 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                         canEdit: editable,
                       })
                     }
-                    title="Notes"
-                    className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
+                    title={p.notes?.trim() ? 'Notes attached' : 'Notes'}
+                    className={`p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 ${
+                      p.notes?.trim() ? 'text-amber-500' : 'text-zinc-500'
+                    }`}
                   >
                     <StickyNote className="w-4 h-4" />
                   </button>
@@ -3760,8 +3778,10 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                         canEdit: editable,
                       })
                     }
-                    title="Notes"
-                    className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
+                    title={p.notes?.trim() ? 'Notes attached' : 'Notes'}
+                    className={`p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 ${
+                      p.notes?.trim() ? 'text-amber-500' : 'text-zinc-500'
+                    }`}
                   >
                     <StickyNote className="w-4 h-4" />
                   </button>
@@ -3891,8 +3911,10 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                         canEdit: editable,
                       })
                     }
-                    title="Notes"
-                    className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
+                    title={p.notes?.trim() ? 'Notes attached' : 'Notes'}
+                    className={`p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 ${
+                      p.notes?.trim() ? 'text-amber-500' : 'text-zinc-500'
+                    }`}
                   >
                     <StickyNote className="w-4 h-4" />
                   </button>

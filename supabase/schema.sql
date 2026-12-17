@@ -148,10 +148,11 @@ create table if not exists public.user_preferences (
   updated_at timestamptz not null default now()
 );
 
--- 9. Per-user activity log
+-- 9. Per-user & team-wide activity log
 create table if not exists public.user_activity (
   id text primary key,
   uid uuid not null references auth.users(id) on delete cascade,
+  actor_name text not null default '',
   action text not null,
   target_type text not null,
   target_id text not null default '',
@@ -162,7 +163,11 @@ create table if not exists public.user_activity (
   created_at timestamptz not null default now()
 );
 
+alter table public.user_activity
+  add column if not exists actor_name text not null default '';
+
 create index if not exists idx_user_activity_uid_created on public.user_activity (uid, created_at desc);
+create index if not exists idx_user_activity_created on public.user_activity (created_at desc);
 
 -- 10. Atomic storage ledger RPC functions
 create or replace function public.record_team_storage_upload(
@@ -304,12 +309,20 @@ create policy "user_preferences_owner_all"
   using (auth.uid() = uid and public.is_verified_user())
   with check (auth.uid() = uid and public.is_verified_user());
 
--- User activity policies (strictly per-user)
+-- User activity policies (readable by verified team for Admin Console; write/delete strictly per-user)
 drop policy if exists "user_activity_owner_all" on public.user_activity;
-create policy "user_activity_owner_all"
-  on public.user_activity for all
-  using (auth.uid() = uid and public.is_verified_user())
+drop policy if exists "user_activity_verified_select" on public.user_activity;
+drop policy if exists "user_activity_owner_insert" on public.user_activity;
+drop policy if exists "user_activity_owner_delete" on public.user_activity;
+create policy "user_activity_verified_select"
+  on public.user_activity for select
+  using (public.is_verified_user());
+create policy "user_activity_owner_insert"
+  on public.user_activity for insert
   with check (auth.uid() = uid and public.is_verified_user());
+create policy "user_activity_owner_delete"
+  on public.user_activity for delete
+  using (auth.uid() = uid and public.is_verified_user());
 
 -- 12. Realtime replication setup
 alter table public.projects replica identity full;

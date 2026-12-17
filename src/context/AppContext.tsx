@@ -48,6 +48,12 @@ import {
   uploadTeamFile,
 } from '../supabase';
 import { getPartDrawingPdfs } from '../utils/bomAggregator';
+import {
+  hashPassword,
+  isHashedSecret,
+  normalizeSecretToHash,
+  verifySecret,
+} from '../utils/passkeyCrypto';
 
 export interface ToastMessage {
   id: string;
@@ -132,16 +138,17 @@ interface AppContextValue {
   sendPasswordReset: (email: string) => Promise<void>;
   updatePassword: (newPassword: string) => Promise<void>;
   signOutUser: () => Promise<void>;
-  unlockTeam: (passkey: string) => boolean;
-  unlockAdmin: (passkey: string) => boolean;
-  unlockSpending: (passkey: string) => boolean;
-  unlockProjectEditor: (projectId: string, password: string) => boolean;
+  unlockTeam: (passkey: string) => Promise<boolean>;
+  unlockAdmin: (passkey: string) => Promise<boolean>;
+  unlockSpending: (passkey: string) => Promise<boolean>;
+  unlockProjectEditor: (projectId: string, password: string) => Promise<boolean>;
   toggleDarkMode: () => void;
   saveUserPreferences: (
     nextPrefs: Partial<UserPreferences>,
     options?: { silent?: boolean; logChange?: boolean }
   ) => Promise<void>;
   fetchUserActivity: (maxEntries?: number) => Promise<UserActivityEntry[]>;
+  fetchAllActivity: (maxEntries?: number) => Promise<UserActivityEntry[]>;
   clearUserActivity: () => Promise<void>;
   registerProjectMetadata: (
     subs: Subassembly[],
@@ -174,14 +181,15 @@ interface AppContextValue {
       mainBomName?: string;
       mainBomNumber?: string;
       mainBomDescription?: string;
-      editorPassword: string;
+      editorPassword?: string;
+      editorPasswordHash?: string;
       coverImageFile?: File | null;
       removeCoverImage?: boolean;
       coverImageUrlOverride?: string;
       preserveStorage?: boolean;
       silent?: boolean;
     }
-  ) => Promise<string>;
+  ) => Promise<{ coverImageUrl: string; editorPasswordHash: string }>;
   updateMainBomMeta: (
     projectId: string,
     input: {
@@ -268,14 +276,19 @@ interface AppContextValue {
     options?: { silent?: boolean }
   ) => Promise<void>;
   saveModePasskeys: (
-    nextPasskeys: ModePasskeys,
+    nextPasskeys: {
+      teamPasskey?: string;
+      spendingPasskey?: string;
+      adminPasskey?: string;
+      hashesOverride?: ModePasskeys;
+    },
     options?: { silent?: boolean }
   ) => Promise<void>;
   updateProjectPassword: (
     projectId: string,
-    editorPassword: string,
-    options?: { silent?: boolean }
-  ) => Promise<void>;
+    nextPasswordOrHash: string,
+    options?: { silent?: boolean; isPreHashed?: boolean }
+  ) => Promise<string>;
   recalculateStorageUsage: () => Promise<void>;
 }
 
@@ -497,12 +510,15 @@ const LEGACY_PART_DEFAULT_FIELDS: Record<string, unknown> = {
   machinesUsed: [],
 };
 
-function mapProjectRow(row: Record<string, unknown>): Project {
+async function mapProjectRow(row: Record<string, unknown>): Promise<Project> {
   const rawPdfs = Array.isArray(row.main_bom_drawing_pdfs)
     ? row.main_bom_drawing_pdfs
         .map((f) => sanitizeStoredFileRefInternal(f, true))
         .filter((f): f is StoredFileRef => f !== null)
     : [];
+  const editorPasswordHash = await normalizeSecretToHash(
+    String(row.editor_password || '')
+  );
   return {
     id: String(row.id || ''),
     teamCode: 'FRC451',
@@ -513,7 +529,7 @@ function mapProjectRow(row: Record<string, unknown>): Project {
     mainBomDescription: String(row.main_bom_description || ''),
     mainBomDrawingPdfs: rawPdfs,
     coverImageUrl: String(row.cover_image_url || ''),
-    editorPassword: String(row.editor_password || ''),
+    editorPasswordHash,
     createdBy: String(row.created_by || ''),
     createdAt: row.created_at ?? null,
     updatedAt: row.updated_at ?? null,
@@ -677,6 +693,7 @@ function mapUserActivityRow(row: Record<string, unknown>): UserActivityEntry {
   return {
     id: String(row.id || ''),
     uid: String(row.uid || ''),
+    actorName: String(row.actor_name || ''),
     action: (row.action as UserActivityAction) || 'updated',
     targetType: (row.target_type as UserActivityTargetType) || 'part',
     targetId: String(row.target_id || ''),
@@ -1053,6 +1070,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     }) => {
       if (!user || !user.emailVerified) return;
       const activityId = makeId('act');
+      const actorName = getUserActorLabel(user);
       const resolvedProjectId = clampUtf8((entry.projectId || '').trim(), 128);
       const resolvedProjectName = clampUtf8(
         (
@@ -1064,21 +1082,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         ).trim(),
         120
       );
+      const baseRow = {
+        id: activityId,
+        uid: user.uid,
+        action: entry.action,
+        target_type: entry.targetType,
+        target_id: clampUtf8((entry.targetId || '').trim(), 128),
+        target_name: clampUtf8(entry.targetName.trim() || 'Item', 160),
+        project_id: resolvedProjectId,
+        project_name: resolvedProjectName,
+        summary: clampUtf8(entry.summary.trim() || 'Updated item', 240),
+        created_at: nowIso(),
+      };
       try {
-        const { error } = await supabase.from('user_activity').insert({
-          id: activityId,
-          uid: user.uid,
-          action: entry.action,
-          target_type: entry.targetType,
-          target_id: clampUtf8((entry.targetId || '').trim(), 128),
-          target_name: clampUtf8(entry.targetName.trim() || 'Item', 160),
-          project_id: resolvedProjectId,
-          project_name: resolvedProjectName,
-          summary: clampUtf8(entry.summary.trim() || 'Updated item', 240),
-          created_at: nowIso(),
-        });
+        const { error } = await supabase
+          .from('user_activity')
+          .insert({ ...baseRow, actor_name: actorName });
         if (error) {
-          console.warn('Activity log write skipped:', error.message);
+          const missingActorCol =
+            error.code === 'PGRST204' ||
+            error.code === '42703' ||
+            error.message.toLowerCase().includes('actor_name');
+          if (missingActorCol) {
+            const { error: retryErr } = await supabase
+              .from('user_activity')
+              .insert(baseRow);
+            if (retryErr) {
+              console.warn('Activity log write skipped:', retryErr.message);
+            }
+          } else {
+            console.warn('Activity log write skipped:', error.message);
+          }
         }
       } catch (err) {
         console.warn('Activity log write skipped:', err);
@@ -1191,6 +1225,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           OperationType.LIST,
           `user_activity/${user.uid}`
         );
+      }
+      return (data || []).map((row) =>
+        mapUserActivityRow(row as Record<string, unknown>)
+      );
+    },
+    [user]
+  );
+
+  const fetchAllActivity = useCallback(
+    async (maxEntries = 250): Promise<UserActivityEntry[]> => {
+      if (!user || !user.emailVerified) return [];
+      const boundedLimit = Math.min(500, Math.max(1, Math.floor(maxEntries)));
+      const { data, error } = await supabase
+        .from('user_activity')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(boundedLimit);
+
+      if (error) {
+        handleSupabaseError(error, OperationType.LIST, 'user_activity/all');
       }
       return (data || []).map((row) =>
         mapUserActivityRow(row as Record<string, unknown>)
@@ -1367,8 +1421,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       return;
     }
 
-    const list = (data || []).map((row) =>
-      mapProjectRow(row as Record<string, unknown>)
+    const list = await Promise.all(
+      (data || []).map((row) => mapProjectRow(row as Record<string, unknown>))
     );
     list.sort((a, b) => a.name.localeCompare(b.name));
     setProjects(list);
@@ -1459,24 +1513,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         });
     }
 
-    const passkeysData = byId.get('passkeys') as Partial<ModePasskeys> | undefined;
+    const passkeysData = byId.get('passkeys') as
+      | (Partial<ModePasskeys> & {
+          teamPasskey?: string;
+          spendingPasskey?: string;
+          adminPasskey?: string;
+        })
+      | undefined;
     if (passkeysData) {
+      const rawTeam =
+        typeof passkeysData.teamPasskeyHash === 'string' &&
+        passkeysData.teamPasskeyHash.trim()
+          ? passkeysData.teamPasskeyHash
+          : typeof passkeysData.teamPasskey === 'string' &&
+            passkeysData.teamPasskey.trim()
+          ? passkeysData.teamPasskey
+          : DEFAULT_MODE_PASSKEYS.teamPasskeyHash;
+      const rawSpending =
+        typeof passkeysData.spendingPasskeyHash === 'string' &&
+        passkeysData.spendingPasskeyHash.trim()
+          ? passkeysData.spendingPasskeyHash
+          : typeof passkeysData.spendingPasskey === 'string' &&
+            passkeysData.spendingPasskey.trim()
+          ? passkeysData.spendingPasskey
+          : DEFAULT_MODE_PASSKEYS.spendingPasskeyHash;
+      const rawAdmin =
+        typeof passkeysData.adminPasskeyHash === 'string' &&
+        passkeysData.adminPasskeyHash.trim()
+          ? passkeysData.adminPasskeyHash
+          : typeof passkeysData.adminPasskey === 'string' &&
+            passkeysData.adminPasskey.trim()
+          ? passkeysData.adminPasskey
+          : DEFAULT_MODE_PASSKEYS.adminPasskeyHash;
+
+      const [teamPasskeyHash, spendingPasskeyHash, adminPasskeyHash] =
+        await Promise.all([
+          normalizeSecretToHash(rawTeam),
+          normalizeSecretToHash(rawSpending),
+          normalizeSecretToHash(rawAdmin),
+        ]);
+
       setModePasskeys({
-        teamPasskey:
-          typeof passkeysData.teamPasskey === 'string' &&
-          passkeysData.teamPasskey.trim()
-            ? passkeysData.teamPasskey
-            : DEFAULT_MODE_PASSKEYS.teamPasskey,
-        spendingPasskey:
-          typeof passkeysData.spendingPasskey === 'string' &&
-          passkeysData.spendingPasskey.trim()
-            ? passkeysData.spendingPasskey
-            : DEFAULT_MODE_PASSKEYS.spendingPasskey,
-        adminPasskey:
-          typeof passkeysData.adminPasskey === 'string' &&
-          passkeysData.adminPasskey.trim()
-            ? passkeysData.adminPasskey
-            : DEFAULT_MODE_PASSKEYS.adminPasskey,
+        teamPasskeyHash,
+        spendingPasskeyHash,
+        adminPasskeyHash,
       });
     } else {
       void supabase
@@ -1661,46 +1741,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   }, []);
 
   const unlockTeam = useCallback(
-    (passkey: string) => {
-      if (passkey.trim() === modePasskeys.teamPasskey) {
+    async (passkey: string) => {
+      if (await verifySecret(passkey.trim(), modePasskeys.teamPasskeyHash)) {
         safeSessionSet('ca451_team_unlocked', 'true');
         setTeamUnlocked(true);
         return true;
       }
       return false;
     },
-    [modePasskeys.teamPasskey]
+    [modePasskeys.teamPasskeyHash]
   );
 
   const unlockAdmin = useCallback(
-    (passkey: string) => {
-      if (passkey.trim() === modePasskeys.adminPasskey) {
+    async (passkey: string) => {
+      if (await verifySecret(passkey.trim(), modePasskeys.adminPasskeyHash)) {
         safeSessionSet('ca451_admin_unlocked', 'true');
         setAdminUnlocked(true);
         return true;
       }
       return false;
     },
-    [modePasskeys.adminPasskey]
+    [modePasskeys.adminPasskeyHash]
   );
 
   const unlockSpending = useCallback(
-    (passkey: string) => {
-      if (passkey.trim() === modePasskeys.spendingPasskey) {
+    async (passkey: string) => {
+      if (await verifySecret(passkey.trim(), modePasskeys.spendingPasskeyHash)) {
         safeSessionSet('ca451_spending_unlocked', 'true');
         setSpendingUnlocked(true);
         return true;
       }
       return false;
     },
-    [modePasskeys.spendingPasskey]
+    [modePasskeys.spendingPasskeyHash]
   );
 
   const unlockProjectEditor = useCallback(
-    (projectId: string, password: string) => {
+    async (projectId: string, password: string) => {
       const target = projects.find((p) => p.id === projectId);
       if (!target) return false;
-      if (password === target.editorPassword) {
+      if (await verifySecret(password.trim(), target.editorPasswordHash)) {
         setUnlockedProjectIds((prev) => {
           const next = { ...prev, [projectId]: true };
           safeSessionSet('ca451_unlocked_projects', JSON.stringify(next));
@@ -1732,6 +1812,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       coverImageFile?: File | null;
     }) => {
       if (!user) throw new Error('Must be signed in.');
+      const cleanPlainPassword = clampUtf8(editorPassword.trim(), 64);
+      if (!cleanPlainPassword) {
+        throw new Error('Project editor password cannot be empty.');
+      }
+      const editorPasswordHash = await hashPassword(cleanPlainPassword);
       const projectId = makeId('proj');
       let coverImageUrl = '';
       if (coverImageFile) {
@@ -1755,7 +1840,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           main_bom_description: (mainBomDescription || '').trim().slice(0, 500),
           main_bom_drawing_pdfs: [],
           cover_image_url: coverImageUrl,
-          editor_password: editorPassword.trim().slice(0, 64),
+          editor_password: editorPasswordHash,
           created_by: user.uid,
           created_at: ts,
           updated_at: ts,
@@ -1772,7 +1857,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       if (data) {
-        const created = mapProjectRow(data as Record<string, unknown>);
+        const created = await mapProjectRow(data as Record<string, unknown>);
         setProjects((prev) => {
           const next = [...prev.filter((p) => p.id !== created.id), created];
           next.sort((a, b) => a.name.localeCompare(b.name));
@@ -1810,6 +1895,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         mainBomNumber,
         mainBomDescription,
         editorPassword,
+        editorPasswordHash: editorPasswordHashOverride,
         coverImageFile,
         removeCoverImage,
         coverImageUrlOverride,
@@ -1821,7 +1907,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         mainBomName?: string;
         mainBomNumber?: string;
         mainBomDescription?: string;
-        editorPassword: string;
+        editorPassword?: string;
+        editorPasswordHash?: string;
         coverImageFile?: File | null;
         removeCoverImage?: boolean;
         coverImageUrlOverride?: string;
@@ -1853,13 +1940,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         nextCoverImageUrl = '';
       }
 
+      let resolvedPasswordHash = existingProj?.editorPasswordHash || '';
+      if (editorPasswordHashOverride && isHashedSecret(editorPasswordHashOverride)) {
+        resolvedPasswordHash = editorPasswordHashOverride;
+      } else if (editorPassword !== undefined && editorPassword.trim()) {
+        const cleanPlain = clampUtf8(editorPassword.trim(), 64);
+        resolvedPasswordHash = await hashPassword(cleanPlain);
+      }
+
       const updatePayload: Record<string, unknown> = {
         name: name.trim().slice(0, 100),
         description: (description || '').trim().slice(0, 500),
         cover_image_url: nextCoverImageUrl,
-        editor_password: editorPassword.trim().slice(0, 64),
         updated_at: nowIso(),
       };
+      if (resolvedPasswordHash) {
+        updatePayload.editor_password = resolvedPasswordHash;
+      }
       if (mainBomName !== undefined) {
         updatePayload.main_bom_name =
           mainBomName.trim().slice(0, 100) || 'Main BOM';
@@ -1889,7 +1986,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       if (data) {
-        const updated = mapProjectRow(data as Record<string, unknown>);
+        const updated = await mapProjectRow(data as Record<string, unknown>);
+        resolvedPasswordHash = updated.editorPasswordHash;
         setProjects((prev) => {
           const next = prev.map((p) => (p.id === projectId ? updated : p));
           next.sort((a, b) => a.name.localeCompare(b.name));
@@ -1909,7 +2007,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           summary: 'Updated project details',
         });
       }
-      return nextCoverImageUrl;
+      return {
+        coverImageUrl: nextCoverImageUrl,
+        editorPasswordHash: resolvedPasswordHash,
+      };
     },
     [user, projects, pushToast, logUserActivity]
   );
@@ -1977,7 +2078,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       if (data) {
-        const updated = mapProjectRow(data as Record<string, unknown>);
+        const updated = await mapProjectRow(data as Record<string, unknown>);
         setProjects((prev) =>
           prev.map((p) => (p.id === projectId ? updated : p))
         );
@@ -2030,7 +2131,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           .eq('id', projectId)
           .maybeSingle();
         if (projRow) {
-          const projData = mapProjectRow(projRow as Record<string, unknown>);
+          const projData = await mapProjectRow(projRow as Record<string, unknown>);
           if (projData.coverImageUrl) {
             await deleteTeamFileByUrl(projData.coverImageUrl);
           }
@@ -2140,7 +2241,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       }
       if (!projRow) return null;
 
-      const project = mapProjectRow(projRow as Record<string, unknown>);
+      const project = await mapProjectRow(projRow as Record<string, unknown>);
 
       const { data: subRows, error: subsErr } = await supabase
         .from('subassemblies')
@@ -2391,6 +2492,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       if (!user) throw new Error('Must be signed in.');
       const { project, subassemblies, partsBySub } = snapshot;
       const ts = nowIso();
+      const restoredHash =
+        project.editorPasswordHash && isHashedSecret(project.editorPasswordHash)
+          ? project.editorPasswordHash
+          : await hashPassword('451');
       const { error: projErr } = await supabase.from('projects').upsert({
         id: project.id,
         team_code: 'FRC451',
@@ -2408,7 +2513,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           .map(sanitizeStoredFileRef)
           .filter((f): f is StoredFileRef => f !== null),
         cover_image_url: (project.coverImageUrl || '').slice(0, 2000),
-        editor_password: (project.editorPassword || '451').trim().slice(0, 64),
+        editor_password: restoredHash,
         created_by: user.uid,
         created_at: ts,
         updated_at: ts,
@@ -3253,19 +3358,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   );
 
   const saveModePasskeys = useCallback(
-    async (nextPasskeys: ModePasskeys, options?: { silent?: boolean }) => {
+    async (
+      nextPasskeys: {
+        teamPasskey?: string;
+        spendingPasskey?: string;
+        adminPasskey?: string;
+        hashesOverride?: ModePasskeys;
+      },
+      options?: { silent?: boolean }
+    ) => {
       if (!user) throw new Error('Must be signed in.');
-      const teamPasskey = clampUtf8(nextPasskeys.teamPasskey.trim(), 64);
-      const spendingPasskey = clampUtf8(nextPasskeys.spendingPasskey.trim(), 64);
-      const adminPasskey = clampUtf8(nextPasskeys.adminPasskey.trim(), 64);
-      if (!teamPasskey || !spendingPasskey || !adminPasskey) {
-        throw new Error('All mode passkeys must be at least 1 character.');
+      let cleanPasskeys: ModePasskeys;
+      if (nextPasskeys.hashesOverride) {
+        cleanPasskeys = { ...nextPasskeys.hashesOverride };
+      } else {
+        const teamPlain = clampUtf8((nextPasskeys.teamPasskey || '').trim(), 64);
+        const spendingPlain = clampUtf8(
+          (nextPasskeys.spendingPasskey || '').trim(),
+          64
+        );
+        const adminPlain = clampUtf8(
+          (nextPasskeys.adminPasskey || '').trim(),
+          64
+        );
+        if (!teamPlain && !spendingPlain && !adminPlain) {
+          throw new Error('Enter at least one passkey to update.');
+        }
+        const [teamPasskeyHash, spendingPasskeyHash, adminPasskeyHash] =
+          await Promise.all([
+            teamPlain
+              ? hashPassword(teamPlain)
+              : Promise.resolve(modePasskeys.teamPasskeyHash),
+            spendingPlain
+              ? hashPassword(spendingPlain)
+              : Promise.resolve(modePasskeys.spendingPasskeyHash),
+            adminPlain
+              ? hashPassword(adminPlain)
+              : Promise.resolve(modePasskeys.adminPasskeyHash),
+          ]);
+        cleanPasskeys = {
+          teamPasskeyHash,
+          spendingPasskeyHash,
+          adminPasskeyHash,
+        };
       }
-      const cleanPasskeys: ModePasskeys = {
-        teamPasskey,
-        spendingPasskey,
-        adminPasskey,
-      };
       const { error } = await supabase.from('settings').upsert({
         id: 'passkeys',
         team_code: 'FRC451',
@@ -3288,26 +3424,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         });
       }
     },
-    [user, pushToast, logUserActivity]
+    [
+      user,
+      modePasskeys.teamPasskeyHash,
+      modePasskeys.spendingPasskeyHash,
+      modePasskeys.adminPasskeyHash,
+      pushToast,
+      logUserActivity,
+    ]
   );
 
   const updateProjectPassword = useCallback(
     async (
       projectId: string,
-      editorPassword: string,
-      options?: { silent?: boolean }
-    ) => {
+      nextPasswordOrHash: string,
+      options?: { silent?: boolean; isPreHashed?: boolean }
+    ): Promise<string> => {
       if (!user) throw new Error('Must be signed in.');
-      const cleanPassword = clampUtf8(editorPassword.trim(), 64);
-      if (!cleanPassword) {
-        throw new Error('Project editor password cannot be empty.');
+      let nextHash = '';
+      if (options?.isPreHashed && isHashedSecret(nextPasswordOrHash)) {
+        nextHash = nextPasswordOrHash;
+      } else {
+        const cleanPlain = clampUtf8(nextPasswordOrHash.trim(), 64);
+        if (!cleanPlain) {
+          throw new Error('Project editor password cannot be empty.');
+        }
+        nextHash = await hashPassword(cleanPlain);
       }
       const projName =
         projectsRef.current.find((p) => p.id === projectId)?.name || projectId;
       const { error } = await supabase
         .from('projects')
         .update({
-          editor_password: cleanPassword,
+          editor_password: nextHash,
           updated_at: nowIso(),
         })
         .eq('id', projectId);
@@ -3322,7 +3471,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
 
       setProjects((prev) =>
         prev.map((p) =>
-          p.id === projectId ? { ...p, editorPassword: cleanPassword } : p
+          p.id === projectId ? { ...p, editorPasswordHash: nextHash } : p
         )
       );
 
@@ -3338,6 +3487,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           summary: 'Updated project editor password',
         });
       }
+      return nextHash;
     },
     [user, pushToast, logUserActivity]
   );
@@ -3494,6 +3644,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         toggleDarkMode,
         saveUserPreferences,
         fetchUserActivity,
+        fetchAllActivity,
         clearUserActivity,
         registerProjectMetadata,
         subscribeProjectRefresh,

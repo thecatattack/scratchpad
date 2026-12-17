@@ -1,11 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   ArrowDown,
   ArrowUp,
   Check,
-  Copy,
-  Eye,
-  EyeOff,
   HardDrive,
   KeyRound,
   Layers,
@@ -15,8 +13,10 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Search,
   ShieldCheck,
   Trash2,
+  User as UserIcon,
   Wrench,
   X,
 } from 'lucide-react';
@@ -29,8 +29,13 @@ import {
   MAX_TOTAL_STORAGE_BYTES,
   ModePasskeys,
   Project,
+  UserActivityAction,
+  UserActivityEntry,
+  UserActivityTargetType,
 } from '../types';
-import { formatFileSize, getCurrentMonthKey } from '../supabase';
+import { formatFileSize } from '../supabase';
+import { formatTimestamp } from '../utils/dateFormat';
+import { hashPassword } from '../utils/passkeyCrypto';
 import { Modal } from './ui/Modal';
 import { UndoRedoButtons } from './ui/UndoRedoButtons';
 
@@ -74,6 +79,42 @@ const CATALOG_TABS: Array<{
   },
 ];
 
+const ACTIVITY_ACTION_LABEL: Record<UserActivityAction, string> = {
+  created: 'Created',
+  updated: 'Updated',
+  requested: 'Requested',
+  deleted: 'Deleted',
+  restored: 'Restored',
+  settings: 'Settings',
+};
+
+const ACTIVITY_ACTION_COLOR: Record<UserActivityAction, string> = {
+  created: 'text-emerald-600 dark:text-emerald-400',
+  updated: 'text-sky-600 dark:text-sky-400',
+  requested: 'text-amber-600 dark:text-amber-400',
+  deleted: 'text-red-600 dark:text-red-400',
+  restored: 'text-violet-600 dark:text-violet-400',
+  settings: 'text-zinc-600 dark:text-zinc-300',
+};
+
+const ACTIVITY_TARGET_LABEL: Record<UserActivityTargetType, string> = {
+  part: 'Part',
+  subassembly: 'Subassembly',
+  project: 'Project',
+  settings: 'Shop Settings',
+  preferences: 'Preferences',
+};
+
+function getActivityActorLabel(entry: UserActivityEntry): string {
+  if (entry.actorName && entry.actorName.trim()) {
+    return entry.actorName.trim();
+  }
+  if (entry.uid && entry.uid.trim()) {
+    return `Member (${entry.uid.trim().slice(0, 8)})`;
+  }
+  return 'Team Member';
+}
+
 function reorderArray(items: string[], fromIndex: number, toIndex: number): string[] {
   if (
     fromIndex < 0 ||
@@ -107,6 +148,7 @@ export const AdminView: React.FC = () => {
     saveModePasskeys,
     storageUsage,
     recalculateStorageUsage,
+    fetchAllActivity,
     recordUndo,
     pushToast,
   } = useApp();
@@ -114,14 +156,15 @@ export const AdminView: React.FC = () => {
   const [passInput, setPassInput] = useState('');
   const [passError, setPassError] = useState('');
 
-  // Mode Passwords editor state
-  const [passkeyDrafts, setPasskeyDrafts] = useState<ModePasskeys>(modePasskeys);
-  const [revealedModePasskeys, setRevealedModePasskeys] = useState<
-    Record<keyof ModePasskeys, boolean>
-  >({
-    teamPasskey: false,
-    spendingPasskey: false,
-    adminPasskey: false,
+  // Mode Passwords editor state (blank inputs, never prefilled with plaintext)
+  const [passkeyDrafts, setPasskeyDrafts] = useState<{
+    teamPasskey: string;
+    spendingPasskey: string;
+    adminPasskey: string;
+  }>({
+    teamPasskey: '',
+    spendingPasskey: '',
+    adminPasskey: '',
   });
   const [passkeyFormError, setPasskeyFormError] = useState('');
 
@@ -132,25 +175,146 @@ export const AdminView: React.FC = () => {
   const [newCatalogItem, setNewCatalogItem] = useState('');
 
   // Project editor passwords state
-  const [revealedPasswords, setRevealedPasswords] = useState<
-    Record<string, boolean>
-  >({});
   const [editingProjId, setEditingProjId] = useState<string | null>(null);
   const [editingProjPassword, setEditingProjPassword] = useState('');
   const [confirmProject, setConfirmProject] = useState<Project | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // Admin App Activity Log state
+  const [activityEntries, setActivityEntries] = useState<UserActivityEntry[]>([]);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityError, setActivityError] = useState('');
+  const [activitySearch, setActivitySearch] = useState('');
+  const [activityActorFilter, setActivityActorFilter] = useState<string>('ALL');
+  const [activityActionFilter, setActivityActionFilter] = useState<
+    'ALL' | UserActivityAction
+  >('ALL');
+  const [activityTargetFilter, setActivityTargetFilter] = useState<
+    'ALL' | UserActivityTargetType
+  >('ALL');
+  const [activityProjectFilter, setActivityProjectFilter] =
+    useState<string>('ALL');
+
+  const loadActivityLog = useCallback(async () => {
+    setActivityLoading(true);
+    setActivityError('');
+    try {
+      const list = await fetchAllActivity(250);
+      setActivityEntries(list);
+    } catch (err) {
+      setActivityError(
+        err instanceof Error ? err.message : 'Unable to load app activity log.'
+      );
+    } finally {
+      setActivityLoading(false);
+    }
+  }, [fetchAllActivity]);
+
   useEffect(() => {
-    setPasskeyDrafts(modePasskeys);
-  }, [modePasskeys]);
+    if (!adminUnlocked) return;
+    void loadActivityLog();
+  }, [adminUnlocked, loadActivityLog]);
+
+  const activityActorOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of activityEntries) {
+      const key = entry.uid || getActivityActorLabel(entry);
+      const label = getActivityActorLabel(entry);
+      if (!map.has(key) || (entry.actorName && entry.actorName.trim())) {
+        map.set(key, label);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([value, label]) => ({ value, label }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [activityEntries]);
+
+  const activityProjectOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of activityEntries) {
+      if (entry.projectId || entry.projectName) {
+        const key = entry.projectId || entry.projectName;
+        const label =
+          entry.projectName ||
+          projects.find((p) => p.id === entry.projectId)?.name ||
+          entry.projectId;
+        if (!map.has(key)) map.set(key, label);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([value, label]) => ({ value, label }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [activityEntries, projects]);
+
+  const filteredActivityEntries = useMemo(() => {
+    const q = activitySearch.trim().toLowerCase();
+    return activityEntries.filter((entry) => {
+      if (activityActorFilter !== 'ALL') {
+        const actorKey = entry.uid || getActivityActorLabel(entry);
+        if (actorKey !== activityActorFilter) return false;
+      }
+      if (
+        activityActionFilter !== 'ALL' &&
+        entry.action !== activityActionFilter
+      ) {
+        return false;
+      }
+      if (
+        activityTargetFilter !== 'ALL' &&
+        entry.targetType !== activityTargetFilter
+      ) {
+        return false;
+      }
+      if (activityProjectFilter !== 'ALL') {
+        if (activityProjectFilter === '__global__') {
+          if (entry.projectId || entry.projectName) return false;
+        } else {
+          const projKey = entry.projectId || entry.projectName;
+          if (projKey !== activityProjectFilter) return false;
+        }
+      }
+      if (!q) return true;
+      const actor = getActivityActorLabel(entry).toLowerCase();
+      return (
+        entry.targetName.toLowerCase().includes(q) ||
+        entry.summary.toLowerCase().includes(q) ||
+        entry.projectName.toLowerCase().includes(q) ||
+        actor.includes(q) ||
+        entry.action.toLowerCase().includes(q) ||
+        entry.targetType.toLowerCase().includes(q)
+      );
+    });
+  }, [
+    activityEntries,
+    activitySearch,
+    activityActorFilter,
+    activityActionFilter,
+    activityTargetFilter,
+    activityProjectFilter,
+  ]);
+
+  const hasActivityFilters =
+    activitySearch.trim() !== '' ||
+    activityActorFilter !== 'ALL' ||
+    activityActionFilter !== 'ALL' ||
+    activityTargetFilter !== 'ALL' ||
+    activityProjectFilter !== 'ALL';
+
+  const clearActivityFilters = () => {
+    setActivitySearch('');
+    setActivityActorFilter('ALL');
+    setActivityActionFilter('ALL');
+    setActivityTargetFilter('ALL');
+    setActivityProjectFilter('ALL');
+  };
 
   if (!adminUnlocked) {
     return (
       <div className="min-h-[calc(100vh-3.5rem)] flex items-center justify-center p-4">
         <form
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
-            if (!unlockAdmin(passInput)) {
+            if (!(await unlockAdmin(passInput))) {
               setPassError('Incorrect Admin passkey.');
             }
           }}
@@ -162,7 +326,7 @@ export const AdminView: React.FC = () => {
           </div>
           <p className="text-xs text-zinc-500">
             Enter the Admin passkey to manage workspace passwords, shop
-            machines, materials, vendors, outsourcers, or Projects.
+            machines, materials, vendors, outsourcers, activity logs, or Projects.
           </p>
           <input
             type="password"
@@ -190,34 +354,46 @@ export const AdminView: React.FC = () => {
   }
 
   const passkeysDirty =
-    passkeyDrafts.teamPasskey.trim() !== modePasskeys.teamPasskey ||
-    passkeyDrafts.spendingPasskey.trim() !== modePasskeys.spendingPasskey ||
-    passkeyDrafts.adminPasskey.trim() !== modePasskeys.adminPasskey;
+    passkeyDrafts.teamPasskey.trim() !== '' ||
+    passkeyDrafts.spendingPasskey.trim() !== '' ||
+    passkeyDrafts.adminPasskey.trim() !== '';
 
   const handleSaveModePasskeys = async (e: React.FormEvent) => {
     e.preventDefault();
     setPasskeyFormError('');
-    if (
-      !passkeyDrafts.teamPasskey.trim() ||
-      !passkeyDrafts.spendingPasskey.trim() ||
-      !passkeyDrafts.adminPasskey.trim()
-    ) {
-      setPasskeyFormError('All three mode passkeys are required.');
+    const teamPlain = passkeyDrafts.teamPasskey.trim().slice(0, 64);
+    const spendingPlain = passkeyDrafts.spendingPasskey.trim().slice(0, 64);
+    const adminPlain = passkeyDrafts.adminPasskey.trim().slice(0, 64);
+    if (!teamPlain && !spendingPlain && !adminPlain) {
+      setPasskeyFormError('Enter at least one new passkey to save.');
       return;
     }
-    const prevPasskeys: ModePasskeys = { ...modePasskeys };
-    const nextPasskeys: ModePasskeys = {
-      teamPasskey: passkeyDrafts.teamPasskey.trim().slice(0, 64),
-      spendingPasskey: passkeyDrafts.spendingPasskey.trim().slice(0, 64),
-      adminPasskey: passkeyDrafts.adminPasskey.trim().slice(0, 64),
-    };
+    const prevHashes: ModePasskeys = { ...modePasskeys };
     setBusy(true);
     try {
-      await saveModePasskeys(nextPasskeys);
+      const nextHashes: ModePasskeys = {
+        teamPasskeyHash: teamPlain
+          ? await hashPassword(teamPlain)
+          : prevHashes.teamPasskeyHash,
+        spendingPasskeyHash: spendingPlain
+          ? await hashPassword(spendingPlain)
+          : prevHashes.spendingPasskeyHash,
+        adminPasskeyHash: adminPlain
+          ? await hashPassword(adminPlain)
+          : prevHashes.adminPasskeyHash,
+      };
+      await saveModePasskeys({ hashesOverride: nextHashes });
+      setPasskeyDrafts({
+        teamPasskey: '',
+        spendingPasskey: '',
+        adminPasskey: '',
+      });
       recordUndo('admin', {
         label: 'Update workspace mode passkeys',
-        undo: () => saveModePasskeys(prevPasskeys, { silent: true }),
-        redo: () => saveModePasskeys(nextPasskeys, { silent: true }),
+        undo: () =>
+          saveModePasskeys({ hashesOverride: prevHashes }, { silent: true }),
+        redo: () =>
+          saveModePasskeys({ hashesOverride: nextHashes }, { silent: true }),
       });
     } catch (err) {
       setPasskeyFormError(
@@ -230,15 +406,22 @@ export const AdminView: React.FC = () => {
 
   const handleResetModePasskeys = async () => {
     setPasskeyFormError('');
-    const prevPasskeys: ModePasskeys = { ...modePasskeys };
-    const nextPasskeys: ModePasskeys = { ...DEFAULT_MODE_PASSKEYS };
+    const prevHashes: ModePasskeys = { ...modePasskeys };
+    const nextHashes: ModePasskeys = { ...DEFAULT_MODE_PASSKEYS };
     setBusy(true);
     try {
-      await saveModePasskeys(nextPasskeys);
+      await saveModePasskeys({ hashesOverride: nextHashes });
+      setPasskeyDrafts({
+        teamPasskey: '',
+        spendingPasskey: '',
+        adminPasskey: '',
+      });
       recordUndo('admin', {
         label: 'Reset mode passkeys to defaults',
-        undo: () => saveModePasskeys(prevPasskeys, { silent: true }),
-        redo: () => saveModePasskeys(nextPasskeys, { silent: true }),
+        undo: () =>
+          saveModePasskeys({ hashesOverride: prevHashes }, { silent: true }),
+        redo: () =>
+          saveModePasskeys({ hashesOverride: nextHashes }, { silent: true }),
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to reset passkeys.';
@@ -442,20 +625,28 @@ export const AdminView: React.FC = () => {
       return;
     }
     const targetProj = projects.find((p) => p.id === projectId);
-    const prevPassword = targetProj?.editorPassword || '';
+    const prevHash = targetProj?.editorPasswordHash || '';
     const projName = targetProj?.name || 'project';
     setBusy(true);
     try {
-      await updateProjectPassword(projectId, trimmed);
+      const nextHash = await updateProjectPassword(projectId, trimmed);
       setEditingProjId(null);
       setEditingProjPassword('');
-      if (prevPassword) {
+      if (prevHash) {
         recordUndo('admin', {
           label: `Change password for "${projName}"`,
-          undo: () =>
-            updateProjectPassword(projectId, prevPassword, { silent: true }),
-          redo: () =>
-            updateProjectPassword(projectId, trimmed, { silent: true }),
+          undo: async () => {
+            await updateProjectPassword(projectId, prevHash, {
+              silent: true,
+              isPreHashed: true,
+            });
+          },
+          redo: async () => {
+            await updateProjectPassword(projectId, nextHash, {
+              silent: true,
+              isPreHashed: true,
+            });
+          },
         });
       }
     } catch (err) {
@@ -474,8 +665,8 @@ export const AdminView: React.FC = () => {
           </h1>
           <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-0.5">
             Manage mode passkeys, reorder shop machines, customize materials,
-            vendors &amp; outsourcers, inspect or update Project passwords, and
-            monitor Supabase storage caps.
+            vendors &amp; outsourcers, update Project passwords, review team
+            activity logs, and monitor Supabase storage limits.
           </p>
         </div>
         <UndoRedoButtons scope="admin" />
@@ -488,11 +679,6 @@ export const AdminView: React.FC = () => {
           100,
           Math.round((bytesUsed / MAX_TOTAL_STORAGE_BYTES) * 100)
         );
-        const currentMonth = getCurrentMonthKey();
-        const monthlyUploads =
-          storageUsage?.monthKey === currentMonth
-            ? storageUsage.monthlyUploadsCount || 0
-            : 0;
 
         return (
           <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] p-5 space-y-4">
@@ -505,8 +691,8 @@ export const AdminView: React.FC = () => {
                   </h2>
                   <p className="text-xs text-zinc-500">
                     Automatic caps track your team against Supabase Free plan
-                    limits (1 GB total storage, 50 MB max per file, unlimited
-                    monthly uploads) and auto-compress uploaded images.
+                    limits (1 GB total storage, 50 MB max per file) and
+                    auto-compress uploaded images.
                   </p>
                 </div>
               </div>
@@ -533,47 +719,27 @@ export const AdminView: React.FC = () => {
               </button>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="p-4 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="inline-flex items-center gap-1.5 font-semibold">
-                    <HardDrive className="w-3.5 h-3.5 text-red-500" />
-                    <span>Stored Files Safety Cap</span>
-                  </span>
-                  <span className="font-mono-tabular font-semibold">
-                    {formatFileSize(bytesUsed)} / 1 GB
-                  </span>
-                </div>
-                <div className="h-2 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
-                  <div
-                    className={`h-full transition-all ${
-                      pctBytes > 85 ? 'bg-red-600' : 'bg-emerald-500'
-                    }`}
-                    style={{ width: `${pctBytes}%` }}
-                  />
-                </div>
-                <div className="text-[11px] text-zinc-500 font-mono-tabular">
-                  {storageUsage?.fileCount || 0} tracked files · 1 GB Supabase
-                  Free plan storage limit · 50 MB max per file
-                </div>
+            <div className="p-4 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="inline-flex items-center gap-1.5 font-semibold">
+                  <HardDrive className="w-3.5 h-3.5 text-red-500" />
+                  <span>Stored Files Safety Cap</span>
+                </span>
+                <span className="font-mono-tabular font-semibold">
+                  {formatFileSize(bytesUsed)} / 1 GB
+                </span>
               </div>
-
-              <div className="p-4 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold">
-                    Monthly Upload Cap ({currentMonth})
-                  </span>
-                  <span className="font-mono-tabular font-semibold text-emerald-600 dark:text-emerald-400">
-                    {monthlyUploads.toLocaleString()} / Unlimited
-                  </span>
-                </div>
-                <div className="h-2 rounded-full bg-emerald-500/20 overflow-hidden">
-                  <div className="h-full w-full bg-emerald-500/45" />
-                </div>
-                <div className="text-[11px] text-zinc-500 font-mono-tabular">
-                  Unlimited upload requests on Supabase Free plan · 5 GB
-                  uncached + 5 GB cached egress/mo
-                </div>
+              <div className="h-2 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
+                <div
+                  className={`h-full transition-all ${
+                    pctBytes > 85 ? 'bg-red-600' : 'bg-emerald-500'
+                  }`}
+                  style={{ width: `${pctBytes}%` }}
+                />
+              </div>
+              <div className="text-[11px] text-zinc-500 font-mono-tabular">
+                {storageUsage?.fileCount || 0} tracked files · 1 GB Supabase
+                Free plan storage limit · 50 MB max per file
               </div>
             </div>
           </section>
@@ -589,9 +755,9 @@ export const AdminView: React.FC = () => {
               <div>
                 <h2 className="text-lg font-bold">Workspace Mode Passwords</h2>
                 <p className="text-xs text-zinc-500">
-                  Update the passkeys required for Team Gate, Spending Manager,
-                  and Admin Console. Changes sync immediately across all team
-                  devices.
+                  Set new passkeys for Team Gate, Spending Manager, or Admin
+                  Console. Existing passkeys are stored hashed and never shown
+                  in plain text.
                 </p>
               </div>
             </div>
@@ -637,7 +803,6 @@ export const AdminView: React.FC = () => {
                 },
               ] as const
             ).map((item) => {
-              const shown = revealedModePasskeys[item.key];
               const value = passkeyDrafts[item.key];
               return (
                 <div
@@ -645,60 +810,37 @@ export const AdminView: React.FC = () => {
                   className="p-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] space-y-2"
                 >
                   <div>
-                    <label
-                      htmlFor={`mode-pass-${item.key}`}
-                      className="block text-xs font-semibold text-zinc-900 dark:text-zinc-100"
-                    >
-                      {item.label}
-                    </label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor={`mode-pass-${item.key}`}
+                        className="block text-xs font-semibold text-zinc-900 dark:text-zinc-100"
+                      >
+                        {item.label}
+                      </label>
+                      <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+                        Protected
+                      </span>
+                    </div>
                     <p className="text-[11px] text-zinc-500 mt-0.5">
                       {item.hint}
                     </p>
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      id={`mode-pass-${item.key}`}
-                      type={shown ? 'text' : 'password'}
-                      maxLength={64}
-                      value={value}
-                      onChange={(e) => {
-                        setPasskeyDrafts((prev) => ({
-                          ...prev,
-                          [item.key]: e.target.value,
-                        }));
-                        setPasskeyFormError('');
-                      }}
-                      className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#131317] text-xs font-mono-tabular"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setRevealedModePasskeys((prev) => ({
-                          ...prev,
-                          [item.key]: !prev[item.key],
-                        }))
-                      }
-                      title={shown ? 'Hide password' : 'Show password'}
-                      className="p-2 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-zinc-600 dark:text-zinc-300 bg-white dark:bg-[#131317]"
-                    >
-                      {shown ? (
-                        <EyeOff className="w-3.5 h-3.5" />
-                      ) : (
-                        <Eye className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void navigator.clipboard.writeText(value);
-                        pushToast('info', `${item.label} copied.`);
-                      }}
-                      title="Copy password"
-                      className="p-2 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-zinc-600 dark:text-zinc-300 bg-white dark:bg-[#131317]"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                  <input
+                    id={`mode-pass-${item.key}`}
+                    type="password"
+                    maxLength={64}
+                    autoComplete="new-password"
+                    placeholder="Leave blank to keep current"
+                    value={value}
+                    onChange={(e) => {
+                      setPasskeyDrafts((prev) => ({
+                        ...prev,
+                        [item.key]: e.target.value,
+                      }));
+                      setPasskeyFormError('');
+                    }}
+                    className="w-full px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#131317] text-xs font-mono-tabular"
+                  />
                 </div>
               );
             })}
@@ -941,9 +1083,15 @@ export const AdminView: React.FC = () => {
 
       {/* Team Projects & Editor Passwords */}
       <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] p-5 space-y-4">
-        <h2 className="text-lg font-bold">
-          Team Projects &amp; Editor Passwords ({projects.length})
-        </h2>
+        <div>
+          <h2 className="text-lg font-bold">
+            Team Projects &amp; Editor Passwords ({projects.length})
+          </h2>
+          <p className="text-xs text-zinc-500 mt-0.5">
+            Project editor passwords are stored hashed. Use the edit button to
+            assign a new editor password.
+          </p>
+        </div>
 
         {projects.length === 0 ? (
           <p className="text-sm text-zinc-500 py-8 text-center">
@@ -952,7 +1100,6 @@ export const AdminView: React.FC = () => {
         ) : (
           <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
             {projects.map((proj) => {
-              const shown = Boolean(revealedPasswords[proj.id]);
               const isEditing = editingProjId === proj.id;
               return (
                 <div
@@ -966,8 +1113,10 @@ export const AdminView: React.FC = () => {
                     {isEditing ? (
                       <div className="mt-1.5 flex items-center gap-1.5 max-w-sm">
                         <input
-                          type="text"
+                          type="password"
                           maxLength={64}
+                          autoComplete="new-password"
+                          autoFocus
                           value={editingProjPassword}
                           onChange={(e) =>
                             setEditingProjPassword(e.target.value)
@@ -1000,10 +1149,10 @@ export const AdminView: React.FC = () => {
                         </button>
                       </div>
                     ) : (
-                      <div className="text-xs font-mono-tabular text-zinc-500 mt-0.5">
-                        Password:{' '}
-                        <span className="text-zinc-900 dark:text-zinc-200 font-semibold">
-                          {shown ? proj.editorPassword : '••••••••'}
+                      <div className="text-xs text-zinc-500 mt-0.5">
+                        Editor Password:{' '}
+                        <span className="font-medium text-emerald-600 dark:text-emerald-400">
+                          {proj.editorPasswordHash ? 'Protected (hashed)' : 'Not set'}
                         </span>
                       </div>
                     )}
@@ -1012,39 +1161,11 @@ export const AdminView: React.FC = () => {
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() =>
-                        setRevealedPasswords((prev) => ({
-                          ...prev,
-                          [proj.id]: !prev[proj.id],
-                        }))
-                      }
-                      title={shown ? 'Hide password' : 'Show password'}
-                      className="p-2 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-zinc-600 dark:text-zinc-300"
-                    >
-                      {shown ? (
-                        <EyeOff className="w-4 h-4" />
-                      ) : (
-                        <Eye className="w-4 h-4" />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void navigator.clipboard.writeText(proj.editorPassword);
-                        pushToast('info', 'Editor password copied.');
-                      }}
-                      title="Copy password"
-                      className="p-2 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-zinc-600 dark:text-zinc-300"
-                    >
-                      <Copy className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
                       onClick={() => {
                         setEditingProjId(proj.id);
-                        setEditingProjPassword(proj.editorPassword);
+                        setEditingProjPassword('');
                       }}
-                      title="Edit project editor password"
+                      title="Change project editor password"
                       className="p-2 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-zinc-600 dark:text-zinc-300"
                     >
                       <Pencil className="w-4 h-4" />
@@ -1061,6 +1182,204 @@ export const AdminView: React.FC = () => {
                 </div>
               );
             })}
+          </div>
+        )}
+      </section>
+
+      {/* App-Wide Activity Log */}
+      <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Activity className="w-4 h-4 text-red-500" />
+            <div>
+              <h2 className="text-lg font-bold">
+                App Activity Log ({filteredActivityEntries.length}
+                {hasActivityFilters ? ` of ${activityEntries.length}` : ''})
+              </h2>
+              <p className="text-xs text-zinc-500">
+                Audit team edits, requests, deletions, and configuration updates
+                across Scratchpad.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={activityLoading}
+            onClick={() => void loadActivityLog()}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 text-xs font-semibold hover:border-zinc-400 disabled:opacity-50"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${activityLoading ? 'animate-spin' : ''}`}
+            />
+            <span>Refresh</span>
+          </button>
+        </div>
+
+        {/* Search bar + Dropdown Filters */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative flex-1 min-w-[220px]">
+            <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={activitySearch}
+              onChange={(e) => setActivitySearch(e.target.value)}
+              placeholder="Search part, project, member, or summary..."
+              className="w-full pl-9 pr-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] text-xs"
+            />
+          </div>
+
+          <select
+            aria-label="Filter activity by member"
+            value={activityActorFilter}
+            onChange={(e) => setActivityActorFilter(e.target.value)}
+            className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] text-xs font-medium"
+          >
+            <option value="ALL">All Members</option>
+            {activityActorOptions.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter activity by action"
+            value={activityActionFilter}
+            onChange={(e) =>
+              setActivityActionFilter(
+                e.target.value as 'ALL' | UserActivityAction
+              )
+            }
+            className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] text-xs font-medium"
+          >
+            <option value="ALL">All Actions</option>
+            <option value="created">Created</option>
+            <option value="updated">Updated</option>
+            <option value="requested">Requested</option>
+            <option value="deleted">Deleted</option>
+            <option value="restored">Restored</option>
+            <option value="settings">Settings</option>
+          </select>
+
+          <select
+            aria-label="Filter activity by category"
+            value={activityTargetFilter}
+            onChange={(e) =>
+              setActivityTargetFilter(
+                e.target.value as 'ALL' | UserActivityTargetType
+              )
+            }
+            className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] text-xs font-medium"
+          >
+            <option value="ALL">All Categories</option>
+            <option value="part">Part</option>
+            <option value="subassembly">Subassembly</option>
+            <option value="project">Project</option>
+            <option value="settings">Shop Settings</option>
+            <option value="preferences">Preferences</option>
+          </select>
+
+          <select
+            aria-label="Filter activity by project"
+            value={activityProjectFilter}
+            onChange={(e) => setActivityProjectFilter(e.target.value)}
+            className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] text-xs font-medium"
+          >
+            <option value="ALL">All Projects</option>
+            <option value="__global__">Workspace / Global</option>
+            {activityProjectOptions.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          {hasActivityFilters ? (
+            <button
+              type="button"
+              onClick={clearActivityFilters}
+              className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] text-xs font-semibold text-red-600 dark:text-red-400 hover:border-red-500 transition-colors whitespace-nowrap"
+            >
+              Clear Filters
+            </button>
+          ) : null}
+        </div>
+
+        {activityError ? (
+          <div className="p-3 rounded-lg border border-red-500/30 bg-red-500/10 text-xs text-red-600 dark:text-red-400">
+            {activityError}
+          </div>
+        ) : activityLoading && activityEntries.length === 0 ? (
+          <div className="space-y-2">
+            {[1, 2, 3, 4].map((i) => (
+              <div
+                key={i}
+                className="h-14 rounded-lg bg-zinc-100 dark:bg-zinc-800/60 animate-pulse"
+              />
+            ))}
+          </div>
+        ) : filteredActivityEntries.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-zinc-300 dark:border-zinc-800 p-8 text-center space-y-2 text-xs text-zinc-500">
+            {activityEntries.length === 0 ? (
+              <p>
+                No activity entries recorded yet. Actions across Projects, BOMs,
+                shop floor, and settings will appear here.
+              </p>
+            ) : (
+              <>
+                <p>No activity entries match the current search and filters.</p>
+                <button
+                  type="button"
+                  onClick={clearActivityFilters}
+                  className="font-semibold text-red-600 dark:text-red-400 hover:underline"
+                >
+                  Clear all filters
+                </button>
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="divide-y divide-zinc-100 dark:divide-zinc-800 max-h-[480px] overflow-y-auto rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-[#09090B]">
+            {filteredActivityEntries.map((entry) => (
+              <div
+                key={entry.id}
+                className="px-4 py-3 flex flex-wrap items-start justify-between gap-3 text-xs"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`font-semibold uppercase tracking-wide text-[11px] ${
+                        ACTIVITY_ACTION_COLOR[entry.action]
+                      }`}
+                    >
+                      {ACTIVITY_ACTION_LABEL[entry.action]}
+                    </span>
+                    <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                      · {ACTIVITY_TARGET_LABEL[entry.targetType]}
+                    </span>
+                    <span className="font-semibold text-zinc-900 dark:text-white truncate">
+                      {entry.targetName}
+                    </span>
+                  </div>
+                  <p className="text-zinc-600 dark:text-zinc-300">
+                    {entry.summary}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-zinc-500 dark:text-zinc-400">
+                    <span className="inline-flex items-center gap-1 font-medium text-zinc-700 dark:text-zinc-300">
+                      <UserIcon className="w-3 h-3" />
+                      <span>{getActivityActorLabel(entry)}</span>
+                    </span>
+                    {entry.projectName ? (
+                      <span>Project: {entry.projectName}</span>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="text-[11px] font-mono-tabular text-zinc-500 dark:text-zinc-400 whitespace-nowrap shrink-0">
+                  {formatTimestamp(entry.createdAt)}
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </section>

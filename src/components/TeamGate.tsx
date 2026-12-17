@@ -196,10 +196,10 @@ export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
     }
   };
 
-  const handlePasskeySubmit = (e: React.FormEvent) => {
+  const handlePasskeySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setPasskeyError('');
-    if (!unlockTeam(passkey)) {
+    if (!(await unlockTeam(passkey))) {
       setPasskeyError('Incorrect team passkey. Please verify with your team lead.');
       return;
     }

@@ -419,16 +419,25 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
               </button>
             );
           })()}
-          <button
-            type="button"
-            onClick={() =>
-              setDetailModal({ type: 'notes', part: p, canEdit: false })
-            }
-            title="View Notes"
-            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-red-500 text-zinc-500"
-          >
-            <StickyNote className="w-4 h-4" />
-          </button>
+          {(() => {
+            const hasNotes = Boolean(p.notes && p.notes.trim());
+            return (
+              <button
+                type="button"
+                onClick={() =>
+                  setDetailModal({ type: 'notes', part: p, canEdit: false })
+                }
+                title={hasNotes ? 'View Notes (notes attached)' : 'View Notes'}
+                className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border hover:border-red-500 ${
+                  hasNotes
+                    ? 'border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                    : 'border-zinc-200 dark:border-zinc-800 text-zinc-500'
+                }`}
+              >
+                <StickyNote className="w-4 h-4" />
+              </button>
+            );
+          })()}
           <button
             type="button"
             onClick={() =>
