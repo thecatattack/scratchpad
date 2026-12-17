@@ -16,6 +16,20 @@ export const DEFAULT_MODE_PASSKEYS: ModePasskeys = {
     'pbkdf2_sha256$100000$49acd932fbca8ef331dd192783d1aabd$6cc4ace0da4703ab6cb25a60ef6c94c42fa19ef0bf891e14e7d8dd9783478051',
 };
 
+export interface AdminPasswordVault {
+  version: 1;
+  publicKeyJwk: JsonWebKey;
+  encryptedPrivateKey: string;
+  privateKeySalt: string;
+  privateKeyIv: string;
+  modeSecrets: {
+    teamPasskey?: string;
+    spendingPasskey?: string;
+    adminPasskey?: string;
+  };
+  projectSecrets: Record<string, string>;
+}
+
 export interface StorageUsage {
   teamCode: 'FRC451';
   totalBytesUsed: number;
