@@ -255,6 +255,11 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     refresh,
   } = useProjectDetails(isProjectAuthorized ? selectedProjectId : null);
 
+  const rawPartsById = useMemo(
+    () => new Map(allParts.map((part) => [part.id, part])),
+    [allParts]
+  );
+
   const activeSubassembly = useMemo(
     () => subassemblies.find((s) => s.id === selectedSubId) ?? null,
     [subassemblies, selectedSubId]
@@ -2148,11 +2153,6 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       );
     }
   };
-
-  const rawPartsById = useMemo(
-    () => new Map(allParts.map((part) => [part.id, part])),
-    [allParts]
-  );
 
   const getSubassemblyDisplayLabel = (targetSubId: string): string => {
     if (!selectedProject) return targetSubId;
