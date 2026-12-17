@@ -480,6 +480,53 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     [currentTabParts, selectedPartIds]
   );
 
+  const partMatchesActiveTab = (p: AggregatedPart): boolean => {
+    if (activeTab === 'bom') {
+      if (typeFilter !== 'ALL' && p.type !== typeFilter) return false;
+      if (sourceFilter !== 'ALL' && p.source !== sourceFilter) return false;
+      if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
+      return matchesSearch(p);
+    }
+    if (activeTab === 'in-house') {
+      if (p.source !== 'In-House') return false;
+      if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
+      return matchesSearch(p);
+    }
+    if (activeTab === 'purchased') {
+      if (p.type !== 'COTS') return false;
+      if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
+      return matchesSearch(p);
+    }
+    if (activeTab === 'outsourced') {
+      if (p.source !== 'Outsourced') return false;
+      if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
+      return matchesSearch(p);
+    }
+    if (p.sparesCount <= 0) return false;
+    if (typeFilter !== 'ALL' && p.type !== typeFilter) return false;
+    if (sourceFilter !== 'ALL' && p.source !== sourceFilter) return false;
+    if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
+    return matchesSearch(p);
+  };
+
+  const structuredDirectMatchesMap = useMemo(() => {
+    const map = new Map<string, AggregatedPart[]>();
+    if (!structuredRoot) return map;
+    const walk = (node: StructuredBomNode) => {
+      map.set(node.id, node.directParts.filter(partMatchesActiveTab));
+      node.children.forEach(walk);
+    };
+    walk(structuredRoot);
+    return map;
+  }, [
+    structuredRoot,
+    activeTab,
+    typeFilter,
+    sourceFilter,
+    statusFilter,
+    searchQuery,
+  ]);
+
   const allVisibleSelected =
     currentTabParts.length > 0 &&
     currentTabParts.every((p) => selectedPartIds.includes(p.id));
@@ -2535,53 +2582,6 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       );
     }
   };
-
-  const partMatchesActiveTab = (p: AggregatedPart): boolean => {
-    if (activeTab === 'bom') {
-      if (typeFilter !== 'ALL' && p.type !== typeFilter) return false;
-      if (sourceFilter !== 'ALL' && p.source !== sourceFilter) return false;
-      if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
-      return matchesSearch(p);
-    }
-    if (activeTab === 'in-house') {
-      if (p.source !== 'In-House') return false;
-      if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
-      return matchesSearch(p);
-    }
-    if (activeTab === 'purchased') {
-      if (p.type !== 'COTS') return false;
-      if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
-      return matchesSearch(p);
-    }
-    if (activeTab === 'outsourced') {
-      if (p.source !== 'Outsourced') return false;
-      if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
-      return matchesSearch(p);
-    }
-    if (p.sparesCount <= 0) return false;
-    if (typeFilter !== 'ALL' && p.type !== typeFilter) return false;
-    if (sourceFilter !== 'ALL' && p.source !== sourceFilter) return false;
-    if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
-    return matchesSearch(p);
-  };
-
-  const structuredDirectMatchesMap = useMemo(() => {
-    const map = new Map<string, AggregatedPart[]>();
-    if (!structuredRoot) return map;
-    const walk = (node: StructuredBomNode) => {
-      map.set(node.id, node.directParts.filter(partMatchesActiveTab));
-      node.children.forEach(walk);
-    };
-    walk(structuredRoot);
-    return map;
-  }, [
-    structuredRoot,
-    activeTab,
-    typeFilter,
-    sourceFilter,
-    statusFilter,
-    searchQuery,
-  ]);
 
   const executeStepReorderPart = async (
     p: AggregatedPart,
