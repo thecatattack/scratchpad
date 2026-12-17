@@ -3,6 +3,7 @@ import { Check } from 'lucide-react';
 import {
   AggregatedPart,
   MaterialCategory,
+  NO_PING_ROLE_VALUE,
   PRIORITIES,
   Part,
   PartPriority,
@@ -16,9 +17,12 @@ import { computeNextPartSnapshot } from '../../utils/undoHelpers';
 import {
   DiscordPurchaseRequestItem,
   notifyDiscordPurchaseRequests,
+  resolveDefaultWebhookSelection,
+  resolveWebhookPingSelection,
 } from '../../utils/discordWebhook';
 import { CustomSelect } from '../ui/CustomSelect';
 import { Modal } from '../ui/Modal';
+import { WebhookNotifyControls } from '../ui/WebhookNotifyControls';
 
 interface BulkEditModalProps {
   open: boolean;
@@ -46,6 +50,7 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
     projects,
     machines,
     catalogLists,
+    webhookSettings,
     updatePart,
     restorePartSnapshot,
     recordUndo,
@@ -115,6 +120,10 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
   const [priceInput, setPriceInput] = useState('');
   const [notesMode, setNotesMode] = useState<'replace' | 'append'>('replace');
   const [notesText, setNotesText] = useState('');
+  const [sendWebhook, setSendWebhook] = useState(true);
+  const [webhookPingSelection, setWebhookPingSelection] = useState<string>(
+    NO_PING_ROLE_VALUE
+  );
 
   const summary = useMemo(() => {
     const hasCustom = selectedParts.some((p) => p.type === 'Custom');
@@ -181,7 +190,9 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
     setPriceInput('');
     setNotesMode('replace');
     setNotesText('');
-  }, [open, selectedParts]);
+    setSendWebhook(true);
+    setWebhookPingSelection(resolveDefaultWebhookSelection(webhookSettings));
+  }, [open, selectedParts, webhookSettings]);
 
   const materialOptions = getMaterialListForCategory(materialCategory);
 
@@ -536,11 +547,17 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
             notes: afterSample.notes,
           });
         }
-        if (purchaseItems.length > 0) {
+        if (purchaseItems.length > 0 && sendWebhook) {
+          const pingResolved = resolveWebhookPingSelection(
+            webhookSettings,
+            webhookPingSelection
+          );
           const discordRes = await notifyDiscordPurchaseRequests({
             projectId,
             projectName,
             requestKind: 'bulk',
+            pingMode: pingResolved.pingMode,
+            pingRoleId: pingResolved.pingRoleId,
             items: purchaseItems,
           });
           if (!discordRes.ok) {
@@ -675,6 +692,23 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
                   Machine) and Shipping are managed in Machining / Spending
                   Manager.
                 </p>
+                {workflowAction === 'send-request' &&
+                selectedParts.some(
+                  (agg) =>
+                    agg.source === 'Purchased' ||
+                    (agg.source === 'Outsourced' &&
+                      (applyCostsMoney ? costsMoney : agg.costsMoney))
+                ) ? (
+                  <WebhookNotifyControls
+                    sendWebhook={sendWebhook}
+                    onSendWebhookChange={setSendWebhook}
+                    pingSelection={webhookPingSelection}
+                    onPingSelectionChange={setWebhookPingSelection}
+                    roles={webhookSettings.roles}
+                    disabled={saving}
+                    compact
+                  />
+                ) : null}
               </div>
             ) : null}
           </div>

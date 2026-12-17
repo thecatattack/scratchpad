@@ -234,7 +234,8 @@ function buildDiscordPayload(params: {
   requestKind: RequestKind;
   items: PurchaseRequestItemInput[];
   requesterDisplay: string;
-  budgetRoleId: string | null;
+  pingRoleId: string | null;
+  includePing: boolean;
   spendingUrl: string;
 }): Record<string, unknown> {
   const {
@@ -242,14 +243,20 @@ function buildDiscordPayload(params: {
     requestKind,
     items,
     requesterDisplay,
-    budgetRoleId,
+    pingRoleId,
+    includePing,
     spendingUrl,
   } = params;
   const timestamp = new Date().toISOString();
-  const mentionContent = budgetRoleId ? `<@&${budgetRoleId}>` : '@Budget';
-  const allowedMentions = budgetRoleId
-    ? { parse: [] as string[], roles: [budgetRoleId] }
-    : { parse: [] as string[] };
+  const mentionContent = includePing
+    ? pingRoleId
+      ? `<@&${pingRoleId}>`
+      : '@Budget'
+    : undefined;
+  const allowedMentions =
+    includePing && pingRoleId
+      ? { parse: [] as string[], roles: [pingRoleId] }
+      : { parse: [] as string[] };
   const spendingLinkBit = spendingUrl
     ? ` • **[Open in Scratchpad (Spending Manager)](${spendingUrl})**`
     : '';
@@ -320,7 +327,7 @@ function buildDiscordPayload(params: {
 
     return {
       username: 'Scratchpad',
-      content: mentionContent,
+      ...(mentionContent !== undefined ? { content: mentionContent } : {}),
       allowed_mentions: allowedMentions,
       embeds: [embed],
     };
@@ -382,7 +389,7 @@ function buildDiscordPayload(params: {
 
   return {
     username: 'Scratchpad',
-    content: mentionContent,
+    ...(mentionContent !== undefined ? { content: mentionContent } : {}),
     allowed_mentions: allowedMentions,
     embeds: [
       {
@@ -630,9 +637,40 @@ async function startServer() {
         100
       );
 
-      const budgetRoleId = validateDiscordRoleId(
-        process.env.DISCORD_BUDGET_ROLE_ID
-      );
+      const rawPingMode =
+        typeof body.pingMode === 'string' ? body.pingMode.trim() : '';
+      let includePing = false;
+      let resolvedPingRoleId: string | null = null;
+
+      if (rawPingMode === 'none') {
+        includePing = false;
+        resolvedPingRoleId = null;
+      } else if (rawPingMode === 'role') {
+        const validSelectedRole = validateDiscordRoleId(
+          typeof body.pingRoleId === 'string' ? body.pingRoleId : ''
+        );
+        if (!validSelectedRole) {
+          res.status(400).json({
+            ok: false,
+            error: 'Invalid Discord role ID.',
+          });
+          return;
+        }
+        includePing = true;
+        resolvedPingRoleId = validSelectedRole;
+      } else if (rawPingMode !== '') {
+        res.status(400).json({
+          ok: false,
+          error: 'Invalid pingMode value.',
+        });
+        return;
+      } else {
+        resolvedPingRoleId = validateDiscordRoleId(
+          process.env.DISCORD_BUDGET_ROLE_ID
+        );
+        includePing = true;
+      }
+
       const spendingUrl = sanitizeSpendingUrl(body.spendingUrl, req);
 
       const discordPayload = buildDiscordPayload({
@@ -640,7 +678,8 @@ async function startServer() {
         requestKind,
         items,
         requesterDisplay,
-        budgetRoleId,
+        pingRoleId: resolvedPingRoleId,
+        includePing,
         spendingUrl,
       });
 

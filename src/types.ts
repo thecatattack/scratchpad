@@ -113,6 +113,24 @@ export const DEFAULT_CATALOG_LISTS: CatalogLists = {
   stockMaterials: STOCK_MATERIALS,
 };
 
+export const NO_PING_ROLE_VALUE = 'none';
+
+export interface WebhookPingRole {
+  id: string;
+  name: string;
+  roleId: string;
+}
+
+export interface WebhookSettings {
+  roles: WebhookPingRole[];
+  defaultSelection: string;
+}
+
+export const DEFAULT_WEBHOOK_SETTINGS: WebhookSettings = {
+  roles: [],
+  defaultSelection: NO_PING_ROLE_VALUE,
+};
+
 export const STOCK_SHAPES: StockShape[] = ['Box Tube', 'Plate', 'Tube'];
 
 export const PRIORITIES: PartPriority[] = [

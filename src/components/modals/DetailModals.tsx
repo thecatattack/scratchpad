@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import {
   AggregatedPart,
+  NO_PING_ROLE_VALUE,
   PRIORITIES,
   Part,
   PartPriority,
@@ -32,10 +33,15 @@ import {
 } from '../../utils/dateFormat';
 import { getPartDrawingPdfs } from '../../utils/bomAggregator';
 import { computeNextPartSnapshot } from '../../utils/undoHelpers';
-import { notifyDiscordPurchaseRequests } from '../../utils/discordWebhook';
+import {
+  notifyDiscordPurchaseRequests,
+  resolveDefaultWebhookSelection,
+  resolveWebhookPingSelection,
+} from '../../utils/discordWebhook';
 import { CustomSelect } from '../ui/CustomSelect';
 import { Modal } from '../ui/Modal';
 import { SubassemblyLabels } from '../ui/SubassemblyLabels';
+import { WebhookNotifyControls } from '../ui/WebhookNotifyControls';
 
 export type ActiveDetailModal =
   | { type: 'machines'; part: AggregatedPart }
@@ -111,6 +117,7 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
 }) => {
   const {
     projects,
+    webhookSettings,
     updatePart,
     restorePartSnapshot,
     recordUndo,
@@ -141,12 +148,21 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
   const [totalCountInput, setTotalCountInput] = useState('0');
   const [priceInput, setPriceInput] = useState('');
   const [selectedDrawingIndex, setSelectedDrawingIndex] = useState(0);
+  const [sendWebhookDraft, setSendWebhookDraft] = useState(true);
+  const [webhookPingDraft, setWebhookPingDraft] = useState<string>(
+    NO_PING_ROLE_VALUE
+  );
   const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     setSelectedDrawingIndex(0);
   }, [modal?.type, modal?.part.id]);
+
+  useEffect(() => {
+    setSendWebhookDraft(true);
+    setWebhookPingDraft(resolveDefaultWebhookSelection(webhookSettings));
+  }, [modal?.type, modal?.part.id, webhookSettings]);
 
   useEffect(() => {
     if (!modal) return;
@@ -1307,6 +1323,16 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
             />
           </div>
 
+          <WebhookNotifyControls
+            sendWebhook={sendWebhookDraft}
+            onSendWebhookChange={setSendWebhookDraft}
+            pingSelection={webhookPingDraft}
+            onPingSelectionChange={setWebhookPingDraft}
+            roles={webhookSettings.roles}
+            disabled={busy}
+            compact
+          />
+
           {actionError ? (
             <div className="p-2.5 rounded-lg border border-red-500/40 bg-red-500/10 text-xs text-red-600 dark:text-red-400">
               {actionError}
@@ -1342,42 +1368,55 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                     },
                     `Request purchase for "${part.name}"`
                   );
-                  const discordRes = await notifyDiscordPurchaseRequests({
-                    projectId,
-                    projectName,
-                    requestKind: 'purchase',
-                    items: [
-                      {
-                        partName: part.name,
-                        partNumber: part.partNumber,
-                        revision: part.type === 'Custom' ? part.revision : '',
-                        partType: part.type,
-                        status: 'Requested',
-                        subassemblyLabel,
-                        source:
-                          part.source === 'Inventory' ? 'Inventory' : 'Purchased',
-                        vendorOrManufacturer: part.vendor || '',
-                        quantity: part.quantity,
-                        sparesRequested: nextSpares,
-                        unitPrice: nextPrice,
-                        priority: priorityDraft,
-                        vendorLink: nextLink,
-                        pictureUrl: part.pictureUrl || '',
-                        notes: nextNotes,
-                      },
-                    ],
-                  });
-                  if (discordRes.ok) {
-                    pushToast(
-                      'success',
-                      'Saved purchase request and posted to Discord.'
+                  if (sendWebhookDraft) {
+                    const pingResolved = resolveWebhookPingSelection(
+                      webhookSettings,
+                      webhookPingDraft
                     );
+                    const discordRes = await notifyDiscordPurchaseRequests({
+                      projectId,
+                      projectName,
+                      requestKind: 'purchase',
+                      pingMode: pingResolved.pingMode,
+                      pingRoleId: pingResolved.pingRoleId,
+                      items: [
+                        {
+                          partName: part.name,
+                          partNumber: part.partNumber,
+                          revision: part.type === 'Custom' ? part.revision : '',
+                          partType: part.type,
+                          status: 'Requested',
+                          subassemblyLabel,
+                          source:
+                            part.source === 'Inventory' ? 'Inventory' : 'Purchased',
+                          vendorOrManufacturer: part.vendor || '',
+                          quantity: part.quantity,
+                          sparesRequested: nextSpares,
+                          unitPrice: nextPrice,
+                          priority: priorityDraft,
+                          vendorLink: nextLink,
+                          pictureUrl: part.pictureUrl || '',
+                          notes: nextNotes,
+                        },
+                      ],
+                    });
+                    if (discordRes.ok) {
+                      pushToast(
+                        'success',
+                        'Saved purchase request and posted to Discord.'
+                      );
+                    } else {
+                      pushToast(
+                        'info',
+                        `Saved to Spending Manager, but Discord post failed: ${
+                          discordRes.error || 'unknown error'
+                        }`
+                      );
+                    }
                   } else {
                     pushToast(
-                      'info',
-                      `Saved to Spending Manager, but Discord post failed: ${
-                        discordRes.error || 'unknown error'
-                      }`
+                      'success',
+                      'Saved purchase request to Spending Manager.'
                     );
                   }
                   onClose();
@@ -1491,6 +1530,16 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
             />
           </div>
 
+          <WebhookNotifyControls
+            sendWebhook={sendWebhookDraft}
+            onSendWebhookChange={setSendWebhookDraft}
+            pingSelection={webhookPingDraft}
+            onPingSelectionChange={setWebhookPingDraft}
+            roles={webhookSettings.roles}
+            disabled={busy}
+            compact
+          />
+
           {actionError ? (
             <div className="p-2.5 rounded-lg border border-red-500/40 bg-red-500/10 text-xs text-red-600 dark:text-red-400">
               {actionError}
@@ -1526,41 +1575,54 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                     },
                     `Request outsourced order for "${part.name}"`
                   );
-                  const discordRes = await notifyDiscordPurchaseRequests({
-                    projectId,
-                    projectName,
-                    requestKind: 'outsourced',
-                    items: [
-                      {
-                        partName: part.name,
-                        partNumber: part.partNumber,
-                        revision: part.type === 'Custom' ? part.revision : '',
-                        partType: part.type,
-                        status: 'Requested',
-                        subassemblyLabel,
-                        source: 'Outsourced',
-                        vendorOrManufacturer: part.manufacturer || '',
-                        quantity: part.quantity,
-                        sparesRequested: nextSpares,
-                        unitPrice: nextPrice,
-                        priority: priorityDraft,
-                        vendorLink: nextLink,
-                        pictureUrl: part.pictureUrl || '',
-                        notes: nextNotes,
-                      },
-                    ],
-                  });
-                  if (discordRes.ok) {
-                    pushToast(
-                      'success',
-                      'Saved outsourced order request and posted to Discord.'
+                  if (sendWebhookDraft) {
+                    const pingResolved = resolveWebhookPingSelection(
+                      webhookSettings,
+                      webhookPingDraft
                     );
+                    const discordRes = await notifyDiscordPurchaseRequests({
+                      projectId,
+                      projectName,
+                      requestKind: 'outsourced',
+                      pingMode: pingResolved.pingMode,
+                      pingRoleId: pingResolved.pingRoleId,
+                      items: [
+                        {
+                          partName: part.name,
+                          partNumber: part.partNumber,
+                          revision: part.type === 'Custom' ? part.revision : '',
+                          partType: part.type,
+                          status: 'Requested',
+                          subassemblyLabel,
+                          source: 'Outsourced',
+                          vendorOrManufacturer: part.manufacturer || '',
+                          quantity: part.quantity,
+                          sparesRequested: nextSpares,
+                          unitPrice: nextPrice,
+                          priority: priorityDraft,
+                          vendorLink: nextLink,
+                          pictureUrl: part.pictureUrl || '',
+                          notes: nextNotes,
+                        },
+                      ],
+                    });
+                    if (discordRes.ok) {
+                      pushToast(
+                        'success',
+                        'Saved outsourced order request and posted to Discord.'
+                      );
+                    } else {
+                      pushToast(
+                        'info',
+                        `Saved to Spending Manager, but Discord post failed: ${
+                          discordRes.error || 'unknown error'
+                        }`
+                      );
+                    }
                   } else {
                     pushToast(
-                      'info',
-                      `Saved to Spending Manager, but Discord post failed: ${
-                        discordRes.error || 'unknown error'
-                      }`
+                      'success',
+                      'Saved outsourced order request to Spending Manager.'
                     );
                   }
                   onClose();
@@ -1806,6 +1868,18 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
             />
           </div>
 
+          {!isInHouse && (isPurchased || isOutsourcedPaid) ? (
+            <WebhookNotifyControls
+              sendWebhook={sendWebhookDraft}
+              onSendWebhookChange={setSendWebhookDraft}
+              pingSelection={webhookPingDraft}
+              onPingSelectionChange={setWebhookPingDraft}
+              roles={webhookSettings.roles}
+              disabled={busy}
+              compact
+            />
+          ) : null}
+
           {actionError ? (
             <div className="p-2.5 rounded-lg border border-red-500/40 bg-red-500/10 text-xs text-red-600 dark:text-red-400">
               {actionError}
@@ -1854,54 +1928,67 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                     `Request spares for "${part.name}"`
                   );
                   if (!isInHouse && (isPurchased || isOutsourcedPaid)) {
-                    const discordRes = await notifyDiscordPurchaseRequests({
-                      projectId,
-                      projectName,
-                      requestKind: 'spares',
-                      items: [
-                        {
-                          partName: part.name,
-                          partNumber: part.partNumber,
-                          revision: part.type === 'Custom' ? part.revision : '',
-                          partType: part.type,
-                          status:
-                            part.source === 'Inventory' &&
-                            part.status === 'Obtained' &&
-                            part.totalOrdered === 0 &&
-                            nextSpares > 0
-                              ? 'Requested'
-                              : part.status,
-                          subassemblyLabel,
-                          source:
-                            part.source === 'Inventory'
-                              ? 'Inventory'
-                              : isOutsourcedPaid
-                              ? 'Outsourced'
-                              : 'Purchased',
-                          vendorOrManufacturer: isOutsourcedPaid
-                            ? part.manufacturer || ''
-                            : part.vendor || '',
-                          quantity: part.quantity,
-                          sparesRequested: nextSpares,
-                          unitPrice: nextPrice,
-                          priority: priorityDraft,
-                          vendorLink: nextLink,
-                          pictureUrl: part.pictureUrl || '',
-                          notes: nextNotes,
-                        },
-                      ],
-                    });
-                    if (discordRes.ok) {
-                      pushToast(
-                        'success',
-                        'Spare purchase request saved and posted to Discord.'
+                    if (sendWebhookDraft) {
+                      const pingResolved = resolveWebhookPingSelection(
+                        webhookSettings,
+                        webhookPingDraft
                       );
+                      const discordRes = await notifyDiscordPurchaseRequests({
+                        projectId,
+                        projectName,
+                        requestKind: 'spares',
+                        pingMode: pingResolved.pingMode,
+                        pingRoleId: pingResolved.pingRoleId,
+                        items: [
+                          {
+                            partName: part.name,
+                            partNumber: part.partNumber,
+                            revision: part.type === 'Custom' ? part.revision : '',
+                            partType: part.type,
+                            status:
+                              part.source === 'Inventory' &&
+                              part.status === 'Obtained' &&
+                              part.totalOrdered === 0 &&
+                              nextSpares > 0
+                                ? 'Requested'
+                                : part.status,
+                            subassemblyLabel,
+                            source:
+                              part.source === 'Inventory'
+                                ? 'Inventory'
+                                : isOutsourcedPaid
+                                ? 'Outsourced'
+                                : 'Purchased',
+                            vendorOrManufacturer: isOutsourcedPaid
+                              ? part.manufacturer || ''
+                              : part.vendor || '',
+                            quantity: part.quantity,
+                            sparesRequested: nextSpares,
+                            unitPrice: nextPrice,
+                            priority: priorityDraft,
+                            vendorLink: nextLink,
+                            pictureUrl: part.pictureUrl || '',
+                            notes: nextNotes,
+                          },
+                        ],
+                      });
+                      if (discordRes.ok) {
+                        pushToast(
+                          'success',
+                          'Spare purchase request saved and posted to Discord.'
+                        );
+                      } else {
+                        pushToast(
+                          'info',
+                          `Spare request saved, but Discord post failed: ${
+                            discordRes.error || 'unknown error'
+                          }`
+                        );
+                      }
                     } else {
                       pushToast(
-                        'info',
-                        `Spare request saved, but Discord post failed: ${
-                          discordRes.error || 'unknown error'
-                        }`
+                        'success',
+                        'Spare purchase request saved to Spending Manager.'
                       );
                     }
                   } else {

@@ -34,6 +34,7 @@ import {
   AggregatedPart,
   BomHierarchyMode,
   MAIN_BOM_SUBASSEMBLY_ID,
+  NO_PING_ROLE_VALUE,
   PRIORITIES,
   Part,
   PartPriority,
@@ -63,7 +64,11 @@ import {
   serializeBomTsv,
   triggerCsvDownload,
 } from '../utils/bomExporter';
-import { notifyDiscordPurchaseRequests } from '../utils/discordWebhook';
+import {
+  notifyDiscordPurchaseRequests,
+  resolveDefaultWebhookSelection,
+  resolveWebhookPingSelection,
+} from '../utils/discordWebhook';
 import { computeNextPartSnapshot } from '../utils/undoHelpers';
 import { uploadTeamFile, validateFileSize } from '../supabase';
 import { CustomSelect } from './ui/CustomSelect';
@@ -72,6 +77,7 @@ import { StatusProgressBar } from './ui/StatusProgressBar';
 import { PriorityLabel, StatusLabel } from './ui/StatusText';
 import { SubassemblyLabels } from './ui/SubassemblyLabels';
 import { UndoRedoButtons } from './ui/UndoRedoButtons';
+import { WebhookNotifyControls } from './ui/WebhookNotifyControls';
 import {
   AssemblyDrawingsModal,
   AssemblyDrawingsTarget,
@@ -97,6 +103,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     projectsLoading,
     unlockedProjectIds,
     userPreferences,
+    webhookSettings,
     unlockProjectEditor,
     createProject,
     updateProject,
@@ -190,6 +197,15 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   // Kanban drag-and-drop state (edit mode only)
   const [draggedKanbanPart, setDraggedKanbanPart] = useState<AggregatedPart | null>(null);
   const [dragOverStatus, setDragOverStatus] = useState<PartStatus | null>(null);
+  const [kanbanRequestPrompt, setKanbanRequestPrompt] = useState<{
+    part: AggregatedPart;
+    targetStatus: PartStatus;
+  } | null>(null);
+  const [kanbanSendWebhook, setKanbanSendWebhook] = useState(true);
+  const [kanbanPingSelection, setKanbanPingSelection] = useState<string>(
+    NO_PING_ROLE_VALUE
+  );
+  const [kanbanRequestBusy, setKanbanRequestBusy] = useState(false);
 
   useEffect(() => {
     setViewMode(userPreferences.defaultWorkspaceView);
@@ -1679,6 +1695,124 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     return [];
   };
 
+  const executeKanbanDrop = async (
+    p: AggregatedPart,
+    targetStatus: PartStatus,
+    webhookOpts?: { sendWebhook: boolean; pingSelection: string }
+  ) => {
+    const projId = selectedProject.id;
+    const entries = p.sourceParts.map((ref) => ({
+      subId: ref.subassemblyId,
+      partId: ref.part.id,
+      before: { ...ref.part },
+      after: computeNextPartSnapshot(ref.part, { status: targetStatus }),
+    }));
+
+    try {
+      await Promise.all(
+        entries.map((e) =>
+          updatePart(projId, e.subId, e.partId, { status: targetStatus })
+        )
+      );
+
+      recordUndo('parts-manager', {
+        label: `Move "${p.name}" to ${targetStatus}`,
+        undo: async () => {
+          await Promise.all(
+            entries.map((e) =>
+              restorePartSnapshot(projId, e.subId, e.partId, e.before, 'update', {
+                currentHasRequest: Boolean(e.after.requestedAt),
+              })
+            )
+          );
+        },
+        redo: async () => {
+          await Promise.all(
+            entries.map((e) =>
+              restorePartSnapshot(projId, e.subId, e.partId, e.after, 'update', {
+                currentHasRequest: Boolean(e.before.requestedAt),
+              })
+            )
+          );
+        },
+      });
+
+      const isPaidPurchaseRequest =
+        targetStatus === 'Requested' &&
+        (p.source === 'Purchased' || (p.source === 'Outsourced' && p.costsMoney));
+
+      if (isPaidPurchaseRequest) {
+        if (webhookOpts?.sendWebhook ?? true) {
+          const pingResolved = resolveWebhookPingSelection(
+            webhookSettings,
+            webhookOpts?.pingSelection ??
+              resolveDefaultWebhookSelection(webhookSettings)
+          );
+          const subLabel = p.sourceParts
+            .map((ref) =>
+              ref.assemblyNumber
+                ? `${ref.assemblyNumber} · ${ref.subassemblyName}`
+                : ref.subassemblyName
+            )
+            .filter(Boolean)
+            .join(', ');
+          const discordRes = await notifyDiscordPurchaseRequests({
+            projectId: projId,
+            projectName: selectedProject.name,
+            requestKind: p.source === 'Outsourced' ? 'outsourced' : 'purchase',
+            pingMode: pingResolved.pingMode,
+            pingRoleId: pingResolved.pingRoleId,
+            items: [
+              {
+                partName: p.name,
+                partNumber: p.partNumber,
+                revision: p.type === 'Custom' ? p.revision : '',
+                partType: p.type,
+                status: 'Requested',
+                subassemblyLabel: subLabel,
+                source: p.source === 'Outsourced' ? 'Outsourced' : 'Purchased',
+                vendorOrManufacturer:
+                  p.source === 'Outsourced' ? p.manufacturer || '' : p.vendor || '',
+                quantity: p.quantity,
+                sparesRequested: p.sparesRequested,
+                unitPrice: p.price ?? null,
+                priority: p.priority,
+                vendorLink: p.vendorLink,
+                pictureUrl: p.pictureUrl || '',
+                notes: p.notes,
+              },
+            ],
+          });
+          if (discordRes.ok) {
+            pushToast(
+              'success',
+              `Moved "${p.name}" to Requested and posted to Discord.`
+            );
+          } else {
+            pushToast(
+              'info',
+              `Moved "${p.name}" to Requested, but Discord post failed: ${
+                discordRes.error || 'unknown error'
+              }`
+            );
+          }
+        } else {
+          pushToast(
+            'success',
+            `Moved "${p.name}" to Requested (Discord webhook skipped).`
+          );
+        }
+      } else {
+        pushToast('success', `Moved "${p.name}" to ${targetStatus}.`);
+      }
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to move part status.'
+      );
+    }
+  };
+
   const handleKanbanDropStatus = async (
     p: AggregatedPart,
     targetStatus: PartStatus
@@ -1735,103 +1869,18 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       return;
     }
 
-    const projId = selectedProject.id;
-    const entries = p.sourceParts.map((ref) => ({
-      subId: ref.subassemblyId,
-      partId: ref.part.id,
-      before: { ...ref.part },
-      after: computeNextPartSnapshot(ref.part, { status: targetStatus }),
-    }));
+    const isPaidPurchaseRequest =
+      targetStatus === 'Requested' &&
+      (p.source === 'Purchased' || (p.source === 'Outsourced' && p.costsMoney));
 
-    try {
-      await Promise.all(
-        entries.map((e) =>
-          updatePart(projId, e.subId, e.partId, { status: targetStatus })
-        )
-      );
-
-      recordUndo('parts-manager', {
-        label: `Move "${p.name}" to ${targetStatus}`,
-        undo: async () => {
-          await Promise.all(
-            entries.map((e) =>
-              restorePartSnapshot(projId, e.subId, e.partId, e.before, 'update', {
-                currentHasRequest: Boolean(e.after.requestedAt),
-              })
-            )
-          );
-        },
-        redo: async () => {
-          await Promise.all(
-            entries.map((e) =>
-              restorePartSnapshot(projId, e.subId, e.partId, e.after, 'update', {
-                currentHasRequest: Boolean(e.before.requestedAt),
-              })
-            )
-          );
-        },
-      });
-
-      const isPaidPurchaseRequest =
-        targetStatus === 'Requested' &&
-        (p.source === 'Purchased' || (p.source === 'Outsourced' && p.costsMoney));
-
-      if (isPaidPurchaseRequest) {
-        const subLabel = p.sourceParts
-          .map((ref) =>
-            ref.assemblyNumber
-              ? `${ref.assemblyNumber} · ${ref.subassemblyName}`
-              : ref.subassemblyName
-          )
-          .filter(Boolean)
-          .join(', ');
-        const discordRes = await notifyDiscordPurchaseRequests({
-          projectId: projId,
-          projectName: selectedProject.name,
-          requestKind: p.source === 'Outsourced' ? 'outsourced' : 'purchase',
-          items: [
-            {
-              partName: p.name,
-              partNumber: p.partNumber,
-              revision: p.type === 'Custom' ? p.revision : '',
-              partType: p.type,
-              status: 'Requested',
-              subassemblyLabel: subLabel,
-              source: p.source === 'Outsourced' ? 'Outsourced' : 'Purchased',
-              vendorOrManufacturer:
-                p.source === 'Outsourced' ? p.manufacturer || '' : p.vendor || '',
-              quantity: p.quantity,
-              sparesRequested: p.sparesRequested,
-              unitPrice: p.price ?? null,
-              priority: p.priority,
-              vendorLink: p.vendorLink,
-              pictureUrl: p.pictureUrl || '',
-              notes: p.notes,
-            },
-          ],
-        });
-        if (discordRes.ok) {
-          pushToast(
-            'success',
-            `Moved "${p.name}" to Requested and posted to Discord.`
-          );
-        } else {
-          pushToast(
-            'info',
-            `Moved "${p.name}" to Requested, but Discord post failed: ${
-              discordRes.error || 'unknown error'
-            }`
-          );
-        }
-      } else {
-        pushToast('success', `Moved "${p.name}" to ${targetStatus}.`);
-      }
-    } catch (err) {
-      pushToast(
-        'error',
-        err instanceof Error ? err.message : 'Failed to move part status.'
-      );
+    if (isPaidPurchaseRequest) {
+      setKanbanSendWebhook(true);
+      setKanbanPingSelection(resolveDefaultWebhookSelection(webhookSettings));
+      setKanbanRequestPrompt({ part: p, targetStatus });
+      return;
     }
+
+    await executeKanbanDrop(p, targetStatus);
   };
 
   const renderKanban = (
@@ -6017,6 +6066,73 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             </button>
           </div>
         </div>
+      </Modal>
+
+      {/* Kanban Purchase Request Webhook Confirmation Modal */}
+      <Modal
+        open={kanbanRequestPrompt !== null}
+        onClose={() => {
+          if (!kanbanRequestBusy) setKanbanRequestPrompt(null);
+        }}
+        preventClose={kanbanRequestBusy}
+        title="Send Purchase Request"
+        subtitle={
+          kanbanRequestPrompt
+            ? `${kanbanRequestPrompt.part.partNumber} · ${kanbanRequestPrompt.part.name}`
+            : ''
+        }
+        maxWidth="md"
+      >
+        {kanbanRequestPrompt ? (
+          <div className="space-y-4">
+            <p className="text-xs text-zinc-600 dark:text-zinc-300">
+              Move <strong>{kanbanRequestPrompt.part.name}</strong> to{' '}
+              <strong>Requested</strong> in Spending Manager.
+            </p>
+
+            <WebhookNotifyControls
+              sendWebhook={kanbanSendWebhook}
+              onSendWebhookChange={setKanbanSendWebhook}
+              pingSelection={kanbanPingSelection}
+              onPingSelectionChange={setKanbanPingSelection}
+              roles={webhookSettings.roles}
+              disabled={kanbanRequestBusy}
+              compact
+            />
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={kanbanRequestBusy}
+                onClick={() => setKanbanRequestPrompt(null)}
+                className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-zinc-300 dark:border-zinc-700 disabled:opacity-40"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={kanbanRequestBusy}
+                onClick={async () => {
+                  const pending = kanbanRequestPrompt;
+                  if (!pending) return;
+                  setKanbanRequestBusy(true);
+                  try {
+                    await executeKanbanDrop(pending.part, pending.targetStatus, {
+                      sendWebhook: kanbanSendWebhook,
+                      pingSelection: kanbanPingSelection,
+                    });
+                    setKanbanRequestPrompt(null);
+                  } finally {
+                    setKanbanRequestBusy(false);
+                  }
+                }}
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-red-600 hover:bg-red-500 text-white disabled:opacity-50"
+              >
+                {kanbanRequestBusy ? 'Sending...' : 'Confirm Request'}
+              </button>
+            </div>
+          </div>
+        ) : null}
       </Modal>
 
       {/* Detail & Action Modals */}

@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowDown,
   ArrowUp,
+  Bell,
   Check,
   Copy,
   Eye,
@@ -30,14 +31,23 @@ import {
   DEFAULT_CATALOG_LISTS,
   DEFAULT_MACHINES,
   DEFAULT_MODE_PASSKEYS,
+  DEFAULT_WEBHOOK_SETTINGS,
   MAX_TOTAL_STORAGE_BYTES,
+  NO_PING_ROLE_VALUE,
   Project,
   UserActivityAction,
   UserActivityEntry,
   UserActivityTargetType,
+  WebhookPingRole,
+  WebhookSettings,
 } from '../types';
 import { formatFileSize } from '../supabase';
 import { formatTimestamp } from '../utils/dateFormat';
+import {
+  buildWebhookPingOptions,
+  normalizeDiscordRoleId,
+  resolveDefaultWebhookSelection,
+} from '../utils/discordWebhook';
 import { CustomSelect } from './ui/CustomSelect';
 import { Modal } from './ui/Modal';
 import { UndoRedoButtons } from './ui/UndoRedoButtons';
@@ -148,6 +158,8 @@ export const AdminView: React.FC = () => {
     saveMachinesRoster,
     catalogLists,
     saveCatalogLists,
+    webhookSettings,
+    saveWebhookSettings,
     adminVault,
     adminVaultUnlocked,
     revealedModePasswords,
@@ -201,6 +213,16 @@ export const AdminView: React.FC = () => {
   const [activeCatalogTab, setActiveCatalogTab] =
     useState<CatalogTabKey>('vendors');
   const [newCatalogItem, setNewCatalogItem] = useState('');
+
+  // Discord Webhook roles editor state
+  const [newWebhookRoleName, setNewWebhookRoleName] = useState('');
+  const [newWebhookRoleId, setNewWebhookRoleId] = useState('');
+  const [webhookFormError, setWebhookFormError] = useState('');
+  const [editingWebhookRoleId, setEditingWebhookRoleId] = useState<string | null>(
+    null
+  );
+  const [editWebhookRoleName, setEditWebhookRoleName] = useState('');
+  const [editWebhookRoleIdInput, setEditWebhookRoleIdInput] = useState('');
 
   // Project editor passwords state
   const [editingProjId, setEditingProjId] = useState<string | null>(null);
@@ -675,6 +697,275 @@ export const AdminView: React.FC = () => {
       });
     } catch (err) {
       pushToast('error', err instanceof Error ? err.message : 'Failed to reset list.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Discord Webhook role & default selection handlers
+  const handleAddWebhookRole = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setWebhookFormError('');
+    const cleanName = newWebhookRoleName.trim().slice(0, 40);
+    const cleanRoleId = normalizeDiscordRoleId(newWebhookRoleId);
+    if (!cleanName) {
+      setWebhookFormError('Enter a role name (e.g., Budget Lead).');
+      return;
+    }
+    if (cleanName.toLowerCase() === 'no ping') {
+      setWebhookFormError('"No ping" is already included as a built-in option.');
+      return;
+    }
+    if (!cleanRoleId) {
+      setWebhookFormError(
+        'Enter a valid Discord Role ID (15–25 digits, or paste <@&roleId>).'
+      );
+      return;
+    }
+    if (
+      webhookSettings.roles.some(
+        (r) => r.name.toLowerCase() === cleanName.toLowerCase()
+      )
+    ) {
+      setWebhookFormError(`A role named "${cleanName}" already exists.`);
+      return;
+    }
+    if (webhookSettings.roles.some((r) => r.roleId === cleanRoleId)) {
+      setWebhookFormError(`Discord Role ID ${cleanRoleId} is already added.`);
+      return;
+    }
+
+    const prevSettings: WebhookSettings = {
+      roles: [...webhookSettings.roles],
+      defaultSelection: webhookSettings.defaultSelection,
+    };
+    const nextRole: WebhookPingRole = {
+      id: `role_${cleanRoleId}`,
+      name: cleanName,
+      roleId: cleanRoleId,
+    };
+    const nextSettings: WebhookSettings = {
+      roles: [...webhookSettings.roles, nextRole],
+      defaultSelection: webhookSettings.defaultSelection,
+    };
+
+    setBusy(true);
+    try {
+      await saveWebhookSettings(nextSettings);
+      setNewWebhookRoleName('');
+      setNewWebhookRoleId('');
+      recordUndo('admin', {
+        label: `Add webhook role "${cleanName}"`,
+        undo: () => saveWebhookSettings(prevSettings, { silent: true }),
+        redo: () => saveWebhookSettings(nextSettings, { silent: true }),
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Failed to add Discord role.';
+      setWebhookFormError(msg);
+      pushToast('error', msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveEditWebhookRole = async (roleEntryId: string) => {
+    setWebhookFormError('');
+    const cleanName = editWebhookRoleName.trim().slice(0, 40);
+    const cleanRoleId = normalizeDiscordRoleId(editWebhookRoleIdInput);
+    if (!cleanName) {
+      setWebhookFormError('Role name cannot be empty.');
+      return;
+    }
+    if (cleanName.toLowerCase() === 'no ping') {
+      setWebhookFormError('"No ping" is reserved as a built-in option.');
+      return;
+    }
+    if (!cleanRoleId) {
+      setWebhookFormError('Enter a valid Discord Role ID (15–25 digits).');
+      return;
+    }
+    if (
+      webhookSettings.roles.some(
+        (r) =>
+          r.id !== roleEntryId &&
+          r.name.toLowerCase() === cleanName.toLowerCase()
+      )
+    ) {
+      setWebhookFormError(`Another role is already named "${cleanName}".`);
+      return;
+    }
+    if (
+      webhookSettings.roles.some(
+        (r) => r.id !== roleEntryId && r.roleId === cleanRoleId
+      )
+    ) {
+      setWebhookFormError(`Discord Role ID ${cleanRoleId} is already in use.`);
+      return;
+    }
+
+    const prevSettings: WebhookSettings = {
+      roles: [...webhookSettings.roles],
+      defaultSelection: webhookSettings.defaultSelection,
+    };
+    const nextSettings: WebhookSettings = {
+      roles: webhookSettings.roles.map((r) =>
+        r.id === roleEntryId
+          ? { ...r, name: cleanName, roleId: cleanRoleId }
+          : r
+      ),
+      defaultSelection: webhookSettings.defaultSelection,
+    };
+
+    setBusy(true);
+    try {
+      await saveWebhookSettings(nextSettings);
+      setEditingWebhookRoleId(null);
+      setEditWebhookRoleName('');
+      setEditWebhookRoleIdInput('');
+      recordUndo('admin', {
+        label: `Update webhook role "${cleanName}"`,
+        undo: () => saveWebhookSettings(prevSettings, { silent: true }),
+        redo: () => saveWebhookSettings(nextSettings, { silent: true }),
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Failed to update Discord role.';
+      setWebhookFormError(msg);
+      pushToast('error', msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleMoveWebhookRole = async (index: number, delta: -1 | 1) => {
+    const toIndex = index + delta;
+    if (
+      index < 0 ||
+      toIndex < 0 ||
+      index >= webhookSettings.roles.length ||
+      toIndex >= webhookSettings.roles.length
+    ) {
+      return;
+    }
+    const prevSettings: WebhookSettings = {
+      roles: [...webhookSettings.roles],
+      defaultSelection: webhookSettings.defaultSelection,
+    };
+    const nextRoles = [...webhookSettings.roles];
+    const [moved] = nextRoles.splice(index, 1);
+    nextRoles.splice(toIndex, 0, moved);
+    const nextSettings: WebhookSettings = {
+      roles: nextRoles,
+      defaultSelection: webhookSettings.defaultSelection,
+    };
+    setBusy(true);
+    try {
+      await saveWebhookSettings(nextSettings);
+      recordUndo('admin', {
+        label: `Reorder webhook role "${moved.name}"`,
+        undo: () => saveWebhookSettings(prevSettings, { silent: true }),
+        redo: () => saveWebhookSettings(nextSettings, { silent: true }),
+      });
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to reorder role.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveWebhookRole = async (role: WebhookPingRole) => {
+    const prevSettings: WebhookSettings = {
+      roles: [...webhookSettings.roles],
+      defaultSelection: webhookSettings.defaultSelection,
+    };
+    const nextRoles = webhookSettings.roles.filter((r) => r.id !== role.id);
+    const nextSettings: WebhookSettings = {
+      roles: nextRoles,
+      defaultSelection:
+        webhookSettings.defaultSelection === role.id
+          ? NO_PING_ROLE_VALUE
+          : webhookSettings.defaultSelection,
+    };
+    setBusy(true);
+    try {
+      await saveWebhookSettings(nextSettings);
+      if (editingWebhookRoleId === role.id) {
+        setEditingWebhookRoleId(null);
+      }
+      recordUndo('admin', {
+        label: `Remove webhook role "${role.name}"`,
+        undo: () => saveWebhookSettings(prevSettings, { silent: true }),
+        redo: () => saveWebhookSettings(nextSettings, { silent: true }),
+      });
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to remove role.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleChangeDefaultWebhookRole = async (nextDefault: string) => {
+    const currentDefault = resolveDefaultWebhookSelection(webhookSettings);
+    if (nextDefault === currentDefault) return;
+    const prevSettings: WebhookSettings = {
+      roles: [...webhookSettings.roles],
+      defaultSelection: currentDefault,
+    };
+    const nextSettings: WebhookSettings = {
+      roles: [...webhookSettings.roles],
+      defaultSelection: nextDefault,
+    };
+    setBusy(true);
+    try {
+      await saveWebhookSettings(nextSettings);
+      recordUndo('admin', {
+        label: 'Change default webhook ping role',
+        undo: () => saveWebhookSettings(prevSettings, { silent: true }),
+        redo: () => saveWebhookSettings(nextSettings, { silent: true }),
+      });
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : 'Failed to update default webhook ping role.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResetWebhookSettings = async () => {
+    const prevSettings: WebhookSettings = {
+      roles: [...webhookSettings.roles],
+      defaultSelection: webhookSettings.defaultSelection,
+    };
+    const nextSettings: WebhookSettings = {
+      roles: [...DEFAULT_WEBHOOK_SETTINGS.roles],
+      defaultSelection: DEFAULT_WEBHOOK_SETTINGS.defaultSelection,
+    };
+    setBusy(true);
+    setWebhookFormError('');
+    setEditingWebhookRoleId(null);
+    try {
+      await saveWebhookSettings(nextSettings);
+      recordUndo('admin', {
+        label: 'Reset Discord webhook settings',
+        undo: () => saveWebhookSettings(prevSettings, { silent: true }),
+        redo: () => saveWebhookSettings(nextSettings, { silent: true }),
+      });
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to reset webhook settings.'
+      );
     } finally {
       setBusy(false);
     }
@@ -1301,6 +1592,296 @@ export const AdminView: React.FC = () => {
           ) : null}
         </section>
       </div>
+
+      {/* Discord Purchase Webhook Configuration */}
+      <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Bell className="w-4 h-4 text-red-500" />
+            <div>
+              <h2 className="text-lg font-bold">
+                Discord Purchase Webhook ({webhookSettings.roles.length} Role
+                {webhookSettings.roles.length === 1 ? '' : 's'})
+              </h2>
+              <p className="text-xs text-zinc-500">
+                Manage Discord roles available in the purchase request ping
+                dropdown and choose which option is selected by default.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleResetWebhookSettings()}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-xs font-semibold hover:border-zinc-400 shrink-0"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Reset Defaults</span>
+          </button>
+        </div>
+
+        {/* Default Selection + Add Role Form */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          <div className="lg:col-span-4 p-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] space-y-2">
+            <label className="block text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+              Default Role Ping Selection
+            </label>
+            <CustomSelect
+              ariaLabel="Default Discord webhook ping role"
+              value={resolveDefaultWebhookSelection(webhookSettings)}
+              onChange={(val) => void handleChangeDefaultWebhookRole(val)}
+              disabled={busy}
+              size="sm"
+              surface="card"
+              className="w-full"
+              options={buildWebhookPingOptions(webhookSettings.roles)}
+            />
+            <p className="text-[11px] text-zinc-500">
+              Every purchase request dialog pre-selects this option while still
+              allowing members to switch roles or uncheck the webhook.
+            </p>
+          </div>
+
+          <form
+            onSubmit={handleAddWebhookRole}
+            className="lg:col-span-8 p-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] space-y-2.5"
+          >
+            <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+              Add Discord Ping Role
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+              <input
+                type="text"
+                maxLength={40}
+                value={newWebhookRoleName}
+                onChange={(e) => {
+                  setNewWebhookRoleName(e.target.value);
+                  setWebhookFormError('');
+                }}
+                placeholder="Role name (e.g., Budget Lead)"
+                className="sm:col-span-5 px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#131317] text-xs"
+              />
+              <input
+                type="text"
+                maxLength={32}
+                value={newWebhookRoleId}
+                onChange={(e) => {
+                  setNewWebhookRoleId(e.target.value);
+                  setWebhookFormError('');
+                }}
+                placeholder="Discord Role ID (e.g., 123456789012345678)"
+                className="sm:col-span-5 px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#131317] text-xs font-mono-tabular"
+              />
+              <button
+                type="submit"
+                disabled={busy}
+                className="sm:col-span-2 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-semibold"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add</span>
+              </button>
+            </div>
+            {webhookFormError ? (
+              <p className="text-[11px] font-medium text-red-500">
+                {webhookFormError}
+              </p>
+            ) : (
+              <p className="text-[11px] text-zinc-500">
+                Enable Discord Developer Mode, right-click a role -&gt; Copy Role
+                ID (15–25 digits, or paste <code className="font-mono-tabular">&lt;@&amp;ID&gt;</code>).
+              </p>
+            )}
+          </form>
+        </div>
+
+        {/* Configured Roles List */}
+        <div className="divide-y divide-zinc-100 dark:divide-zinc-800 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/40 dark:bg-[#09090B]">
+          {/* Built-in No ping option */}
+          <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="font-mono-tabular text-zinc-400 w-5 text-right shrink-0">
+                —
+              </span>
+              <div className="min-w-0">
+                <div className="font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
+                  <span>No ping</span>
+                  {resolveDefaultWebhookSelection(webhookSettings) ===
+                  NO_PING_ROLE_VALUE ? (
+                    <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-600/15 text-red-600 dark:text-red-400">
+                      Default
+                    </span>
+                  ) : null}
+                </div>
+                <div className="text-[11px] text-zinc-500">
+                  Built-in option — posts purchase embed without mentioning a role
+                </div>
+              </div>
+            </div>
+            {resolveDefaultWebhookSelection(webhookSettings) !==
+            NO_PING_ROLE_VALUE ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void handleChangeDefaultWebhookRole(NO_PING_ROLE_VALUE)
+                }
+                className="px-2.5 py-1 rounded border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 shrink-0"
+              >
+                Set Default
+              </button>
+            ) : null}
+          </div>
+
+          {webhookSettings.roles.length === 0 ? (
+            <div className="px-3.5 py-5 text-center text-xs text-zinc-500">
+              No custom Discord roles added yet. Add a role name and Role ID above
+              to enable role pings.
+            </div>
+          ) : (
+            webhookSettings.roles.map((role, idx) => {
+              const isEditing = editingWebhookRoleId === role.id;
+              const isDefault =
+                resolveDefaultWebhookSelection(webhookSettings) === role.id;
+
+              return (
+                <div
+                  key={role.id}
+                  className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  {isEditing ? (
+                    <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+                      <input
+                        type="text"
+                        maxLength={40}
+                        value={editWebhookRoleName}
+                        onChange={(e) => {
+                          setEditWebhookRoleName(e.target.value);
+                          setWebhookFormError('');
+                        }}
+                        placeholder="Role name"
+                        className="px-2.5 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#131317] text-xs min-w-[140px] flex-1"
+                      />
+                      <input
+                        type="text"
+                        maxLength={32}
+                        value={editWebhookRoleIdInput}
+                        onChange={(e) => {
+                          setEditWebhookRoleIdInput(e.target.value);
+                          setWebhookFormError('');
+                        }}
+                        placeholder="Discord Role ID"
+                        className="px-2.5 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#131317] text-xs font-mono-tabular min-w-[180px] flex-1"
+                      />
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleSaveEditWebhookRole(role.id)}
+                        title="Save role"
+                        className="p-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setEditingWebhookRoleId(null);
+                          setEditWebhookRoleName('');
+                          setEditWebhookRoleIdInput('');
+                          setWebhookFormError('');
+                        }}
+                        title="Cancel"
+                        className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-500"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <span className="font-mono-tabular text-zinc-400 w-5 text-right shrink-0">
+                          {idx + 1}.
+                        </span>
+                        <div className="min-w-0">
+                          <div className="font-semibold text-zinc-900 dark:text-zinc-100 flex flex-wrap items-center gap-2">
+                            <span className="truncate">{role.name}</span>
+                            {isDefault ? (
+                              <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-600/15 text-red-600 dark:text-red-400">
+                                Default
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="text-[11px] font-mono-tabular text-zinc-500 truncate">
+                            ID: {role.roleId}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        {!isDefault ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              void handleChangeDefaultWebhookRole(role.id)
+                            }
+                            className="px-2 py-1 rounded border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 mr-1"
+                          >
+                            Set Default
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          disabled={busy || idx === 0}
+                          onClick={() => void handleMoveWebhookRole(idx, -1)}
+                          title={`Move ${role.name} up`}
+                          className="p-1.5 rounded border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 disabled:opacity-30 disabled:pointer-events-none text-zinc-600 dark:text-zinc-300"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            busy || idx === webhookSettings.roles.length - 1
+                          }
+                          onClick={() => void handleMoveWebhookRole(idx, 1)}
+                          title={`Move ${role.name} down`}
+                          className="p-1.5 rounded border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 disabled:opacity-30 disabled:pointer-events-none text-zinc-600 dark:text-zinc-300"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            setEditingWebhookRoleId(role.id);
+                            setEditWebhookRoleName(role.name);
+                            setEditWebhookRoleIdInput(role.roleId);
+                            setWebhookFormError('');
+                          }}
+                          title={`Edit ${role.name}`}
+                          className="p-1.5 rounded border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-zinc-600 dark:text-zinc-300"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleRemoveWebhookRole(role)}
+                          title={`Remove ${role.name}`}
+                          className="p-1.5 rounded hover:bg-red-500/15 text-red-500"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      </section>
 
       {/* Team Projects & Editor Passwords */}
       <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] p-5 space-y-4">

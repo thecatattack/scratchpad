@@ -13,6 +13,7 @@ import {
   DEFAULT_MACHINES,
   DEFAULT_MODE_PASSKEYS,
   DEFAULT_USER_PREFERENCES,
+  DEFAULT_WEBHOOK_SETTINGS,
   MAIN_BOM_SUBASSEMBLY_ID,
   MAX_FILE_SIZE_BYTES,
   MAX_TOTAL_STORAGE_BYTES,
@@ -26,6 +27,7 @@ import {
   UserActivityEntry,
   UserActivityTargetType,
   UserPreferences,
+  WebhookSettings,
 } from '../types';
 import {
   AppUser,
@@ -61,6 +63,7 @@ import {
   unwrapAdminVaultPrivateKey,
   verifySecret,
 } from '../utils/passkeyCrypto';
+import { sanitizeWebhookSettings } from '../utils/discordWebhook';
 
 export interface ToastMessage {
   id: string;
@@ -125,6 +128,7 @@ interface AppContextValue {
   projectsLoading: boolean;
   machines: string[];
   catalogLists: CatalogLists;
+  webhookSettings: WebhookSettings;
   modePasskeys: ModePasskeys;
   adminVault: AdminPasswordVault | null;
   adminVaultUnlocked: boolean;
@@ -312,6 +316,10 @@ interface AppContextValue {
   ) => Promise<void>;
   saveCatalogLists: (
     nextCatalog: CatalogLists,
+    options?: { silent?: boolean }
+  ) => Promise<void>;
+  saveWebhookSettings: (
+    nextWebhook: WebhookSettings,
     options?: { silent?: boolean }
   ) => Promise<void>;
   saveModePasskeys: (
@@ -948,6 +956,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const [machines, setMachines] = useState<string[]>(DEFAULT_MACHINES);
   const [catalogLists, setCatalogLists] = useState<CatalogLists>(
     DEFAULT_CATALOG_LISTS
+  );
+  const [webhookSettings, setWebhookSettings] = useState<WebhookSettings>(
+    DEFAULT_WEBHOOK_SETTINGS
   );
   const [modePasskeys, setModePasskeys] = useState<ModePasskeys>(
     DEFAULT_MODE_PASSKEYS
@@ -1679,7 +1690,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     const { data, error } = await supabase
       .from('settings')
       .select('*')
-      .in('id', ['machines', 'catalog', 'passkeys', 'admin_vault']);
+      .in('id', ['machines', 'catalog', 'passkeys', 'admin_vault', 'webhook']);
 
     if (error) {
       if (!isMissingSchemaError(error)) {
@@ -1835,6 +1846,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       if (adminVaultPrivateKeyRef.current) {
         await decryptVaultEntries(normalizedVault, adminVaultPrivateKeyRef.current);
       }
+    }
+
+    const webhookData = byId.get('webhook');
+    if (webhookData) {
+      setWebhookSettings(sanitizeWebhookSettings(webhookData));
+    } else {
+      void supabase
+        .from('settings')
+        .upsert(
+          {
+            id: 'webhook',
+            team_code: 'FRC451',
+            data: DEFAULT_WEBHOOK_SETTINGS,
+            updated_by: user.uid,
+            updated_at: nowIso(),
+          },
+          { onConflict: 'id', ignoreDuplicates: true }
+        )
+        .then(({ error: seedErr }) => {
+          if (seedErr && !isMissingSchemaError(seedErr)) {
+            console.warn('Could not seed default webhook settings:', seedErr.message);
+          }
+        });
     }
   }, [user, decryptVaultEntries]);
 
@@ -3896,6 +3930,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     [user, pushToast, sanitizeSettingList, logUserActivity]
   );
 
+  const saveWebhookSettings = useCallback(
+    async (nextWebhook: WebhookSettings, options?: { silent?: boolean }) => {
+      if (!user) throw new Error('Must be signed in.');
+      const cleanWebhook = sanitizeWebhookSettings(nextWebhook);
+      const { error } = await supabase.from('settings').upsert({
+        id: 'webhook',
+        team_code: 'FRC451',
+        data: cleanWebhook,
+        updated_by: user.uid,
+        updated_at: nowIso(),
+      });
+      if (error) {
+        handleSupabaseError(error, OperationType.WRITE, 'settings/webhook');
+      }
+      setWebhookSettings(cleanWebhook);
+      if (!options?.silent) {
+        pushToast('success', 'Discord webhook settings updated.');
+        void logUserActivity({
+          action: 'settings',
+          targetType: 'settings',
+          targetId: 'webhook',
+          targetName: 'Discord Webhook Settings',
+          summary: `Updated webhook ping roles (${cleanWebhook.roles.length})`,
+        });
+      }
+    },
+    [user, pushToast, logUserActivity]
+  );
+
   const saveModePasskeys = useCallback(
     async (
       nextPasskeys: {
@@ -4255,6 +4318,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         projectsLoading,
         machines,
         catalogLists,
+        webhookSettings,
         modePasskeys,
         adminVault,
         adminVaultUnlocked,
@@ -4312,6 +4376,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         restorePartSnapshot,
         saveMachinesRoster,
         saveCatalogLists,
+        saveWebhookSettings,
         saveModePasskeys,
         updateProjectPassword,
         recalculateStorageUsage,

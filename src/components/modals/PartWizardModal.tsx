@@ -12,6 +12,7 @@ import {
 import {
   MAX_FILE_SIZE_BYTES,
   MaterialCategory,
+  NO_PING_ROLE_VALUE,
   PRIORITIES,
   Part,
   PartPriority,
@@ -30,9 +31,14 @@ import {
 } from '../../supabase';
 import { getPartDrawingPdfs } from '../../utils/bomAggregator';
 import { computeNextPartSnapshot } from '../../utils/undoHelpers';
-import { notifyDiscordPurchaseRequests } from '../../utils/discordWebhook';
+import {
+  notifyDiscordPurchaseRequests,
+  resolveDefaultWebhookSelection,
+  resolveWebhookPingSelection,
+} from '../../utils/discordWebhook';
 import { CustomSelect } from '../ui/CustomSelect';
 import { Modal } from '../ui/Modal';
+import { WebhookNotifyControls } from '../ui/WebhookNotifyControls';
 
 interface PartWizardModalProps {
   open: boolean;
@@ -57,6 +63,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
     projects,
     machines,
     catalogLists,
+    webhookSettings,
     userPreferences,
     createPart,
     updatePart,
@@ -108,6 +115,10 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
   const [splitVendorLink, setSplitVendorLink] = useState('');
   const [splitUnitPrice, setSplitUnitPrice] = useState('');
   const [sendSplitRequestNow, setSendSplitRequestNow] = useState(true);
+  const [sendWebhook, setSendWebhook] = useState(true);
+  const [webhookPingSelection, setWebhookPingSelection] = useState<string>(
+    NO_PING_ROLE_VALUE
+  );
   const [vendorSelect, setVendorSelect] = useState(vendorsList[0] || 'Other');
   const [customVendor, setCustomVendor] = useState('');
   const [selectedMachines, setSelectedMachines] = useState<string[]>([]);
@@ -153,6 +164,8 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
     setSplitVendorLink('');
     setSplitUnitPrice('');
     setSendSplitRequestNow(true);
+    setSendWebhook(true);
+    setWebhookPingSelection(resolveDefaultWebhookSelection(webhookSettings));
     setVendorSelect(vendorsList[0] || 'Other');
     setCustomVendor('');
     setSelectedMachines([]);
@@ -173,6 +186,12 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
     setPriority(userPreferences.defaultPartPriority);
     setNotes('');
   };
+
+  useEffect(() => {
+    if (!open) return;
+    setSendWebhook(true);
+    setWebhookPingSelection(resolveDefaultWebhookSelection(webhookSettings));
+  }, [open, webhookSettings]);
 
   useEffect(() => {
     if (!open) return;
@@ -778,40 +797,53 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
               );
             },
           });
-          const discordRes = await notifyDiscordPurchaseRequests({
-            projectId,
-            projectName,
-            requestKind: 'split',
-            items: [
-              {
-                partName: sparesOnlyPayload.name,
-                partNumber: sparesOnlyPayload.partNumber,
-                partType: sparesOnlyPayload.type,
-                status: 'Requested',
-                subassemblyLabel: resolvedSubLabel,
-                source: 'Inventory',
-                vendorOrManufacturer: sparesOnlyPayload.vendor || '',
-                quantity: sparesOnlyPayload.quantity,
-                sparesRequested: sparesOnlyPayload.sparesRequested,
-                unitPrice: sparesOnlyPayload.price ?? null,
-                priority: sparesOnlyPayload.priority,
-                vendorLink: sparesOnlyPayload.vendorLink,
-                pictureUrl: sparesOnlyPayload.pictureUrl || '',
-                notes: sparesOnlyPayload.notes,
-              },
-            ],
-          });
-          if (discordRes.ok) {
-            pushToast(
-              'success',
-              `Updated "${sparesOnlyPayload.name}" (${totalQty} in inventory, ${cleanSparesToBuy} spares requested) and posted to Discord.`
+          if (sendWebhook) {
+            const pingResolved = resolveWebhookPingSelection(
+              webhookSettings,
+              webhookPingSelection
             );
+            const discordRes = await notifyDiscordPurchaseRequests({
+              projectId,
+              projectName,
+              requestKind: 'split',
+              pingMode: pingResolved.pingMode,
+              pingRoleId: pingResolved.pingRoleId,
+              items: [
+                {
+                  partName: sparesOnlyPayload.name,
+                  partNumber: sparesOnlyPayload.partNumber,
+                  partType: sparesOnlyPayload.type,
+                  status: 'Requested',
+                  subassemblyLabel: resolvedSubLabel,
+                  source: 'Inventory',
+                  vendorOrManufacturer: sparesOnlyPayload.vendor || '',
+                  quantity: sparesOnlyPayload.quantity,
+                  sparesRequested: sparesOnlyPayload.sparesRequested,
+                  unitPrice: sparesOnlyPayload.price ?? null,
+                  priority: sparesOnlyPayload.priority,
+                  vendorLink: sparesOnlyPayload.vendorLink,
+                  pictureUrl: sparesOnlyPayload.pictureUrl || '',
+                  notes: sparesOnlyPayload.notes,
+                },
+              ],
+            });
+            if (discordRes.ok) {
+              pushToast(
+                'success',
+                `Updated "${sparesOnlyPayload.name}" (${totalQty} in inventory, ${cleanSparesToBuy} spares requested) and posted to Discord.`
+              );
+            } else {
+              pushToast(
+                'info',
+                `Updated "${sparesOnlyPayload.name}", but Discord post failed: ${
+                  discordRes.error || 'unknown error'
+                }`
+              );
+            }
           } else {
             pushToast(
-              'info',
-              `Updated "${sparesOnlyPayload.name}", but Discord post failed: ${
-                discordRes.error || 'unknown error'
-              }`
+              'success',
+              `Updated "${sparesOnlyPayload.name}" (${totalQty} in inventory, ${cleanSparesToBuy} spares requested).`
             );
           }
           onClose();
@@ -842,36 +874,44 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
               );
             },
           });
-          const discordRes = await notifyDiscordPurchaseRequests({
-            projectId,
-            projectName,
-            requestKind: 'split',
-            items: [
-              {
-                partName: sparesOnlyPayload.name,
-                partNumber: sparesOnlyPayload.partNumber,
-                partType: sparesOnlyPayload.type,
-                status: 'Requested',
-                subassemblyLabel: resolvedSubLabel,
-                source: 'Inventory',
-                vendorOrManufacturer: sparesOnlyPayload.vendor || '',
-                quantity: sparesOnlyPayload.quantity,
-                sparesRequested: sparesOnlyPayload.sparesRequested,
-                unitPrice: sparesOnlyPayload.price ?? null,
-                priority: sparesOnlyPayload.priority,
-                vendorLink: sparesOnlyPayload.vendorLink,
-                pictureUrl: sparesOnlyPayload.pictureUrl || '',
-                notes: sparesOnlyPayload.notes,
-              },
-            ],
-          });
-          if (!discordRes.ok) {
-            pushToast(
-              'info',
-              `Part saved, but Discord post failed: ${
-                discordRes.error || 'unknown error'
-              }`
+          if (sendWebhook) {
+            const pingResolved = resolveWebhookPingSelection(
+              webhookSettings,
+              webhookPingSelection
             );
+            const discordRes = await notifyDiscordPurchaseRequests({
+              projectId,
+              projectName,
+              requestKind: 'split',
+              pingMode: pingResolved.pingMode,
+              pingRoleId: pingResolved.pingRoleId,
+              items: [
+                {
+                  partName: sparesOnlyPayload.name,
+                  partNumber: sparesOnlyPayload.partNumber,
+                  partType: sparesOnlyPayload.type,
+                  status: 'Requested',
+                  subassemblyLabel: resolvedSubLabel,
+                  source: 'Inventory',
+                  vendorOrManufacturer: sparesOnlyPayload.vendor || '',
+                  quantity: sparesOnlyPayload.quantity,
+                  sparesRequested: sparesOnlyPayload.sparesRequested,
+                  unitPrice: sparesOnlyPayload.price ?? null,
+                  priority: sparesOnlyPayload.priority,
+                  vendorLink: sparesOnlyPayload.vendorLink,
+                  pictureUrl: sparesOnlyPayload.pictureUrl || '',
+                  notes: sparesOnlyPayload.notes,
+                },
+              ],
+            });
+            if (!discordRes.ok) {
+              pushToast(
+                'info',
+                `Part saved, but Discord post failed: ${
+                  discordRes.error || 'unknown error'
+                }`
+              );
+            }
           }
           if (addAnother) {
             resetForm();
@@ -959,11 +999,17 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
               );
             },
           });
-          if (sendSplitRequestNow) {
+          if (sendSplitRequestNow && sendWebhook) {
+            const pingResolved = resolveWebhookPingSelection(
+              webhookSettings,
+              webhookPingSelection
+            );
             const discordRes = await notifyDiscordPurchaseRequests({
               projectId,
               projectName,
               requestKind: 'split',
+              pingMode: pingResolved.pingMode,
+              pingRoleId: pingResolved.pingRoleId,
               items: [
                 {
                   partName: purchasedPayload.name,
@@ -1029,11 +1075,17 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
               ]);
             },
           });
-          if (sendSplitRequestNow) {
+          if (sendSplitRequestNow && sendWebhook) {
+            const pingResolved = resolveWebhookPingSelection(
+              webhookSettings,
+              webhookPingSelection
+            );
             const discordRes = await notifyDiscordPurchaseRequests({
               projectId,
               projectName,
               requestKind: 'split',
+              pingMode: pingResolved.pingMode,
+              pingRoleId: pingResolved.pingRoleId,
               items: [
                 {
                   partName: purchasedPayload.name,
@@ -1562,6 +1614,19 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
                           All {totalQty} BOM units will be recorded as In Inventory (Obtained), and {sparesQty} spare{sparesQty === 1 ? '' : 's'} will be sent to Spending Manager.
                         </p>
                       )}
+
+                      {purchaseBomQty === 0 || sendSplitRequestNow ? (
+                        <WebhookNotifyControls
+                          sendWebhook={sendWebhook}
+                          onSendWebhookChange={setSendWebhook}
+                          pingSelection={webhookPingSelection}
+                          onPingSelectionChange={setWebhookPingSelection}
+                          roles={webhookSettings.roles}
+                          surface="card"
+                          disabled={saving}
+                          compact
+                        />
+                      ) : null}
                     </div>
                   );
                 })() : null}
