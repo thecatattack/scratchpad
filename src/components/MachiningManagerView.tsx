@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronRight,
   FileText,
   GripVertical,
   History,
@@ -7,6 +9,7 @@ import {
   Kanban,
   Layers,
   LayoutGrid,
+  ListTree,
   Paperclip,
   Search,
   StickyNote,
@@ -20,6 +23,7 @@ import {
   formatMainBomLabel,
   getDescendantSubassemblyIds,
   getPartDrawingPdfs,
+  getSubassemblyBreadcrumb,
 } from '../utils/bomAggregator';
 import { computeNextPartSnapshot } from '../utils/undoHelpers';
 import { CustomSelect } from './ui/CustomSelect';
@@ -28,6 +32,21 @@ import { PriorityLabel, StatusLabel } from './ui/StatusText';
 import { SubassemblyLabels } from './ui/SubassemblyLabels';
 import { UndoRedoButtons } from './ui/UndoRedoButtons';
 import { ActiveDetailModal, DetailModals } from './modals/DetailModals';
+
+function isMachiningQueuePart(
+  p: Pick<AggregatedPart, 'source' | 'status' | 'sparesRequested'>
+): boolean {
+  if (p.source !== 'In-House') return false;
+  return (
+    p.status === 'Requested' ||
+    p.status === 'Needs Drawing' ||
+    p.status === 'Needs CAM' ||
+    p.status === 'Ready for Machine' ||
+    p.status === 'In-Progress' ||
+    p.status === 'Obtained' ||
+    p.sparesRequested > 0
+  );
+}
 
 interface MachiningManagerViewProps {
   selectedProjectId: string | null;
@@ -52,6 +71,10 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
   } = useApp();
   const canEditQueue = Boolean(user && user.emailVerified && teamUnlocked);
   const [selectedSubId, setSelectedSubId] = useState<'main' | string>('main');
+  const [collapsedTreeIds, setCollapsedTreeIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [mobileTreeOpen, setMobileTreeOpen] = useState(false);
   const [viewMode, setViewMode] = useState<'cards' | 'kanban'>(
     userPreferences.defaultQueueView
   );
@@ -67,6 +90,12 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
     setViewMode(userPreferences.defaultQueueView);
   }, [userPreferences.defaultQueueView]);
 
+  useEffect(() => {
+    setSelectedSubId('main');
+    setCollapsedTreeIds({});
+    setMobileTreeOpen(false);
+  }, [selectedProjectId]);
+
   const selectedProject = useMemo(
     () => projects.find((p) => p.id === selectedProjectId) ?? null,
     [projects, selectedProjectId]
@@ -79,6 +108,82 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
     () => buildSubassemblyTreeList(subassemblies),
     [subassemblies]
   );
+
+  useEffect(() => {
+    if (
+      selectedSubId !== 'main' &&
+      !loading &&
+      !subassemblies.some((s) => s.id === selectedSubId)
+    ) {
+      setSelectedSubId('main');
+    }
+  }, [selectedSubId, loading, subassemblies]);
+
+  const activeSubassembly = useMemo(
+    () => subassemblies.find((s) => s.id === selectedSubId) ?? null,
+    [subassemblies, selectedSubId]
+  );
+
+  const breadcrumbChain = useMemo(() => {
+    if (selectedSubId === 'main') return [];
+    return getSubassemblyBreadcrumb(selectedSubId, subassemblies);
+  }, [selectedSubId, subassemblies]);
+
+  const nestedChildCount = useMemo(() => {
+    if (selectedSubId === 'main') return subassemblies.length;
+    return Math.max(
+      0,
+      getDescendantSubassemblyIds(selectedSubId, subassemblies).length - 1
+    );
+  }, [selectedSubId, subassemblies]);
+
+  const hasNestedSubassemblies = useMemo(
+    () => subTreeList.some((item) => item.childrenIds.length > 0),
+    [subTreeList]
+  );
+
+  const visibleSubTreeList = useMemo(() => {
+    const parentById = new Map(
+      subTreeList.map((t) => [t.subassembly.id, t.parentId])
+    );
+    return subTreeList.filter((item) => {
+      let curParent = item.parentId;
+      const seen = new Set<string>();
+      while (curParent && !seen.has(curParent)) {
+        seen.add(curParent);
+        if (collapsedTreeIds[curParent]) return false;
+        curParent = parentById.get(curParent) || '';
+      }
+      return true;
+    });
+  }, [subTreeList, collapsedTreeIds]);
+
+  const scopeJobStats = useMemo(() => {
+    const map = new Map<string, { total: number; active: number }>();
+    const mainJobs = buildFlattenedScopeParts(
+      allParts,
+      subassemblies,
+      'main',
+      selectedProject
+    ).filter(isMachiningQueuePart);
+    map.set('main', {
+      total: mainJobs.length,
+      active: mainJobs.filter((p) => p.status !== 'Obtained').length,
+    });
+    for (const sub of subassemblies) {
+      const jobs = buildFlattenedScopeParts(
+        allParts,
+        subassemblies,
+        sub.id,
+        selectedProject
+      ).filter(isMachiningQueuePart);
+      map.set(sub.id, {
+        total: jobs.length,
+        active: jobs.filter((p) => p.status !== 'Obtained').length,
+      });
+    }
+    return map;
+  }, [allParts, subassemblies, selectedProject]);
 
   const showProvenanceLabels = useMemo(
     () =>
@@ -94,19 +199,7 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
       selectedSubId,
       selectedProject
     );
-
-    return base.filter((p) => {
-      if (p.source !== 'In-House') return false;
-      return (
-        p.status === 'Requested' ||
-        p.status === 'Needs Drawing' ||
-        p.status === 'Needs CAM' ||
-        p.status === 'Ready for Machine' ||
-        p.status === 'In-Progress' ||
-        p.status === 'Obtained' ||
-        p.sparesRequested > 0
-      );
-    });
+    return base.filter(isMachiningQueuePart);
   }, [selectedSubId, allParts, subassemblies, selectedProject]);
 
   const handleKanbanDrop = async (targetStatus: PartStatus) => {
@@ -484,6 +577,212 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
     );
   };
 
+  const mainScopeStats = scopeJobStats.get('main') ?? { total: 0, active: 0 };
+
+  const renderAssemblyTreeContent = (closeMobileOnSelect: boolean) => (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2 px-1">
+        <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+          <ListTree className="w-3.5 h-3.5 text-red-500" />
+          <span>Assembly Hierarchy</span>
+        </div>
+        {hasNestedSubassemblies ? (
+          <button
+            type="button"
+            onClick={() => {
+              const anyCollapsed = subTreeList.some(
+                (item) => item.childrenIds.length > 0 && collapsedTreeIds[item.subassembly.id]
+              );
+              if (anyCollapsed) {
+                setCollapsedTreeIds({});
+              } else {
+                const next: Record<string, boolean> = {};
+                for (const item of subTreeList) {
+                  if (item.childrenIds.length > 0) {
+                    next[item.subassembly.id] = true;
+                  }
+                }
+                setCollapsedTreeIds(next);
+              }
+            }}
+            className="text-[11px] font-medium text-zinc-500 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+          >
+            {subTreeList.some(
+              (item) =>
+                item.childrenIds.length > 0 && collapsedTreeIds[item.subassembly.id]
+            )
+              ? 'Expand all'
+              : 'Collapse all'}
+          </button>
+        ) : null}
+      </div>
+
+      {/* Root Main BOM node */}
+      <button
+        type="button"
+        onClick={() => {
+          setSelectedSubId('main');
+          if (closeMobileOnSelect) setMobileTreeOpen(false);
+        }}
+        className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold transition-colors text-left ${
+          selectedSubId === 'main'
+            ? 'bg-red-600 text-white'
+            : 'text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800/80'
+        }`}
+      >
+        <span className="flex items-center gap-2 min-w-0">
+          <Layers
+            className={`w-3.5 h-3.5 shrink-0 ${
+              selectedSubId === 'main' ? 'text-white' : 'text-red-500'
+            }`}
+          />
+          <span className="truncate">
+            {formatMainBomLabel(selectedProject)}
+          </span>
+        </span>
+        <span
+          title={`${mainScopeStats.active} open / ${mainScopeStats.total} total machining jobs`}
+          className={`font-mono-tabular text-[11px] px-1.5 py-0.5 rounded shrink-0 ${
+            selectedSubId === 'main'
+              ? 'bg-white/20 text-white'
+              : mainScopeStats.active > 0
+              ? 'bg-red-500/10 text-red-600 dark:text-red-400'
+              : 'text-zinc-400 dark:text-zinc-500'
+          }`}
+        >
+          {mainScopeStats.total}
+        </span>
+      </button>
+
+      {/* Nested Subassembly Tree */}
+      {subassemblies.length === 0 ? (
+        <div className="px-2.5 py-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+          No subassemblies defined in this project yet.
+        </div>
+      ) : (
+        <div className="space-y-0.5 pt-1 border-t border-zinc-100 dark:border-zinc-800/80">
+          <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+            Subassemblies ({subassemblies.length})
+          </div>
+          <div className="space-y-0.5 max-h-[58vh] overflow-y-auto pr-0.5">
+            {visibleSubTreeList.map((item) => {
+              const sub = item.subassembly;
+              const active = selectedSubId === sub.id;
+              const hasChildren = item.childrenIds.length > 0;
+              const isCollapsed = Boolean(collapsedTreeIds[sub.id]);
+              const stats = scopeJobStats.get(sub.id) ?? { total: 0, active: 0 };
+
+              return (
+                <div
+                  key={sub.id}
+                  className="flex items-stretch gap-0.5 rounded-lg"
+                >
+                  {/* Visual depth guide rails so parent/child relationships read immediately */}
+                  {item.depth > 0 ? (
+                    <div
+                      className="flex items-stretch shrink-0"
+                      aria-hidden="true"
+                    >
+                      {Array.from({ length: item.depth }).map((_, levelIdx) => (
+                        <span
+                          key={levelIdx}
+                          className={`w-3.5 shrink-0 flex items-center justify-center ${
+                            levelIdx === item.depth - 1
+                              ? 'border-l border-zinc-200 dark:border-zinc-800'
+                              : 'border-l border-zinc-200/70 dark:border-zinc-800/70'
+                          }`}
+                        >
+                          {levelIdx === item.depth - 1 && !hasChildren ? (
+                            <span className="w-2 border-t border-zinc-300 dark:border-zinc-700" />
+                          ) : null}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  {hasChildren ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCollapsedTreeIds((prev) => ({
+                          ...prev,
+                          [sub.id]: !prev[sub.id],
+                        }))
+                      }
+                      aria-label={
+                        isCollapsed
+                          ? `Expand ${sub.name} child assemblies`
+                          : `Collapse ${sub.name} child assemblies`
+                      }
+                      title={
+                        isCollapsed
+                          ? 'Expand child subassemblies'
+                          : 'Collapse child subassemblies'
+                      }
+                      className="p-1.5 my-auto rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800 shrink-0"
+                    >
+                      {isCollapsed ? (
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  ) : item.depth === 0 && hasNestedSubassemblies ? (
+                    <span className="w-6 shrink-0" aria-hidden="true" />
+                  ) : null}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedSubId(sub.id);
+                      if (closeMobileOnSelect) setMobileTreeOpen(false);
+                    }}
+                    className={`flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors text-left ${
+                      active
+                        ? 'bg-red-600 text-white font-semibold'
+                        : stats.total === 0
+                        ? 'text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800/80'
+                        : 'text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800/80 font-medium'
+                    }`}
+                  >
+                    <span className="min-w-0 flex items-baseline gap-1.5 truncate">
+                      {sub.assemblyNumber ? (
+                        <span
+                          className={`font-mono-tabular text-[11px] shrink-0 ${
+                            active
+                              ? 'text-red-100'
+                              : 'text-zinc-500 dark:text-zinc-400'
+                          }`}
+                        >
+                          {sub.assemblyNumber}
+                        </span>
+                      ) : null}
+                      <span className="truncate">{sub.name}</span>
+                    </span>
+                    <span
+                      title={`${stats.active} open / ${stats.total} total machining jobs`}
+                      className={`font-mono-tabular text-[11px] px-1.5 py-0.5 rounded shrink-0 ${
+                        active
+                          ? 'bg-white/20 text-white'
+                          : stats.active > 0
+                          ? 'bg-red-500/10 text-red-600 dark:text-red-400 font-semibold'
+                          : stats.total > 0
+                          ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                          : 'text-zinc-400 dark:text-zinc-600'
+                      }`}
+                    >
+                      {stats.total}
+                    </span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-6 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -537,216 +836,296 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
         </div>
       </div>
 
-      {/* Subassembly Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-        <button
-          type="button"
-          onClick={() => setSelectedSubId('main')}
-          className={`px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors ${
-            selectedSubId === 'main'
-              ? 'border-red-600 bg-red-600 text-white'
-              : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317]'
-          }`}
-        >
-          <Layers className="w-3.5 h-3.5 inline mr-1.5" />
-          {formatMainBomLabel(selectedProject)} (All)
-        </button>
-        {subTreeList.map((item) => {
-          const sub = item.subassembly;
-          const prefix = item.depth > 0 ? `${'↳ '.repeat(Math.min(item.depth, 3))}` : '';
-          return (
-            <button
-              key={sub.id}
-              type="button"
-              onClick={() => setSelectedSubId(sub.id)}
-              className={`px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors ${
-                selectedSubId === sub.id
-                  ? 'border-red-600 bg-red-600 text-white'
-                  : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317]'
-              }`}
-            >
-              {prefix}
-              {sub.assemblyNumber} · {sub.name}
-            </button>
-          );
-        })}
-      </div>
+      {/* Structured Workspace Layout: Assembly Tree Sidebar + Machining Queue */}
+      <div className="flex flex-col lg:flex-row gap-6 items-start">
+        {/* Desktop Structured Assembly Tree Sidebar */}
+        <aside className="hidden lg:block w-72 xl:w-80 shrink-0 lg:sticky lg:top-20 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] p-3.5">
+          {renderAssemblyTreeContent(false)}
+        </aside>
 
-      {/* Search + Filter Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[240px]">
-          <div className="relative flex-1 min-w-[200px] max-w-sm">
-            <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search part, machine, machinist..."
-              className="w-full pl-9 pr-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs"
-            />
-          </div>
+        {/* Mobile / Tablet Collapsible Assembly Scope Selector */}
+        <div className="w-full lg:hidden rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] p-3 space-y-2.5">
+          <button
+            type="button"
+            onClick={() => setMobileTreeOpen((prev) => !prev)}
+            className="w-full flex items-center justify-between gap-3 text-left"
+          >
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
+                <ListTree className="w-3.5 h-3.5 text-red-500" />
+                <span>Viewing Assembly</span>
+              </div>
+              <div className="text-sm font-bold text-zinc-900 dark:text-white truncate mt-0.5">
+                {selectedSubId === 'main'
+                  ? `${formatMainBomLabel(selectedProject)} (All)`
+                  : activeSubassembly
+                  ? `${activeSubassembly.assemblyNumber ? `${activeSubassembly.assemblyNumber} · ` : ''}${activeSubassembly.name}`
+                  : 'Subassembly'}
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs font-semibold text-zinc-700 dark:text-zinc-200 shrink-0">
+              <span>{mobileTreeOpen ? 'Hide Tree' : 'Switch'}</span>
+              {mobileTreeOpen ? (
+                <ChevronDown className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5" />
+              )}
+            </span>
+          </button>
 
-          <CustomSelect
-            ariaLabel="Filter by machine"
-            value={machineFilter}
-            onChange={setMachineFilter}
-            surface="card"
-            size="sm"
-            options={[
-              { value: 'ALL', label: 'All Machines' },
-              ...availableMachines.map((m) => ({ value: m, label: m })),
-            ]}
-          />
-
-          <CustomSelect
-            ariaLabel="Filter by priority"
-            value={priorityFilter}
-            onChange={(val) => setPriorityFilter(val as 'ALL' | PartPriority)}
-            surface="card"
-            size="sm"
-            options={[
-              { value: 'ALL', label: 'All Priorities' },
-              ...PRIORITIES.map((pr) => ({ value: pr, label: pr })),
-            ]}
-          />
-
-          <CustomSelect
-            ariaLabel="Filter by status"
-            value={statusFilter}
-            onChange={(val) => setStatusFilter(val as 'ALL' | PartStatus)}
-            surface="card"
-            size="sm"
-            options={[
-              { value: 'ALL', label: 'All Statuses' },
-              { value: 'Requested', label: 'Requested' },
-              { value: 'Needs Drawing', label: 'Needs Drawing' },
-              { value: 'Needs CAM', label: 'Needs CAM' },
-              { value: 'Ready for Machine', label: 'Ready for Machine' },
-              { value: 'In-Progress', label: 'In-Progress' },
-              { value: 'Obtained', label: 'Obtained' },
-            ]}
-          />
-
-          {hasActiveFilters ? (
-            <button
-              type="button"
-              onClick={clearFilters}
-              className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs font-semibold text-red-600 dark:text-red-400 hover:border-red-500 transition-colors whitespace-nowrap"
-            >
-              Clear Filters
-            </button>
+          {mobileTreeOpen ? (
+            <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800">
+              {renderAssemblyTreeContent(true)}
+            </div>
           ) : null}
         </div>
-      </div>
 
-      {!loading && viewMode === 'cards' ? (
-        <StatusProgressBar
-          parts={statusStatsParts}
-          activeStatusFilter={statusFilter}
-          onSelectStatusFilter={setStatusFilter}
-          title="Machining Queue Progress"
-        />
-      ) : null}
-
-      {loading ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {[1, 2, 3].map((i) => (
-            <div
-              key={i}
-              className="h-48 rounded-xl bg-zinc-200/70 dark:bg-zinc-800/60 animate-pulse"
-            />
-          ))}
-        </div>
-      ) : requestedParts.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800 p-10 text-center space-y-2 text-sm text-zinc-500">
-          {baseRequestedParts.length === 0 ? (
-            <p>
-              No requested In-House machining jobs right now. Requests sent from
-              Parts Manager appear here automatically.
-            </p>
-          ) : (
-            <>
-              <p>No machining jobs match the current filters.</p>
-              <button
-                type="button"
-                onClick={clearFilters}
-                className="text-xs font-semibold text-red-600 dark:text-red-400 hover:underline"
+        {/* Main Queue Column */}
+        <div className="flex-1 min-w-0 w-full space-y-4">
+          {/* Active Scope Breadcrumb & Assembly Context Header */}
+          <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] px-4 py-3 space-y-1">
+            {breadcrumbChain.length > 0 ? (
+              <nav
+                aria-label="Assembly breadcrumb"
+                className="flex flex-wrap items-center gap-1 text-xs text-zinc-500 dark:text-zinc-400"
               >
-                Clear all filters
-              </button>
-            </>
+                <button
+                  type="button"
+                  onClick={() => setSelectedSubId('main')}
+                  className="hover:text-red-600 dark:hover:text-red-400 font-medium hover:underline"
+                >
+                  {formatMainBomLabel(selectedProject)}
+                </button>
+                {breadcrumbChain.map((crumb, idx) => {
+                  const isLast = idx === breadcrumbChain.length - 1;
+                  return (
+                    <React.Fragment key={crumb.id}>
+                      <ChevronRight className="w-3 h-3 shrink-0" />
+                      {isLast ? (
+                        <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                          {crumb.assemblyNumber
+                            ? `${crumb.assemblyNumber} · ${crumb.name}`
+                            : crumb.name}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedSubId(crumb.id)}
+                          className="hover:text-red-600 dark:hover:text-red-400 font-medium hover:underline"
+                        >
+                          {crumb.assemblyNumber
+                            ? `${crumb.assemblyNumber} · ${crumb.name}`
+                            : crumb.name}
+                        </button>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </nav>
+            ) : null}
+
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="text-lg font-bold tracking-tight text-zinc-900 dark:text-white">
+                {selectedSubId === 'main'
+                  ? `${formatMainBomLabel(selectedProject)} (All Assemblies)`
+                  : activeSubassembly
+                  ? `${activeSubassembly.assemblyNumber ? `${activeSubassembly.assemblyNumber} — ` : ''}${activeSubassembly.name}`
+                  : 'Subassembly'}
+              </h2>
+              <span className="text-xs text-zinc-500 dark:text-zinc-400 font-mono-tabular">
+                {nestedChildCount > 0
+                  ? `Includes ${nestedChildCount} nested subassembl${
+                      nestedChildCount === 1 ? 'y' : 'ies'
+                    } · `
+                  : ''}
+                {baseRequestedParts.length} job
+                {baseRequestedParts.length === 1 ? '' : 's'}
+              </span>
+            </div>
+            {selectedSubId !== 'main' && activeSubassembly?.description?.trim() ? (
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                {activeSubassembly.description.trim()}
+              </p>
+            ) : null}
+          </div>
+
+          {/* Search + Filter Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[240px]">
+              <div className="relative flex-1 min-w-[200px] max-w-sm">
+                <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search part, machine, machinist..."
+                  className="w-full pl-9 pr-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs"
+                />
+              </div>
+
+              <CustomSelect
+                ariaLabel="Filter by machine"
+                value={machineFilter}
+                onChange={setMachineFilter}
+                surface="card"
+                size="sm"
+                options={[
+                  { value: 'ALL', label: 'All Machines' },
+                  ...availableMachines.map((m) => ({ value: m, label: m })),
+                ]}
+              />
+
+              <CustomSelect
+                ariaLabel="Filter by priority"
+                value={priorityFilter}
+                onChange={(val) => setPriorityFilter(val as 'ALL' | PartPriority)}
+                surface="card"
+                size="sm"
+                options={[
+                  { value: 'ALL', label: 'All Priorities' },
+                  ...PRIORITIES.map((pr) => ({ value: pr, label: pr })),
+                ]}
+              />
+
+              <CustomSelect
+                ariaLabel="Filter by status"
+                value={statusFilter}
+                onChange={(val) => setStatusFilter(val as 'ALL' | PartStatus)}
+                surface="card"
+                size="sm"
+                options={[
+                  { value: 'ALL', label: 'All Statuses' },
+                  { value: 'Requested', label: 'Requested' },
+                  { value: 'Needs Drawing', label: 'Needs Drawing' },
+                  { value: 'Needs CAM', label: 'Needs CAM' },
+                  { value: 'Ready for Machine', label: 'Ready for Machine' },
+                  { value: 'In-Progress', label: 'In-Progress' },
+                  { value: 'Obtained', label: 'Obtained' },
+                ]}
+              />
+
+              {hasActiveFilters ? (
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs font-semibold text-red-600 dark:text-red-400 hover:border-red-500 transition-colors whitespace-nowrap"
+                >
+                  Clear Filters
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          {!loading && viewMode === 'cards' ? (
+            <StatusProgressBar
+              parts={statusStatsParts}
+              activeStatusFilter={statusFilter}
+              onSelectStatusFilter={setStatusFilter}
+              title="Machining Queue Progress"
+            />
+          ) : null}
+
+          {loading ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+              {[1, 2, 3].map((i) => (
+                <div
+                  key={i}
+                  className="h-48 rounded-xl bg-zinc-200/70 dark:bg-zinc-800/60 animate-pulse"
+                />
+              ))}
+            </div>
+          ) : requestedParts.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800 p-10 text-center space-y-2 text-sm text-zinc-500">
+              {baseRequestedParts.length === 0 ? (
+                <p>
+                  No requested In-House machining jobs right now in this scope.
+                  Requests sent from Parts Manager appear here automatically.
+                </p>
+              ) : (
+                <>
+                  <p>No machining jobs match the current filters.</p>
+                  <button
+                    type="button"
+                    onClick={clearFilters}
+                    className="text-xs font-semibold text-red-600 dark:text-red-400 hover:underline"
+                  >
+                    Clear all filters
+                  </button>
+                </>
+              )}
+            </div>
+          ) : viewMode === 'cards' ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+              {requestedParts.map((p) => renderCard(p, false))}
+            </div>
+          ) : (
+            <div
+              className={`grid grid-cols-1 md:grid-cols-2 gap-4 ${
+                statusFilter !== 'ALL' ? 'xl:grid-cols-1 max-w-xl' : 'xl:grid-cols-3'
+              }`}
+            >
+              {(statusFilter !== 'ALL'
+                ? [statusFilter]
+                : ([
+                    'Requested',
+                    'Needs Drawing',
+                    'Needs CAM',
+                    'Ready for Machine',
+                    'In-Progress',
+                    'Obtained',
+                  ] as PartStatus[])
+              ).map((statusKey) => {
+                const col = requestedParts.filter((p) => p.status === statusKey);
+                const isOver = dragOverStatus === statusKey;
+                return (
+                  <div
+                    key={statusKey}
+                    onDragOver={(e) => {
+                      if (!canEditQueue || !draggedPartId) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverStatus !== statusKey) {
+                        setDragOverStatus(statusKey);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverStatus === statusKey) {
+                        setDragOverStatus(null);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      if (!canEditQueue) return;
+                      e.preventDefault();
+                      handleKanbanDrop(statusKey);
+                    }}
+                    className={`rounded-xl border p-3.5 space-y-3 transition-colors ${
+                      isOver
+                        ? 'border-red-500 ring-2 ring-red-500/30 bg-red-500/5'
+                        : 'border-zinc-200 dark:border-zinc-800 bg-zinc-100/60 dark:bg-[#0E0E12]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between px-1">
+                      <StatusLabel status={statusKey} />
+                      <span className="text-xs font-mono-tabular text-zinc-500">
+                        {col.length}
+                      </span>
+                    </div>
+                    <div className="space-y-3 min-h-[72px]">
+                      {col.length === 0 ? (
+                        <div className="text-xs text-zinc-500 text-center py-6">
+                          {isOver ? 'Drop to move here' : 'None'}
+                        </div>
+                      ) : (
+                        col.map((p) => renderCard(p, true))
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
-      ) : viewMode === 'cards' ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {requestedParts.map((p) => renderCard(p, false))}
-        </div>
-      ) : (
-        <div
-          className={`grid grid-cols-1 md:grid-cols-2 gap-4 ${
-            statusFilter !== 'ALL' ? 'lg:grid-cols-1 max-w-xl' : 'lg:grid-cols-3'
-          }`}
-        >
-          {(statusFilter !== 'ALL'
-            ? [statusFilter]
-            : ([
-                'Requested',
-                'Needs Drawing',
-                'Needs CAM',
-                'Ready for Machine',
-                'In-Progress',
-                'Obtained',
-              ] as PartStatus[])
-          ).map((statusKey) => {
-            const col = requestedParts.filter((p) => p.status === statusKey);
-            const isOver = dragOverStatus === statusKey;
-            return (
-              <div
-                key={statusKey}
-                onDragOver={(e) => {
-                  if (!canEditQueue || !draggedPartId) return;
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'move';
-                  if (dragOverStatus !== statusKey) {
-                    setDragOverStatus(statusKey);
-                  }
-                }}
-                onDragLeave={() => {
-                  if (dragOverStatus === statusKey) {
-                    setDragOverStatus(null);
-                  }
-                }}
-                onDrop={(e) => {
-                  if (!canEditQueue) return;
-                  e.preventDefault();
-                  handleKanbanDrop(statusKey);
-                }}
-                className={`rounded-xl border p-3.5 space-y-3 transition-colors ${
-                  isOver
-                    ? 'border-red-500 ring-2 ring-red-500/30 bg-red-500/5'
-                    : 'border-zinc-200 dark:border-zinc-800 bg-zinc-100/60 dark:bg-[#0E0E12]'
-                }`}
-              >
-                <div className="flex items-center justify-between px-1">
-                  <StatusLabel status={statusKey} />
-                  <span className="text-xs font-mono-tabular text-zinc-500">
-                    {col.length}
-                  </span>
-                </div>
-                <div className="space-y-3 min-h-[72px]">
-                  {col.length === 0 ? (
-                    <div className="text-xs text-zinc-500 text-center py-6">
-                      {isOver ? 'Drop to move here' : 'None'}
-                    </div>
-                  ) : (
-                    col.map((p) => renderCard(p, true))
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
+      </div>
 
       <DetailModals
         modal={detailModal}
