@@ -22,6 +22,7 @@ import {
   getPartDrawingPdfs,
 } from '../utils/bomAggregator';
 import { computeNextPartSnapshot } from '../utils/undoHelpers';
+import { CustomSelect } from './ui/CustomSelect';
 import { StatusProgressBar } from './ui/StatusProgressBar';
 import { PriorityLabel, StatusLabel } from './ui/StatusText';
 import { SubassemblyLabels } from './ui/SubassemblyLabels';
@@ -585,52 +586,46 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
             />
           </div>
 
-          <select
-            aria-label="Filter by machine"
+          <CustomSelect
+            ariaLabel="Filter by machine"
             value={machineFilter}
-            onChange={(e) => setMachineFilter(e.target.value)}
-            className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs font-medium"
-          >
-            <option value="ALL">All Machines</option>
-            {availableMachines.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </select>
+            onChange={setMachineFilter}
+            surface="card"
+            size="sm"
+            options={[
+              { value: 'ALL', label: 'All Machines' },
+              ...availableMachines.map((m) => ({ value: m, label: m })),
+            ]}
+          />
 
-          <select
-            aria-label="Filter by priority"
+          <CustomSelect
+            ariaLabel="Filter by priority"
             value={priorityFilter}
-            onChange={(e) =>
-              setPriorityFilter(e.target.value as 'ALL' | PartPriority)
-            }
-            className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs font-medium"
-          >
-            <option value="ALL">All Priorities</option>
-            {PRIORITIES.map((pr) => (
-              <option key={pr} value={pr}>
-                {pr}
-              </option>
-            ))}
-          </select>
+            onChange={(val) => setPriorityFilter(val as 'ALL' | PartPriority)}
+            surface="card"
+            size="sm"
+            options={[
+              { value: 'ALL', label: 'All Priorities' },
+              ...PRIORITIES.map((pr) => ({ value: pr, label: pr })),
+            ]}
+          />
 
-          <select
-            aria-label="Filter by status"
+          <CustomSelect
+            ariaLabel="Filter by status"
             value={statusFilter}
-            onChange={(e) =>
-              setStatusFilter(e.target.value as 'ALL' | PartStatus)
-            }
-            className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs font-medium"
-          >
-            <option value="ALL">All Statuses</option>
-            <option value="Requested">Requested</option>
-            <option value="Needs Drawing">Needs Drawing</option>
-            <option value="Needs CAM">Needs CAM</option>
-            <option value="Ready for Machine">Ready for Machine</option>
-            <option value="In-Progress">In-Progress</option>
-            <option value="Obtained">Obtained</option>
-          </select>
+            onChange={(val) => setStatusFilter(val as 'ALL' | PartStatus)}
+            surface="card"
+            size="sm"
+            options={[
+              { value: 'ALL', label: 'All Statuses' },
+              { value: 'Requested', label: 'Requested' },
+              { value: 'Needs Drawing', label: 'Needs Drawing' },
+              { value: 'Needs CAM', label: 'Needs CAM' },
+              { value: 'Ready for Machine', label: 'Ready for Machine' },
+              { value: 'In-Progress', label: 'In-Progress' },
+              { value: 'Obtained', label: 'Obtained' },
+            ]}
+          />
 
           {hasActiveFilters ? (
             <button

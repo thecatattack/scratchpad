@@ -28,6 +28,7 @@ import {
   UserPreferences,
 } from '../../types';
 import { formatTimestamp } from '../../utils/dateFormat';
+import { CustomSelect } from '../ui/CustomSelect';
 import { Modal } from '../ui/Modal';
 
 interface ProfileModalProps {
@@ -404,23 +405,25 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 >
                   Default Project Tab
                 </label>
-                <select
+                <CustomSelect
                   id="pref-default-tab"
                   value={draft.defaultProjectTab}
-                  onChange={(e) =>
+                  onChange={(val) =>
                     setDraft((p) => ({
                       ...p,
-                      defaultProjectTab: e.target.value as ProjectTab,
+                      defaultProjectTab: val as ProjectTab,
                     }))
                   }
-                  className="w-full px-3 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-xs font-medium text-zinc-900 dark:text-white"
-                >
-                  <option value="bom">BOM Table</option>
-                  <option value="in-house">In-House Parts</option>
-                  <option value="purchased">Purchased Parts</option>
-                  <option value="outsourced">Outsourced Parts</option>
-                  <option value="spares">Spare Parts</option>
-                </select>
+                  size="sm"
+                  className="w-full py-2.5"
+                  options={[
+                    { value: 'bom', label: 'BOM Table' },
+                    { value: 'in-house', label: 'In-House Parts' },
+                    { value: 'purchased', label: 'Purchased Parts' },
+                    { value: 'outsourced', label: 'Outsourced Parts' },
+                    { value: 'spares', label: 'Spare Parts' },
+                  ]}
+                />
               </div>
 
               {/* Default Landing Mode */}
@@ -431,23 +434,25 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 >
                   Default Startup Workspace
                 </label>
-                <select
+                <CustomSelect
                   id="pref-landing-mode"
                   value={draft.defaultLandingMode}
-                  onChange={(e) =>
+                  onChange={(val) =>
                     setDraft((p) => ({
                       ...p,
-                      defaultLandingMode: e.target.value as UserLandingMode,
+                      defaultLandingMode: val as UserLandingMode,
                     }))
                   }
-                  className="w-full px-3 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-xs font-medium text-zinc-900 dark:text-white"
-                >
-                  <option value="modes">App Modes Hub</option>
-                  <option value="bom">BOM Viewer</option>
-                  <option value="parts-manager">Parts Manager</option>
-                  <option value="machining">Machining Manager</option>
-                  <option value="spending">Spending Manager</option>
-                </select>
+                  size="sm"
+                  className="w-full py-2.5"
+                  options={[
+                    { value: 'modes', label: 'App Modes Hub' },
+                    { value: 'bom', label: 'BOM Viewer' },
+                    { value: 'parts-manager', label: 'Parts Manager' },
+                    { value: 'machining', label: 'Machining Manager' },
+                    { value: 'spending', label: 'Spending Manager' },
+                  ]}
+                />
               </div>
 
               {/* New Part Default Priority */}
@@ -458,23 +463,19 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 >
                   New Part Default Priority
                 </label>
-                <select
+                <CustomSelect
                   id="pref-part-priority"
                   value={draft.defaultPartPriority}
-                  onChange={(e) =>
+                  onChange={(val) =>
                     setDraft((p) => ({
                       ...p,
-                      defaultPartPriority: e.target.value as PartPriority,
+                      defaultPartPriority: val as PartPriority,
                     }))
                   }
-                  className="w-full px-3 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-xs font-medium text-zinc-900 dark:text-white"
-                >
-                  {PRIORITIES.map((pr) => (
-                    <option key={pr} value={pr}>
-                      {pr}
-                    </option>
-                  ))}
-                </select>
+                  size="sm"
+                  className="w-full py-2.5"
+                  options={PRIORITIES.map((pr) => ({ value: pr, label: pr }))}
+                />
               </div>
             </div>
 

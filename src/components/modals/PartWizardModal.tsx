@@ -31,6 +31,7 @@ import {
 import { getPartDrawingPdfs } from '../../utils/bomAggregator';
 import { computeNextPartSnapshot } from '../../utils/undoHelpers';
 import { notifyDiscordPurchaseRequests } from '../../utils/discordWebhook';
+import { CustomSelect } from '../ui/CustomSelect';
 import { Modal } from '../ui/Modal';
 
 interface PartWizardModalProps {
@@ -615,7 +616,14 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
             }
           : {};
 
+      const targetSubForSort = editingPart ? editingPart.subassemblyId : subassemblyId;
+      const nextSortOrder =
+        existingPartsInProject
+          .filter((ep) => ep.subassemblyId === targetSubForSort)
+          .reduce((max, ep) => Math.max(max, ep.sortOrder ?? 0), 0) + 10;
+
       const basePayload: NewPartPayload = {
+        ...(editingPart ? {} : { sortOrder: nextSortOrder }),
         name: name.trim().slice(0, 120),
         partNumber: partNumber.trim().slice(0, 60),
         revision: pathway === 'COTS' ? '' : revision.trim().slice(0, 20),
@@ -1354,17 +1362,14 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
                   <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
                     Vendor
                   </label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Vendor"
                     value={vendorSelect}
-                    onChange={(e) => setVendorSelect(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
-                  >
-                    {vendorOptions.map((v) => (
-                      <option key={v} value={v}>
-                        {v}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setVendorSelect}
+                    size="md"
+                    className="w-full py-2.5"
+                    options={vendorOptions.map((v) => ({ value: v, label: v }))}
+                  />
                 </div>
 
                 {vendorSelect === 'Other' ? (
@@ -1599,17 +1604,17 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
                   <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
                     Manufacturer
                   </label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Manufacturer"
                     value={manufacturerSelect}
-                    onChange={(e) => setManufacturerSelect(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
-                  >
-                    {manufacturerOptions.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setManufacturerSelect}
+                    size="md"
+                    className="w-full py-2.5"
+                    options={manufacturerOptions.map((m) => ({
+                      value: m,
+                      label: m,
+                    }))}
+                  />
                 </div>
 
                 {manufacturerSelect === 'Other' ? (
@@ -1661,10 +1666,11 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
                 <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
                   Material Category
                 </label>
-                <select
+                <CustomSelect
+                  ariaLabel="Material Category"
                   value={materialCategory}
-                  onChange={(e) => {
-                    const cat = e.target.value as MaterialCategory;
+                  onChange={(val) => {
+                    const cat = val as MaterialCategory;
                     setMaterialCategory(cat);
                     const nextList = getMaterialListForCategory(cat);
                     setMaterialSelect(nextList[0] || 'Other');
@@ -1674,29 +1680,34 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
                       setDimensions({});
                     }
                   }}
-                  className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
-                >
-                  <option value="3D Printer Filaments">3D Printer Filaments</option>
-                  <option value="Resin">Resin</option>
-                  <option value="Stock Material">Stock Material</option>
-                </select>
+                  size="md"
+                  className="w-full py-2.5"
+                  options={[
+                    {
+                      value: '3D Printer Filaments',
+                      label: '3D Printer Filaments',
+                    },
+                    { value: 'Resin', label: 'Resin' },
+                    { value: 'Stock Material', label: 'Stock Material' },
+                  ]}
+                />
               </div>
 
               <div className="space-y-1.5">
                 <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
                   Material
                 </label>
-                <select
+                <CustomSelect
+                  ariaLabel="Material"
                   value={materialSelect}
-                  onChange={(e) => setMaterialSelect(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
-                >
-                  {materialSelectOptions.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setMaterialSelect}
+                  size="md"
+                  className="w-full py-2.5"
+                  options={materialSelectOptions.map((m) => ({
+                    value: m,
+                    label: m,
+                  }))}
+                />
               </div>
             </div>
 
@@ -1722,21 +1733,21 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
                   <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
                     Optional Stock Shape
                   </label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Optional Stock Shape"
                     value={stockShape}
-                    onChange={(e) => {
-                      setStockShape(e.target.value as StockShape);
+                    onChange={(val) => {
+                      setStockShape(val as StockShape);
                       setDimensions({});
                     }}
-                    className="w-full px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#131317] text-sm"
-                  >
-                    <option value="">None / Not Specified</option>
-                    {STOCK_SHAPES.map((s) => (
-                      <option key={s} value={s}>
-                        {s}
-                      </option>
-                    ))}
-                  </select>
+                    size="md"
+                    surface="card"
+                    className="w-full"
+                    options={[
+                      { value: '', label: 'None / Not Specified' },
+                      ...STOCK_SHAPES.map((s) => ({ value: s, label: s })),
+                    ]}
+                  />
                 </div>
 
                 {stockShape === 'Box Tube' ? (
@@ -1993,18 +2004,24 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
                 </div>
 
                 {hasIdentical ? (
-                  <select
+                  <CustomSelect
+                    ariaLabel="Select identical part"
                     value={identicalPartId}
-                    onChange={(e) => handleIdenticalSelect(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#131317] text-xs"
-                  >
-                    <option value="">Select identical part to combine metadata...</option>
-                    {customPartsCandidates.map((cand) => (
-                      <option key={cand.id} value={cand.id}>
-                        {cand.partNumber} — {cand.name}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={handleIdenticalSelect}
+                    size="sm"
+                    surface="card"
+                    className="w-full"
+                    options={[
+                      {
+                        value: '',
+                        label: 'Select identical part to combine metadata...',
+                      },
+                      ...customPartsCandidates.map((cand) => ({
+                        value: cand.id,
+                        label: `${cand.partNumber} — ${cand.name}`,
+                      })),
+                    ]}
+                  />
                 ) : null}
               </div>
             ) : null}
@@ -2018,17 +2035,14 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
               <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
                 Part Priority
               </label>
-              <select
+              <CustomSelect
+                ariaLabel="Part Priority"
                 value={priority}
-                onChange={(e) => setPriority(e.target.value as PartPriority)}
-                className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
-              >
-                {PRIORITIES.map((pr) => (
-                  <option key={pr} value={pr}>
-                    {pr}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => setPriority(val as PartPriority)}
+                size="md"
+                className="w-full py-2.5"
+                options={PRIORITIES.map((pr) => ({ value: pr, label: pr }))}
+              />
             </div>
 
             <div className="space-y-1.5">

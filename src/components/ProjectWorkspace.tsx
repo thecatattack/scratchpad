@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   FileText,
+  FolderInput,
   FolderOpen,
   GripVertical,
   History,
@@ -54,6 +55,7 @@ import {
 import { notifyDiscordPurchaseRequests } from '../utils/discordWebhook';
 import { computeNextPartSnapshot } from '../utils/undoHelpers';
 import { uploadTeamFile, validateFileSize } from '../supabase';
+import { CustomSelect } from './ui/CustomSelect';
 import { Modal } from './ui/Modal';
 import { StatusProgressBar } from './ui/StatusProgressBar';
 import { PriorityLabel, StatusLabel } from './ui/StatusText';
@@ -98,6 +100,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     restoreSubassemblyTree,
     deletePart,
     updatePart,
+    moveAndReorderParts,
     restorePartSnapshot,
     recordUndo,
     pushToast,
@@ -210,12 +213,25 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   );
   const [deletingProject, setDeletingProject] = useState(false);
 
-  // Multi-select & Bulk Edit state
+  // Multi-select & Bulk Edit / Move state
   const [bulkSelectMode, setBulkSelectMode] = useState(false);
   const [selectedPartIds, setSelectedPartIds] = useState<string[]>([]);
   const [bulkEditOpen, setBulkEditOpen] = useState(false);
+  const [bulkMoveOpen, setBulkMoveOpen] = useState(false);
+  const [bulkMoveTargetSubId, setBulkMoveTargetSubId] = useState<string>(
+    MAIN_BOM_SUBASSEMBLY_ID
+  );
+  const [bulkMoving, setBulkMoving] = useState(false);
   const [confirmBulkDeleteOpen, setConfirmBulkDeleteOpen] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
+
+  // Table / Sidebar Drag-and-Drop Reorder & Move state (Parts Manager only)
+  const [dragPartIds, setDragPartIds] = useState<string[] | null>(null);
+  const [dragOverRow, setDragOverRow] = useState<{
+    key: string;
+    position: 'before' | 'after';
+  } | null>(null);
+  const [dragOverSubId, setDragOverSubId] = useState<string | null>(null);
 
   const selectedProjectIdRef = useRef(selectedProjectId);
   selectedProjectIdRef.current = selectedProjectId;
@@ -1797,6 +1813,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                       onDragEnd={() => {
                         setDraggedKanbanPart(null);
                         setDragOverStatus(null);
+                        setDragOverSubId(null);
                       }}
                       className={`rounded-lg border p-3 space-y-2 transition-all ${
                         canDragCard ? 'cursor-grab active:cursor-grabbing' : ''
@@ -2132,6 +2149,337 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     }
   };
 
+  const rawPartsById = useMemo(
+    () => new Map(allParts.map((part) => [part.id, part])),
+    [allParts]
+  );
+
+  const getSubassemblyDisplayLabel = (targetSubId: string): string => {
+    if (!selectedProject) return targetSubId;
+    if (targetSubId === MAIN_BOM_SUBASSEMBLY_ID || targetSubId === 'main') {
+      return formatMainBomLabel(selectedProject);
+    }
+    const subObj = subassemblies.find((s) => s.id === targetSubId);
+    return subObj ? `${subObj.assemblyNumber} · ${subObj.name}` : targetSubId;
+  };
+
+  const clearPartDragState = () => {
+    setDragPartIds(null);
+    setDragOverRow(null);
+    setDragOverSubId(null);
+    setDraggedKanbanPart(null);
+  };
+
+  const getDraggedPartIds = (e?: React.DragEvent): string[] | null => {
+    if (dragPartIds && dragPartIds.length > 0) return dragPartIds;
+    if (draggedKanbanPart && draggedKanbanPart.sourceParts.length > 0) {
+      return draggedKanbanPart.sourceParts.map((sp) => sp.part.id);
+    }
+    if (e) {
+      try {
+        const raw = e.dataTransfer.getData('application/x-scratchpad-parts');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            return parsed.filter((x): x is string => typeof x === 'string');
+          }
+        }
+      } catch {
+        // Ignore malformed drag payload
+      }
+    }
+    return null;
+  };
+
+  const resolveOrderedRawDraggedParts = (rawIds: string[]): Part[] => {
+    const uniqueIds = Array.from(new Set(rawIds));
+    const idSet = new Set(uniqueIds);
+    const ordered: Part[] = [];
+    const seen = new Set<string>();
+    for (const agg of currentTabParts) {
+      for (const ref of agg.sourceParts) {
+        if (idSet.has(ref.part.id) && !seen.has(ref.part.id)) {
+          seen.add(ref.part.id);
+          ordered.push(ref.part);
+        }
+      }
+    }
+    for (const id of uniqueIds) {
+      if (!seen.has(id)) {
+        const found = rawPartsById.get(id);
+        if (found) {
+          seen.add(id);
+          ordered.push(found);
+        }
+      }
+    }
+    return ordered;
+  };
+
+  const executeMovePartsToSubassembly = async (
+    rawIds: string[],
+    targetSubId: string,
+    options?: { clearBulkSelection?: boolean }
+  ) => {
+    if (!editable || !selectedProject) return;
+    const ordered = resolveOrderedRawDraggedParts(rawIds);
+    const movable = ordered.filter((part) => part.subassemblyId !== targetSubId);
+    if (movable.length === 0) {
+      pushToast(
+        'info',
+        `Selected part${ordered.length === 1 ? ' is' : 's are'} already in ${getSubassemblyDisplayLabel(targetSubId)}.`
+      );
+      return;
+    }
+
+    const baseOrder =
+      (partsBySub[targetSubId] || []).reduce(
+        (max, item) => Math.max(max, item.sortOrder ?? 0),
+        0
+      ) + 10;
+
+    const updates = movable.map((part, idx) => ({
+      partId: part.id,
+      subassemblyId: targetSubId,
+      sortOrder: baseOrder + idx * 10,
+    }));
+
+    const beforeSnapshots = movable.map((part) => ({
+      partId: part.id,
+      subassemblyId: part.subassemblyId,
+      sortOrder: part.sortOrder ?? 0,
+    }));
+
+    const targetLabel = getSubassemblyDisplayLabel(targetSubId);
+    const projId = selectedProject.id;
+
+    try {
+      await moveAndReorderParts(projId, updates, {
+        targetName:
+          movable.length === 1
+            ? `${movable[0].partNumber} · ${movable[0].name}`
+            : `${movable.length} parts`,
+        activitySummary: `Moved ${
+          movable.length === 1 ? 'part' : `${movable.length} parts`
+        } to ${targetLabel}`,
+      });
+
+      recordUndo('parts-manager', {
+        label: `Move ${movable.length === 1 ? `"${movable[0].name}"` : `${movable.length} parts`} to ${targetLabel}`,
+        undo: async () => {
+          await moveAndReorderParts(projId, beforeSnapshots, { silent: true });
+        },
+        redo: async () => {
+          await moveAndReorderParts(projId, updates, { silent: true });
+        },
+      });
+
+      pushToast(
+        'success',
+        `Moved ${movable.length} part${movable.length === 1 ? '' : 's'} to ${targetLabel}.`
+      );
+
+      if (options?.clearBulkSelection) {
+        setSelectedPartIds([]);
+        setBulkSelectMode(false);
+      }
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to move parts.'
+      );
+    }
+  };
+
+  const executeDropOnPartRow = async (
+    rawIds: string[],
+    targetPart: AggregatedPart,
+    position: 'before' | 'after'
+  ) => {
+    if (!editable || !selectedProject) return;
+    const orderedDragged = resolveOrderedRawDraggedParts(rawIds);
+    if (orderedDragged.length === 0) return;
+    const dragIdSet = new Set(orderedDragged.map((p) => p.id));
+    const projId = selectedProject.id;
+
+    if (bomMode === 'structured') {
+      const targetSubId = targetPart.subassemblyId;
+      const targetAnchorRawId = targetPart.sourceParts[0]?.part.id || targetPart.id;
+      if (dragIdSet.has(targetAnchorRawId)) return;
+
+      const currentTargetList = [...(partsBySub[targetSubId] || [])].sort(
+        (a, b) =>
+          (a.sortOrder ?? 0) - (b.sortOrder ?? 0) ||
+          a.partNumber.localeCompare(b.partNumber)
+      );
+      const remainingTarget = currentTargetList.filter(
+        (item) => !dragIdSet.has(item.id)
+      );
+      const anchorIdx = remainingTarget.findIndex(
+        (item) => item.id === targetAnchorRawId
+      );
+      if (anchorIdx === -1) return;
+
+      const insertIdx = position === 'before' ? anchorIdx : anchorIdx + 1;
+      const nextList = [
+        ...remainingTarget.slice(0, insertIdx),
+        ...orderedDragged,
+        ...remainingTarget.slice(insertIdx),
+      ];
+
+      const updates: Array<{
+        partId: string;
+        subassemblyId: string;
+        sortOrder: number;
+      }> = [];
+      const beforeSnapshots: Array<{
+        partId: string;
+        subassemblyId: string;
+        sortOrder: number;
+      }> = [];
+      let crossSubMovedCount = 0;
+
+      nextList.forEach((part, idx) => {
+        const desiredOrder = idx * 10;
+        const changedSub = part.subassemblyId !== targetSubId;
+        const changedOrder = (part.sortOrder ?? -1) !== desiredOrder;
+        if (changedSub) crossSubMovedCount += 1;
+        if (changedSub || changedOrder) {
+          beforeSnapshots.push({
+            partId: part.id,
+            subassemblyId: part.subassemblyId,
+            sortOrder: part.sortOrder ?? 0,
+          });
+          updates.push({
+            partId: part.id,
+            subassemblyId: targetSubId,
+            sortOrder: desiredOrder,
+          });
+        }
+      });
+
+      if (updates.length === 0) return;
+
+      const targetLabel = getSubassemblyDisplayLabel(targetSubId);
+      const actionDesc =
+        crossSubMovedCount > 0
+          ? `Moved ${crossSubMovedCount} part${
+              crossSubMovedCount === 1 ? '' : 's'
+            } to ${targetLabel}`
+          : `Reordered parts in ${targetLabel}`;
+
+      try {
+        await moveAndReorderParts(projId, updates, {
+          targetName:
+            orderedDragged.length === 1
+              ? `${orderedDragged[0].partNumber} · ${orderedDragged[0].name}`
+              : `${orderedDragged.length} parts`,
+          activitySummary: actionDesc,
+        });
+
+        recordUndo('parts-manager', {
+          label: actionDesc,
+          undo: async () => {
+            await moveAndReorderParts(projId, beforeSnapshots, { silent: true });
+          },
+          redo: async () => {
+            await moveAndReorderParts(projId, updates, { silent: true });
+          },
+        });
+
+        pushToast('success', `${actionDesc}.`);
+      } catch (err) {
+        pushToast(
+          'error',
+          err instanceof Error ? err.message : 'Failed to reorder parts.'
+        );
+      }
+      return;
+    }
+
+    // Flattened mode reorder within current scope
+    const isDraggedGroup = (agg: AggregatedPart) =>
+      agg.sourceParts.some((sp) => dragIdSet.has(sp.part.id));
+    if (isDraggedGroup(targetPart)) return;
+
+    const draggedGroups = displayParts.filter(isDraggedGroup);
+    const remainingGroups = displayParts.filter((agg) => !isDraggedGroup(agg));
+    const anchorIdx = remainingGroups.findIndex(
+      (agg) =>
+        agg.id === targetPart.id && agg.subassemblyId === targetPart.subassemblyId
+    );
+    if (anchorIdx === -1) return;
+
+    const insertIdx = position === 'before' ? anchorIdx : anchorIdx + 1;
+    const nextGroups = [
+      ...remainingGroups.slice(0, insertIdx),
+      ...draggedGroups,
+      ...remainingGroups.slice(insertIdx),
+    ];
+
+    const updatesMap = new Map<
+      string,
+      { partId: string; sortOrder: number }
+    >();
+    const beforeMap = new Map<
+      string,
+      { partId: string; subassemblyId: string; sortOrder: number }
+    >();
+
+    nextGroups.forEach((group, groupIdx) => {
+      const desiredOrder = groupIdx * 10;
+      group.sourceParts.forEach((ref) => {
+        if ((ref.part.sortOrder ?? -1) !== desiredOrder && !updatesMap.has(ref.part.id)) {
+          beforeMap.set(ref.part.id, {
+            partId: ref.part.id,
+            subassemblyId: ref.part.subassemblyId,
+            sortOrder: ref.part.sortOrder ?? 0,
+          });
+          updatesMap.set(ref.part.id, {
+            partId: ref.part.id,
+            sortOrder: desiredOrder,
+          });
+        }
+      });
+    });
+
+    const updates = Array.from(updatesMap.values());
+    const beforeSnapshots = Array.from(beforeMap.values());
+    if (updates.length === 0) return;
+
+    const scopeLabel = getSubassemblyDisplayLabel(
+      selectedSubId === 'main' ? MAIN_BOM_SUBASSEMBLY_ID : selectedSubId
+    );
+    const actionDesc = `Reordered parts in ${scopeLabel}`;
+
+    try {
+      await moveAndReorderParts(projId, updates, {
+        targetName:
+          orderedDragged.length === 1
+            ? `${orderedDragged[0].partNumber} · ${orderedDragged[0].name}`
+            : `${orderedDragged.length} parts`,
+        activitySummary: actionDesc,
+      });
+
+      recordUndo('parts-manager', {
+        label: actionDesc,
+        undo: async () => {
+          await moveAndReorderParts(projId, beforeSnapshots, { silent: true });
+        },
+        redo: async () => {
+          await moveAndReorderParts(projId, updates, { silent: true });
+        },
+      });
+
+      pushToast('success', 'Updated part order.');
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to reorder parts.'
+      );
+    }
+  };
+
   const renderPriorityCell = (p: AggregatedPart, compact = false) => {
     if (!editable) {
       return <PriorityLabel priority={p.priority} />;
@@ -2146,22 +2494,14 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
         : 'text-zinc-500 dark:text-zinc-400 border-zinc-300 dark:border-zinc-700';
 
     return (
-      <select
-        aria-label={`Priority for ${p.name}`}
+      <CustomSelect
+        ariaLabel={`Priority for ${p.name}`}
         value={p.priority}
-        onChange={(e) =>
-          void handlePriorityChange(p, e.target.value as PartPriority)
-        }
-        className={`rounded border bg-white dark:bg-[#09090B] font-semibold cursor-pointer ${colorClass} ${
-          compact ? 'px-1.5 py-0.5 text-[11px]' : 'px-2 py-1 text-xs'
-        }`}
-      >
-        {PRIORITIES.map((pr) => (
-          <option key={pr} value={pr}>
-            {pr}
-          </option>
-        ))}
-      </select>
+        onChange={(val) => void handlePriorityChange(p, val as PartPriority)}
+        size={compact ? 'xs' : 'sm'}
+        toneClassName={`bg-white dark:bg-[#09090B] font-semibold ${colorClass}`}
+        options={PRIORITIES.map((pr) => ({ value: pr, label: pr }))}
+      />
     );
   };
 
@@ -2401,7 +2741,42 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           </div>
 
           <div className="space-y-1 pt-2 border-t border-zinc-200 dark:border-zinc-800">
-            <div className="flex items-center gap-1">
+            <div
+              onDragOver={(e) => {
+                if (!editable) return;
+                const ids = getDraggedPartIds(e);
+                if (!ids || ids.length === 0) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                if (dragOverSubId !== MAIN_BOM_SUBASSEMBLY_ID) {
+                  setDragOverSubId(MAIN_BOM_SUBASSEMBLY_ID);
+                }
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  setDragOverSubId((prev) =>
+                    prev === MAIN_BOM_SUBASSEMBLY_ID ? null : prev
+                  );
+                }
+              }}
+              onDrop={(e) => {
+                if (!editable) return;
+                e.preventDefault();
+                const ids = getDraggedPartIds(e);
+                clearPartDragState();
+                if (ids && ids.length > 0) {
+                  void executeMovePartsToSubassembly(
+                    ids,
+                    MAIN_BOM_SUBASSEMBLY_ID
+                  );
+                }
+              }}
+              className={`flex items-center gap-1 rounded-lg transition-all ${
+                dragOverSubId === MAIN_BOM_SUBASSEMBLY_ID
+                  ? 'ring-2 ring-red-500 bg-red-500/10'
+                  : ''
+              }`}
+            >
               <button
                 type="button"
                 onClick={() => setSelectedSubId('main')}
@@ -2504,7 +2879,37 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                   return (
                     <div
                       key={sub.id}
-                      className={`flex items-center gap-0.5 ${indentCls}`}
+                      onDragOver={(e) => {
+                        if (!editable) return;
+                        const ids = getDraggedPartIds(e);
+                        if (!ids || ids.length === 0) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                        if (dragOverSubId !== sub.id) {
+                          setDragOverSubId(sub.id);
+                        }
+                      }}
+                      onDragLeave={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                          setDragOverSubId((prev) =>
+                            prev === sub.id ? null : prev
+                          );
+                        }
+                      }}
+                      onDrop={(e) => {
+                        if (!editable) return;
+                        e.preventDefault();
+                        const ids = getDraggedPartIds(e);
+                        clearPartDragState();
+                        if (ids && ids.length > 0) {
+                          void executeMovePartsToSubassembly(ids, sub.id);
+                        }
+                      }}
+                      className={`flex items-center gap-0.5 rounded-lg transition-all ${indentCls} ${
+                        dragOverSubId === sub.id
+                          ? 'ring-2 ring-red-500 bg-red-500/10'
+                          : ''
+                      }`}
                     >
                       {hasChildren ? (
                         <button
@@ -2845,22 +3250,26 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
 
             {activeTab === 'bom' || activeTab === 'spares' ? (
               <>
-                <select
+                <CustomSelect
+                  ariaLabel="Filter by part type"
                   value={typeFilter}
-                  onChange={(e) =>
-                    setTypeFilter(e.target.value as 'ALL' | 'Custom' | 'COTS')
+                  onChange={(val) =>
+                    setTypeFilter(val as 'ALL' | 'Custom' | 'COTS')
                   }
-                  className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs font-medium"
-                >
-                  <option value="ALL">All Types</option>
-                  <option value="Custom">Custom</option>
-                  <option value="COTS">COTS</option>
-                </select>
-                <select
+                  surface="card"
+                  size="sm"
+                  options={[
+                    { value: 'ALL', label: 'All Types' },
+                    { value: 'Custom', label: 'Custom' },
+                    { value: 'COTS', label: 'COTS' },
+                  ]}
+                />
+                <CustomSelect
+                  ariaLabel="Filter by source"
                   value={sourceFilter}
-                  onChange={(e) =>
+                  onChange={(val) =>
                     setSourceFilter(
-                      e.target.value as
+                      val as
                         | 'ALL'
                         | 'In-House'
                         | 'Outsourced'
@@ -2868,36 +3277,38 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                         | 'Inventory'
                     )
                   }
-                  className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs font-medium"
-                >
-                  <option value="ALL">All Sources</option>
-                  <option value="In-House">In-House</option>
-                  <option value="Outsourced">Outsourced</option>
-                  <option value="Purchased">Purchased</option>
-                  <option value="Inventory">Inventory</option>
-                </select>
+                  surface="card"
+                  size="sm"
+                  options={[
+                    { value: 'ALL', label: 'All Sources' },
+                    { value: 'In-House', label: 'In-House' },
+                    { value: 'Outsourced', label: 'Outsourced' },
+                    { value: 'Purchased', label: 'Purchased' },
+                    { value: 'Inventory', label: 'Inventory' },
+                  ]}
+                />
               </>
             ) : null}
 
-            <select
-              aria-label="Filter by status"
+            <CustomSelect
+              ariaLabel="Filter by status"
               value={statusFilter}
-              onChange={(e) =>
-                setStatusFilter(e.target.value as 'ALL' | PartStatus)
-              }
-              className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs font-medium"
-            >
-              <option value="ALL">All Statuses</option>
-              <option value="Not Started">Not Started</option>
-              <option value="Requested">Requested</option>
-              <option value="Needs Drawing">Needs Drawing</option>
-              <option value="Needs CAM">Needs CAM</option>
-              <option value="Ready for Machine">Ready for Machine</option>
-              <option value="In-Progress">In-Progress</option>
-              <option value="Shipping">Shipping</option>
-              <option value="Denied">Denied</option>
-              <option value="Obtained">Obtained</option>
-            </select>
+              onChange={(val) => setStatusFilter(val as 'ALL' | PartStatus)}
+              surface="card"
+              size="sm"
+              options={[
+                { value: 'ALL', label: 'All Statuses' },
+                { value: 'Not Started', label: 'Not Started' },
+                { value: 'Requested', label: 'Requested' },
+                { value: 'Needs Drawing', label: 'Needs Drawing' },
+                { value: 'Needs CAM', label: 'Needs CAM' },
+                { value: 'Ready for Machine', label: 'Ready for Machine' },
+                { value: 'In-Progress', label: 'In-Progress' },
+                { value: 'Shipping', label: 'Shipping' },
+                { value: 'Denied', label: 'Denied' },
+                { value: 'Obtained', label: 'Obtained' },
+              ]}
+            />
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -2988,6 +3399,22 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={selectedParts.length === 0}
+                onClick={() => {
+                  setBulkMoveTargetSubId(
+                    selectedSubId === 'main'
+                      ? MAIN_BOM_SUBASSEMBLY_ID
+                      : selectedSubId
+                  );
+                  setBulkMoveOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#131317] hover:border-red-500 disabled:opacity-40 text-zinc-900 dark:text-zinc-100 font-semibold"
+              >
+                <FolderInput className="w-3.5 h-3.5 text-red-500" />
+                <span>Move ({selectedParts.length})</span>
+              </button>
               <button
                 type="button"
                 disabled={selectedParts.length === 0}
@@ -3117,9 +3544,49 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                 (node.isMain && selectedSubId === 'main') ||
                 (!node.isMain && selectedSubId === node.id);
 
+              const headerTargetSubId = node.isMain
+                ? MAIN_BOM_SUBASSEMBLY_ID
+                : node.id;
+
               return (
                 <React.Fragment key={node.id}>
-                  <tr className="bg-zinc-100/80 dark:bg-[#0E0E13] border-y border-zinc-200 dark:border-zinc-800">
+                  <tr
+                    onDragOver={(e) => {
+                      if (!editable) return;
+                      const ids = getDraggedPartIds(e);
+                      if (!ids || ids.length === 0) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverRow !== null) setDragOverRow(null);
+                      if (dragOverSubId !== headerTargetSubId) {
+                        setDragOverSubId(headerTargetSubId);
+                      }
+                    }}
+                    onDragLeave={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                        setDragOverSubId((prev) =>
+                          prev === headerTargetSubId ? null : prev
+                        );
+                      }
+                    }}
+                    onDrop={(e) => {
+                      if (!editable) return;
+                      e.preventDefault();
+                      const ids = getDraggedPartIds(e);
+                      clearPartDragState();
+                      if (ids && ids.length > 0) {
+                        void executeMovePartsToSubassembly(
+                          ids,
+                          headerTargetSubId
+                        );
+                      }
+                    }}
+                    className={`border-y border-zinc-200 dark:border-zinc-800 transition-colors ${
+                      dragOverSubId === headerTargetSubId
+                        ? 'bg-red-500/15 ring-1 ring-inset ring-red-500'
+                        : 'bg-zinc-100/80 dark:bg-[#0E0E13]'
+                    }`}
+                  >
                     <td
                       colSpan={colSpan}
                       className={`py-2 pr-4 ${getTableIndent(node.depth)}`}
@@ -3267,31 +3734,135 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             return <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">{renderNode(structuredRoot)}</tbody>;
           };
 
-          const renderBomRow = (p: AggregatedPart, nameIndentClass = 'px-4') => (
-            <tr
-              key={`${p.subassemblyId}-${p.id}`}
-              className={`hover:bg-zinc-50 dark:hover:bg-zinc-900/50 transition-colors ${
-                editable && bulkSelectMode && selectedPartIds.includes(p.id)
-                  ? 'bg-red-500/5 dark:bg-red-500/10'
-                  : ''
-              }`}
-            >
-              {editable && bulkSelectMode ? (
-                <td className="py-2.5 pl-4 pr-2">
-                  <input
-                    type="checkbox"
-                    aria-label={`Select ${p.name}`}
-                    checked={selectedPartIds.includes(p.id)}
-                    onChange={() => togglePartSelected(p.id)}
-                    className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
-                  />
-                </td>
+          const getRowDragProps = (p: AggregatedPart) => {
+            const rowKey = `${p.subassemblyId}-${p.id}`;
+            if (!editable) {
+              return {
+                rowKey,
+                rowClassName: 'hover:bg-zinc-50 dark:hover:bg-zinc-900/50 transition-colors',
+                rowHandlers: {} as React.HTMLAttributes<HTMLTableRowElement>,
+              };
+            }
+            const isSelected = bulkSelectMode && selectedPartIds.includes(p.id);
+            const isDragging =
+              dragPartIds !== null &&
+              p.sourceParts.some((sp) => dragPartIds.includes(sp.part.id));
+            const dropPos =
+              dragOverRow?.key === rowKey ? dragOverRow.position : null;
+
+            return {
+              rowKey,
+              rowClassName: `transition-colors cursor-grab active:cursor-grabbing ${
+                isDragging
+                  ? 'opacity-45'
+                  : dropPos
+                    ? 'bg-red-500/5 dark:bg-red-500/10'
+                    : isSelected
+                      ? 'bg-red-500/5 dark:bg-red-500/10 hover:bg-red-500/10'
+                      : 'hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
+              } ${
+                dropPos === 'before'
+                  ? 'shadow-[inset_0_2px_0_0_#dc2626]'
+                  : dropPos === 'after'
+                    ? 'shadow-[inset_0_-2px_0_0_#dc2626]'
+                    : ''
+              }`,
+              rowHandlers: {
+                draggable: true,
+                onDragStart: (e: React.DragEvent<HTMLTableRowElement>) => {
+                  const ids =
+                    bulkSelectMode && selectedPartIds.includes(p.id)
+                      ? selectedParts.flatMap((agg) =>
+                          agg.sourceParts.map((sp) => sp.part.id)
+                        )
+                      : p.sourceParts.map((sp) => sp.part.id);
+                  const deduped = Array.from(new Set(ids));
+                  setDragPartIds(deduped);
+                  e.dataTransfer.effectAllowed = 'move';
+                  e.dataTransfer.setData(
+                    'application/x-scratchpad-parts',
+                    JSON.stringify(deduped)
+                  );
+                  e.dataTransfer.setData('text/plain', p.id);
+                },
+                onDragOver: (e: React.DragEvent<HTMLTableRowElement>) => {
+                  const ids = getDraggedPartIds(e);
+                  if (!ids || ids.length === 0) return;
+                  if (p.sourceParts.some((sp) => ids.includes(sp.part.id))) {
+                    return;
+                  }
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const position: 'before' | 'after' =
+                    e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
+                  if (dragOverSubId !== null) setDragOverSubId(null);
+                  if (
+                    dragOverRow?.key !== rowKey ||
+                    dragOverRow.position !== position
+                  ) {
+                    setDragOverRow({ key: rowKey, position });
+                  }
+                },
+                onDragLeave: (e: React.DragEvent<HTMLTableRowElement>) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    setDragOverRow((prev) =>
+                      prev?.key === rowKey ? null : prev
+                    );
+                  }
+                },
+                onDrop: (e: React.DragEvent<HTMLTableRowElement>) => {
+                  e.preventDefault();
+                  const ids = getDraggedPartIds(e);
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const position: 'before' | 'after' =
+                    e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
+                  clearPartDragState();
+                  if (ids && ids.length > 0) {
+                    void executeDropOnPartRow(ids, p, position);
+                  }
+                },
+                onDragEnd: () => {
+                  clearPartDragState();
+                },
+              } as React.HTMLAttributes<HTMLTableRowElement>,
+            };
+          };
+
+          const renderPartNameCellContent = (name: string) => (
+            <div className="flex items-center gap-1.5 min-w-0">
+              {editable ? (
+                <span
+                  title="Drag to reorder or drop onto a subassembly"
+                  className="text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 shrink-0"
+                >
+                  <GripVertical className="w-3.5 h-3.5" />
+                </span>
               ) : null}
-              <td
-                className={`py-2.5 pr-4 font-semibold text-zinc-900 dark:text-white ${nameIndentClass}`}
-              >
-                {p.name}
-              </td>
+              <span className="min-w-0">{name}</span>
+            </div>
+          );
+
+          const renderBomRow = (p: AggregatedPart, nameIndentClass = 'px-4') => {
+            const { rowKey, rowClassName, rowHandlers } = getRowDragProps(p);
+            return (
+              <tr key={rowKey} {...rowHandlers} className={rowClassName}>
+                {editable && bulkSelectMode ? (
+                  <td className="py-2.5 pl-4 pr-2">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${p.name}`}
+                      checked={selectedPartIds.includes(p.id)}
+                      onChange={() => togglePartSelected(p.id)}
+                      className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
+                    />
+                  </td>
+                ) : null}
+                <td
+                  className={`py-2.5 pr-4 font-semibold text-zinc-900 dark:text-white ${nameIndentClass}`}
+                >
+                  {renderPartNameCellContent(p.name)}
+                </td>
               {showSubassemblyCol ? (
                 <td className="py-2.5 px-3">
                   <SubassemblyLabels part={p} inTable />
@@ -3431,31 +4002,27 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                 </div>
               </td>
             </tr>
-          );
+            );
+          };
 
-          const renderInHouseRow = (p: AggregatedPart, nameIndentClass = 'px-4') => (
-            <tr
-              key={`${p.subassemblyId}-${p.id}`}
-              className={`hover:bg-zinc-50 dark:hover:bg-zinc-900/50 ${
-                editable && bulkSelectMode && selectedPartIds.includes(p.id)
-                  ? 'bg-red-500/5 dark:bg-red-500/10'
-                  : ''
-              }`}
-            >
-              {editable && bulkSelectMode ? (
-                <td className="py-2.5 pl-4 pr-2">
-                  <input
-                    type="checkbox"
-                    aria-label={`Select ${p.name}`}
-                    checked={selectedPartIds.includes(p.id)}
-                    onChange={() => togglePartSelected(p.id)}
-                    className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
-                  />
+          const renderInHouseRow = (p: AggregatedPart, nameIndentClass = 'px-4') => {
+            const { rowKey, rowClassName, rowHandlers } = getRowDragProps(p);
+            return (
+              <tr key={rowKey} {...rowHandlers} className={rowClassName}>
+                {editable && bulkSelectMode ? (
+                  <td className="py-2.5 pl-4 pr-2">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${p.name}`}
+                      checked={selectedPartIds.includes(p.id)}
+                      onChange={() => togglePartSelected(p.id)}
+                      className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
+                    />
+                  </td>
+                ) : null}
+                <td className={`py-2.5 pr-4 font-semibold ${nameIndentClass}`}>
+                  {renderPartNameCellContent(p.name)}
                 </td>
-              ) : null}
-              <td className={`py-2.5 pr-4 font-semibold ${nameIndentClass}`}>
-                {p.name}
-              </td>
               {showSubassemblyCol ? (
                 <td className="py-2.5 px-3">
                   <SubassemblyLabels part={p} inTable />
@@ -3572,31 +4139,27 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                 </div>
               </td>
             </tr>
-          );
+            );
+          };
 
-          const renderPurchasedRow = (p: AggregatedPart, nameIndentClass = 'px-4') => (
-            <tr
-              key={`${p.subassemblyId}-${p.id}`}
-              className={`hover:bg-zinc-50 dark:hover:bg-zinc-900/50 ${
-                editable && bulkSelectMode && selectedPartIds.includes(p.id)
-                  ? 'bg-red-500/5 dark:bg-red-500/10'
-                  : ''
-              }`}
-            >
-              {editable && bulkSelectMode ? (
-                <td className="py-2.5 pl-4 pr-2">
-                  <input
-                    type="checkbox"
-                    aria-label={`Select ${p.name}`}
-                    checked={selectedPartIds.includes(p.id)}
-                    onChange={() => togglePartSelected(p.id)}
-                    className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
-                  />
+          const renderPurchasedRow = (p: AggregatedPart, nameIndentClass = 'px-4') => {
+            const { rowKey, rowClassName, rowHandlers } = getRowDragProps(p);
+            return (
+              <tr key={rowKey} {...rowHandlers} className={rowClassName}>
+                {editable && bulkSelectMode ? (
+                  <td className="py-2.5 pl-4 pr-2">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${p.name}`}
+                      checked={selectedPartIds.includes(p.id)}
+                      onChange={() => togglePartSelected(p.id)}
+                      className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
+                    />
+                  </td>
+                ) : null}
+                <td className={`py-2.5 pr-4 font-semibold ${nameIndentClass}`}>
+                  {renderPartNameCellContent(p.name)}
                 </td>
-              ) : null}
-              <td className={`py-2.5 pr-4 font-semibold ${nameIndentClass}`}>
-                {p.name}
-              </td>
               {showSubassemblyCol ? (
                 <td className="py-2.5 px-3">
                   <SubassemblyLabels part={p} inTable />
@@ -3668,31 +4231,27 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                 </div>
               </td>
             </tr>
-          );
+            );
+          };
 
-          const renderOutsourcedRow = (p: AggregatedPart, nameIndentClass = 'px-4') => (
-            <tr
-              key={`${p.subassemblyId}-${p.id}`}
-              className={`hover:bg-zinc-50 dark:hover:bg-zinc-900/50 ${
-                editable && bulkSelectMode && selectedPartIds.includes(p.id)
-                  ? 'bg-red-500/5 dark:bg-red-500/10'
-                  : ''
-              }`}
-            >
-              {editable && bulkSelectMode ? (
-                <td className="py-2.5 pl-4 pr-2">
-                  <input
-                    type="checkbox"
-                    aria-label={`Select ${p.name}`}
-                    checked={selectedPartIds.includes(p.id)}
-                    onChange={() => togglePartSelected(p.id)}
-                    className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
-                  />
+          const renderOutsourcedRow = (p: AggregatedPart, nameIndentClass = 'px-4') => {
+            const { rowKey, rowClassName, rowHandlers } = getRowDragProps(p);
+            return (
+              <tr key={rowKey} {...rowHandlers} className={rowClassName}>
+                {editable && bulkSelectMode ? (
+                  <td className="py-2.5 pl-4 pr-2">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${p.name}`}
+                      checked={selectedPartIds.includes(p.id)}
+                      onChange={() => togglePartSelected(p.id)}
+                      className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
+                    />
+                  </td>
+                ) : null}
+                <td className={`py-2.5 pr-4 font-semibold ${nameIndentClass}`}>
+                  {renderPartNameCellContent(p.name)}
                 </td>
-              ) : null}
-              <td className={`py-2.5 pr-4 font-semibold ${nameIndentClass}`}>
-                {p.name}
-              </td>
               {showSubassemblyCol ? (
                 <td className="py-2.5 px-3">
                   <SubassemblyLabels part={p} inTable />
@@ -3747,21 +4306,21 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                     'Shipping',
                   ] as PartStatus[]
                 ).includes(p.status) ? (
-                  <select
+                  <CustomSelect
+                    ariaLabel={`Status for ${p.name}`}
                     value={p.status}
-                    onChange={(e) =>
-                      void handleOutsourcedStatusChange(
-                        p,
-                        e.target.value as PartStatus
-                      )
+                    onChange={(val) =>
+                      void handleOutsourcedStatusChange(p, val as PartStatus)
                     }
-                    className="px-2 py-1 rounded border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-xs"
-                  >
-                    <option value="Not Started">Not Started</option>
-                    <option value="Requested">Requested</option>
-                    <option value="In-Progress">In-Progress</option>
-                    <option value="Obtained">Obtained</option>
-                  </select>
+                    size="xs"
+                    className="bg-white dark:bg-[#09090B]"
+                    options={[
+                      { value: 'Not Started', label: 'Not Started' },
+                      { value: 'Requested', label: 'Requested' },
+                      { value: 'In-Progress', label: 'In-Progress' },
+                      { value: 'Obtained', label: 'Obtained' },
+                    ]}
+                  />
                 ) : (
                   <StatusLabel status={p.status} />
                 )}
@@ -3843,31 +4402,27 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                 </div>
               </td>
             </tr>
-          );
+            );
+          };
 
-          const renderSparesRow = (p: AggregatedPart, nameIndentClass = 'px-4') => (
-            <tr
-              key={`${p.subassemblyId}-${p.id}`}
-              className={`hover:bg-zinc-50 dark:hover:bg-zinc-900/50 ${
-                editable && bulkSelectMode && selectedPartIds.includes(p.id)
-                  ? 'bg-red-500/5 dark:bg-red-500/10'
-                  : ''
-              }`}
-            >
-              {editable && bulkSelectMode ? (
-                <td className="py-2.5 pl-4 pr-2">
-                  <input
-                    type="checkbox"
-                    aria-label={`Select ${p.name}`}
-                    checked={selectedPartIds.includes(p.id)}
-                    onChange={() => togglePartSelected(p.id)}
-                    className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
-                  />
+          const renderSparesRow = (p: AggregatedPart, nameIndentClass = 'px-4') => {
+            const { rowKey, rowClassName, rowHandlers } = getRowDragProps(p);
+            return (
+              <tr key={rowKey} {...rowHandlers} className={rowClassName}>
+                {editable && bulkSelectMode ? (
+                  <td className="py-2.5 pl-4 pr-2">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${p.name}`}
+                      checked={selectedPartIds.includes(p.id)}
+                      onChange={() => togglePartSelected(p.id)}
+                      className="rounded border-zinc-400 text-red-600 focus:ring-red-500 cursor-pointer"
+                    />
+                  </td>
+                ) : null}
+                <td className={`py-2.5 pr-4 font-semibold ${nameIndentClass}`}>
+                  {renderPartNameCellContent(p.name)}
                 </td>
-              ) : null}
-              <td className={`py-2.5 pr-4 font-semibold ${nameIndentClass}`}>
-                {p.name}
-              </td>
               {showSubassemblyCol ? (
                 <td className="py-2.5 px-3">
                   <SubassemblyLabels part={p} inTable />
@@ -3985,7 +4540,8 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                 </div>
               </td>
             </tr>
-          );
+            );
+          };
 
           const selectAllHead =
             editable && bulkSelectMode ? (
@@ -4219,21 +4775,24 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                               'Shipping',
                             ] as PartStatus[]
                           ).includes(p.status) ? null : (
-                            <select
+                            <CustomSelect
+                              ariaLabel={`Status for ${p.name}`}
                               value={p.status}
-                              onChange={(e) =>
+                              onChange={(val) =>
                                 void handleOutsourcedStatusChange(
                                   p,
-                                  e.target.value as PartStatus
+                                  val as PartStatus
                                 )
                               }
-                              className="px-2 py-1 rounded border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-[11px]"
-                            >
-                              <option value="Not Started">Not Started</option>
-                              <option value="Requested">Requested</option>
-                              <option value="In-Progress">In-Progress</option>
-                              <option value="Obtained">Obtained</option>
-                            </select>
+                              size="xs"
+                              className="bg-white dark:bg-[#09090B]"
+                              options={[
+                                { value: 'Not Started', label: 'Not Started' },
+                                { value: 'Requested', label: 'Requested' },
+                                { value: 'In-Progress', label: 'In-Progress' },
+                                { value: 'Obtained', label: 'Obtained' },
+                              ]}
+                            />
                           )
                       : undefined
                   )
@@ -4348,19 +4907,23 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
               Parent Assembly
             </label>
-            <select
+            <CustomSelect
+              ariaLabel="Parent Assembly"
               value={newSubParentId}
-              onChange={(e) => setNewSubParentId(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
-            >
-              <option value="">{formatMainBomLabel(selectedProject)} (Top Level)</option>
-              {subTreeList.map((item) => (
-                <option key={item.subassembly.id} value={item.subassembly.id}>
-                  {'— '.repeat(item.depth)}
-                  {item.subassembly.assemblyNumber} · {item.subassembly.name}
-                </option>
-              ))}
-            </select>
+              onChange={setNewSubParentId}
+              size="md"
+              className="w-full py-2.5"
+              options={[
+                {
+                  value: '',
+                  label: `${formatMainBomLabel(selectedProject)} (Top Level)`,
+                },
+                ...subTreeList.map((item) => ({
+                  value: item.subassembly.id,
+                  label: `${'— '.repeat(item.depth)}${item.subassembly.assemblyNumber} · ${item.subassembly.name}`,
+                })),
+              ]}
+            />
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1.5">
@@ -4772,31 +5335,32 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
               Parent Assembly
             </label>
-            <select
+            <CustomSelect
+              ariaLabel="Parent Assembly"
               value={editSubParentId}
-              onChange={(e) => setEditSubParentId(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
-            >
-              <option value="">{formatMainBomLabel(selectedProject)} (Top Level)</option>
-              {(() => {
-                const excluded = editingSub
-                  ? new Set(
-                      getDescendantSubassemblyIds(editingSub.id, subassemblies)
-                    )
-                  : new Set<string>();
-                return subTreeList
-                  .filter((item) => !excluded.has(item.subassembly.id))
-                  .map((item) => (
-                    <option
-                      key={item.subassembly.id}
-                      value={item.subassembly.id}
-                    >
-                      {'— '.repeat(item.depth)}
-                      {item.subassembly.assemblyNumber} · {item.subassembly.name}
-                    </option>
-                  ));
-              })()}
-            </select>
+              onChange={setEditSubParentId}
+              size="md"
+              className="w-full py-2.5"
+              options={[
+                {
+                  value: '',
+                  label: `${formatMainBomLabel(selectedProject)} (Top Level)`,
+                },
+                ...(() => {
+                  const excluded = editingSub
+                    ? new Set(
+                        getDescendantSubassemblyIds(editingSub.id, subassemblies)
+                      )
+                    : new Set<string>();
+                  return subTreeList
+                    .filter((item) => !excluded.has(item.subassembly.id))
+                    .map((item) => ({
+                      value: item.subassembly.id,
+                      label: `${'— '.repeat(item.depth)}${item.subassembly.assemblyNumber} · ${item.subassembly.name}`,
+                    }));
+                })(),
+              ]}
+            />
           </div>
           <div className="space-y-1.5">
             <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
@@ -4894,6 +5458,105 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             setBulkSelectMode(false);
           }}
         />
+      ) : null}
+
+      {/* Bulk Move Parts Modal */}
+      {editable ? (
+        <Modal
+          open={bulkMoveOpen}
+          onClose={() => {
+            if (!bulkMoving) setBulkMoveOpen(false);
+          }}
+          title={`Move ${selectedParts.length} Selected Part${
+            selectedParts.length === 1 ? '' : 's'
+          }`}
+          subtitle={selectedProject.name}
+          maxWidth="md"
+        >
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (bulkMoving || selectedParts.length === 0) return;
+              setBulkMoving(true);
+              const rawIds = selectedParts.flatMap((agg) =>
+                agg.sourceParts.map((sp) => sp.part.id)
+              );
+              try {
+                await executeMovePartsToSubassembly(
+                  rawIds,
+                  bulkMoveTargetSubId,
+                  { clearBulkSelection: true }
+                );
+                setBulkMoveOpen(false);
+              } finally {
+                setBulkMoving(false);
+              }
+            }}
+            className="space-y-4"
+          >
+            <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto p-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B]">
+              {selectedParts.map((p) => (
+                <span
+                  key={`${p.subassemblyId}-${p.id}`}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white dark:bg-[#131317] border border-zinc-200 dark:border-zinc-800 text-[11px] font-medium"
+                >
+                  <span className="font-mono-tabular text-red-600 dark:text-red-400">
+                    {p.partNumber}
+                  </span>
+                  <span className="truncate max-w-[160px]">{p.name}</span>
+                </span>
+              ))}
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                Destination Assembly / Subassembly
+              </label>
+              <CustomSelect
+                ariaLabel="Destination assembly"
+                value={bulkMoveTargetSubId}
+                onChange={setBulkMoveTargetSubId}
+                size="md"
+                className="w-full py-2.5"
+                options={[
+                  {
+                    value: MAIN_BOM_SUBASSEMBLY_ID,
+                    label: `${formatMainBomLabel(selectedProject)} (Main BOM)`,
+                  },
+                  ...subTreeList.map((item) => ({
+                    value: item.subassembly.id,
+                    label: `${'— '.repeat(item.depth)}${item.subassembly.assemblyNumber} · ${item.subassembly.name}`,
+                  })),
+                ]}
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={bulkMoving}
+                onClick={() => setBulkMoveOpen(false)}
+                className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-zinc-300 dark:border-zinc-700 disabled:opacity-40"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={bulkMoving || selectedParts.length === 0}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white"
+              >
+                <FolderInput className="w-3.5 h-3.5" />
+                <span>
+                  {bulkMoving
+                    ? 'Moving...'
+                    : `Move ${selectedParts.length} Part${
+                        selectedParts.length === 1 ? '' : 's'
+                      }`}
+                </span>
+              </button>
+            </div>
+          </form>
+        </Modal>
       ) : null}
 
       {/* Confirm Bulk Delete Modal */}

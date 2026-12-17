@@ -17,6 +17,7 @@ import {
   DiscordPurchaseRequestItem,
   notifyDiscordPurchaseRequests,
 } from '../../utils/discordWebhook';
+import { CustomSelect } from '../ui/CustomSelect';
 import { Modal } from '../ui/Modal';
 
 interface BulkEditModalProps {
@@ -612,17 +613,14 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
               <span>Priority</span>
             </label>
             {applyPriority ? (
-              <select
+              <CustomSelect
+                ariaLabel="Bulk edit priority"
                 value={priority}
-                onChange={(e) => setPriority(e.target.value as PartPriority)}
-                className="w-full px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-xs"
-              >
-                {PRIORITIES.map((pr) => (
-                  <option key={pr} value={pr}>
-                    {pr}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => setPriority(val as PartPriority)}
+                size="sm"
+                className="w-full"
+                options={PRIORITIES.map((pr) => ({ value: pr, label: pr }))}
+              />
             ) : null}
           </div>
 
@@ -639,33 +637,39 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
             </label>
             {applyWorkflow ? (
               <div className="space-y-1.5">
-                <select
+                <CustomSelect
+                  ariaLabel="Bulk edit request or status action"
                   value={workflowAction}
-                  onChange={(e) =>
-                    setWorkflowAction(e.target.value as WorkflowAction)
-                  }
-                  className="w-full px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-xs"
-                >
-                  <option value="send-request">
-                    Send Request (set non-Inventory parts to Requested)
-                  </option>
-                  <option value="unsend-request">
-                    Unsend Request (reset back to Not Started / Obtained)
-                  </option>
-                  {summary.allFreeOutsourced ? (
-                    <>
-                      <option value="Not Started">
-                        Set Status: Not Started (Free Outsourced)
-                      </option>
-                      <option value="In-Progress">
-                        Set Status: In-Progress (Free Outsourced)
-                      </option>
-                      <option value="Obtained">
-                        Set Status: Obtained (Free Outsourced)
-                      </option>
-                    </>
-                  ) : null}
-                </select>
+                  onChange={(val) => setWorkflowAction(val as WorkflowAction)}
+                  size="sm"
+                  className="w-full"
+                  options={[
+                    {
+                      value: 'send-request',
+                      label: 'Send Request (set non-Inventory parts to Requested)',
+                    },
+                    {
+                      value: 'unsend-request',
+                      label: 'Unsend Request (reset back to Not Started / Obtained)',
+                    },
+                    ...(summary.allFreeOutsourced
+                      ? [
+                          {
+                            value: 'Not Started',
+                            label: 'Set Status: Not Started (Free Outsourced)',
+                          },
+                          {
+                            value: 'In-Progress',
+                            label: 'Set Status: In-Progress (Free Outsourced)',
+                          },
+                          {
+                            value: 'Obtained',
+                            label: 'Set Status: Obtained (Free Outsourced)',
+                          },
+                        ]
+                      : []),
+                  ]}
+                />
                 <p className="text-[11px] text-zinc-500">
                   Shop-floor statuses (Needs Drawing, Needs CAM, Ready for
                   Machine) and Shipping are managed in Machining / Spending
@@ -771,10 +775,11 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
                 {applyMaterial ? (
                   <div className="space-y-2.5 pt-1">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <select
+                      <CustomSelect
+                        ariaLabel="Material category"
                         value={materialCategory}
-                        onChange={(e) => {
-                          const nextCat = e.target.value as MaterialCategory;
+                        onChange={(val) => {
+                          const nextCat = val as MaterialCategory;
                           setMaterialCategory(nextCat);
                           const nextList = getMaterialListForCategory(nextCat);
                           setMaterialSelect(nextList[0] || 'Other');
@@ -784,26 +789,29 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
                             setDimensions({});
                           }
                         }}
-                        className="px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-xs"
-                      >
-                        <option value="Stock Material">Stock Material</option>
-                        <option value="3D Printer Filaments">
-                          3D Printer Filaments
-                        </option>
-                        <option value="Resin">Resin</option>
-                      </select>
+                        size="sm"
+                        className="w-full"
+                        options={[
+                          { value: 'Stock Material', label: 'Stock Material' },
+                          {
+                            value: '3D Printer Filaments',
+                            label: '3D Printer Filaments',
+                          },
+                          { value: 'Resin', label: 'Resin' },
+                        ]}
+                      />
 
-                      <select
+                      <CustomSelect
+                        ariaLabel="Material name"
                         value={materialSelect}
-                        onChange={(e) => setMaterialSelect(e.target.value)}
-                        className="px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-xs"
-                      >
-                        {materialSelectOptions.map((m) => (
-                          <option key={m} value={m}>
-                            {m}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={setMaterialSelect}
+                        size="sm"
+                        className="w-full"
+                        options={materialSelectOptions.map((m) => ({
+                          value: m,
+                          label: m,
+                        }))}
+                      />
                     </div>
 
                     {materialSelect === 'Other' ? (
@@ -818,21 +826,20 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
 
                     {materialCategory === 'Stock Material' ? (
                       <div className="space-y-2">
-                        <select
+                        <CustomSelect
+                          ariaLabel="Stock shape"
                           value={stockShape}
-                          onChange={(e) => {
-                            setStockShape(e.target.value as StockShape);
+                          onChange={(val) => {
+                            setStockShape(val as StockShape);
                             setDimensions({});
                           }}
-                          className="w-full px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-xs"
-                        >
-                          <option value="">No specific stock shape</option>
-                          {STOCK_SHAPES.map((s) => (
-                            <option key={s} value={s}>
-                              {s}
-                            </option>
-                          ))}
-                        </select>
+                          size="sm"
+                          className="w-full"
+                          options={[
+                            { value: '', label: 'No specific stock shape' },
+                            ...STOCK_SHAPES.map((s) => ({ value: s, label: s })),
+                          ]}
+                        />
 
                         {stockShape === 'Box Tube' ? (
                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -1047,17 +1054,14 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
               </label>
               {applyVendor ? (
                 <div className="space-y-2">
-                  <select
+                  <CustomSelect
+                    ariaLabel="COTS vendor"
                     value={vendorSelect}
-                    onChange={(e) => setVendorSelect(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-xs"
-                  >
-                    {vendorOptions.map((v) => (
-                      <option key={v} value={v}>
-                        {v}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setVendorSelect}
+                    size="sm"
+                    className="w-full"
+                    options={vendorOptions.map((v) => ({ value: v, label: v }))}
+                  />
                   {vendorSelect === 'Other' ? (
                     <input
                       type="text"
@@ -1086,17 +1090,17 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
               </label>
               {applyManufacturer ? (
                 <div className="space-y-2">
-                  <select
+                  <CustomSelect
+                    ariaLabel="Outsourced manufacturer"
                     value={manufacturerSelect}
-                    onChange={(e) => setManufacturerSelect(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-xs"
-                  >
-                    {manufacturerOptions.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setManufacturerSelect}
+                    size="sm"
+                    className="w-full"
+                    options={manufacturerOptions.map((m) => ({
+                      value: m,
+                      label: m,
+                    }))}
+                  />
                   {manufacturerSelect === 'Other' ? (
                     <input
                       type="text"

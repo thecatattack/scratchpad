@@ -214,6 +214,7 @@ export interface Part {
   totalOrdered: number;
   machinesUsed: string[];
   machiningNotes?: string;
+  sortOrder?: number;
   createdBy: string;
   createdByName?: string;
   updatedBy?: string;

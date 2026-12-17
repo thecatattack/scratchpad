@@ -33,6 +33,7 @@ import {
 import { getPartDrawingPdfs } from '../../utils/bomAggregator';
 import { computeNextPartSnapshot } from '../../utils/undoHelpers';
 import { notifyDiscordPurchaseRequests } from '../../utils/discordWebhook';
+import { CustomSelect } from '../ui/CustomSelect';
 import { Modal } from '../ui/Modal';
 import { SubassemblyLabels } from '../ui/SubassemblyLabels';
 
@@ -1127,17 +1128,14 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
               <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
                 Priority
               </label>
-              <select
+              <CustomSelect
+                ariaLabel="Priority"
                 value={priorityDraft}
-                onChange={(e) => setPriorityDraft(e.target.value as PartPriority)}
-                className="w-full px-3 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
-              >
-                {PRIORITIES.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => setPriorityDraft(val as PartPriority)}
+                size="md"
+                className="w-full py-2.5"
+                options={PRIORITIES.map((p) => ({ value: p, label: p }))}
+              />
             </div>
             <div className="space-y-1.5">
               <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
@@ -1245,17 +1243,14 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
               <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
                 Priority
               </label>
-              <select
+              <CustomSelect
+                ariaLabel="Priority"
                 value={priorityDraft}
-                onChange={(e) => setPriorityDraft(e.target.value as PartPriority)}
-                className="w-full px-3 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
-              >
-                {PRIORITIES.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => setPriorityDraft(val as PartPriority)}
+                size="md"
+                className="w-full py-2.5"
+                options={PRIORITIES.map((p) => ({ value: p, label: p }))}
+              />
             </div>
 
             <div className="space-y-1.5">
@@ -1421,17 +1416,14 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
               <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
                 Priority
               </label>
-              <select
+              <CustomSelect
+                ariaLabel="Priority"
                 value={priorityDraft}
-                onChange={(e) => setPriorityDraft(e.target.value as PartPriority)}
-                className="w-full px-3 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
-              >
-                {PRIORITIES.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => setPriorityDraft(val as PartPriority)}
+                size="md"
+                className="w-full py-2.5"
+                options={PRIORITIES.map((p) => ({ value: p, label: p }))}
+              />
             </div>
             <div className="space-y-1.5">
               <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
@@ -1730,17 +1722,14 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
               <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
                 Priority of Spares
               </label>
-              <select
+              <CustomSelect
+                ariaLabel="Priority of spares"
                 value={priorityDraft}
-                onChange={(e) => setPriorityDraft(e.target.value as PartPriority)}
-                className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
-              >
-                {PRIORITIES.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => setPriorityDraft(val as PartPriority)}
+                size="md"
+                className="w-full py-2.5"
+                options={PRIORITIES.map((p) => ({ value: p, label: p }))}
+              />
             </div>
           ) : null}
 
@@ -2006,18 +1995,21 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
               <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
                 Part Status
               </label>
-              <select
+              <CustomSelect
+                ariaLabel="Part Status"
                 value={statusDraft}
-                onChange={(e) => setStatusDraft(e.target.value as PartStatus)}
-                className="w-full px-3 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
-              >
-                <option value="Requested">Requested</option>
-                <option value="Needs Drawing">Needs Drawing</option>
-                <option value="Needs CAM">Needs CAM</option>
-                <option value="Ready for Machine">Ready for Machine</option>
-                <option value="In-Progress">In-Progress</option>
-                <option value="Obtained">Obtained</option>
-              </select>
+                onChange={(val) => setStatusDraft(val as PartStatus)}
+                size="md"
+                className="w-full py-2.5"
+                options={[
+                  { value: 'Requested', label: 'Requested' },
+                  { value: 'Needs Drawing', label: 'Needs Drawing' },
+                  { value: 'Needs CAM', label: 'Needs CAM' },
+                  { value: 'Ready for Machine', label: 'Ready for Machine' },
+                  { value: 'In-Progress', label: 'In-Progress' },
+                  { value: 'Obtained', label: 'Obtained' },
+                ]}
+              />
             </div>
 
             <div className="space-y-1.5">
@@ -2231,23 +2223,29 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
               <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
                 Purchase Status
               </label>
-              <select
+              <CustomSelect
+                ariaLabel="Purchase Status"
                 value={statusDraft}
-                onChange={(e) => setStatusDraft(e.target.value as PartStatus)}
-                className="w-full px-3 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
-              >
-                <option value="Requested">Requested</option>
-                {part.type === 'Custom' ? (
-                  <>
-                    <option value="Needs Drawing">Needs Drawing</option>
-                    <option value="Needs CAM">Needs CAM</option>
-                    <option value="Ready for Machine">Ready for Machine</option>
-                  </>
-                ) : null}
-                <option value="Denied">Denied</option>
-                <option value="Shipping">Shipping</option>
-                <option value="Obtained">Obtained</option>
-              </select>
+                onChange={(val) => setStatusDraft(val as PartStatus)}
+                size="md"
+                className="w-full py-2.5"
+                options={[
+                  { value: 'Requested', label: 'Requested' },
+                  ...(part.type === 'Custom'
+                    ? [
+                        { value: 'Needs Drawing', label: 'Needs Drawing' },
+                        { value: 'Needs CAM', label: 'Needs CAM' },
+                        {
+                          value: 'Ready for Machine',
+                          label: 'Ready for Machine',
+                        },
+                      ]
+                    : []),
+                  { value: 'Denied', label: 'Denied' },
+                  { value: 'Shipping', label: 'Shipping' },
+                  { value: 'Obtained', label: 'Obtained' },
+                ]}
+              />
             </div>
 
             <div className="space-y-1.5">

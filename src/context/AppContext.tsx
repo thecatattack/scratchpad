@@ -253,6 +253,19 @@ interface AppContextValue {
     partId: string,
     updates: Partial<Part>
   ) => Promise<void>;
+  moveAndReorderParts: (
+    projectId: string,
+    updates: Array<{
+      partId: string;
+      subassemblyId?: string;
+      sortOrder?: number;
+    }>,
+    options?: {
+      silent?: boolean;
+      activitySummary?: string;
+      targetName?: string;
+    }
+  ) => Promise<void>;
   deletePart: (
     projectId: string,
     subassemblyId: string,
@@ -483,6 +496,13 @@ function sanitizePartFields(input: Record<string, unknown>): Record<string, unkn
       out.price = null;
     }
   }
+  if ('sortOrder' in out) {
+    if (typeof out.sortOrder === 'number' && Number.isFinite(out.sortOrder)) {
+      out.sortOrder = Math.trunc(out.sortOrder);
+    } else {
+      out.sortOrder = 0;
+    }
+  }
   return out;
 }
 
@@ -619,6 +639,7 @@ function mapPartRow(row: Record<string, unknown>): Part {
       ? row.machines_used.filter((m): m is string => typeof m === 'string')
       : [],
     machiningNotes: String(row.machining_notes || ''),
+    sortOrder: Number(row.sort_order ?? 0),
     createdBy: String(row.created_by || ''),
     createdByName: String(row.created_by_name || ''),
     updatedBy: String(row.updated_by || ''),
@@ -667,6 +688,7 @@ const PART_CAMEL_TO_SNAKE: Record<string, string> = {
   totalOrdered: 'total_ordered',
   machinesUsed: 'machines_used',
   machiningNotes: 'machining_notes',
+  sortOrder: 'sort_order',
   createdBy: 'created_by',
   createdByName: 'created_by_name',
   updatedBy: 'updated_by',
@@ -2354,6 +2376,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           ? partData.machinesUsed
           : [],
         machiningNotes: partData.machiningNotes || '',
+        sortOrder:
+          typeof partData.sortOrder === 'number' &&
+          Number.isFinite(partData.sortOrder)
+            ? Math.trunc(partData.sortOrder)
+            : 0,
       };
 
       return {
@@ -2396,8 +2423,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           target,
           hadReq
         );
-        const dbRow = { ...toPartDbRow(payload), id: partId };
-        const { error } = await supabase.from('parts').upsert(dbRow);
+        const dbRow: Record<string, unknown> = { ...toPartDbRow(payload), id: partId };
+        let { error } = await supabase.from('parts').upsert(dbRow);
+        if (
+          error &&
+          (error.code === 'PGRST204' ||
+            error.code === '42703' ||
+            /sort_order/i.test(error.message || ''))
+        ) {
+          const legacyRow = { ...dbRow };
+          delete legacyRow.sort_order;
+          const retry = await supabase.from('parts').upsert(legacyRow);
+          error = retry.error;
+        }
         if (error) {
           handleSupabaseError(error, OperationType.CREATE, `parts/${partId}`);
         }
@@ -2408,6 +2446,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       const targetHasReq = Boolean(target.requestedAt);
       const prevHasReq = options?.currentHasRequest ?? false;
       const cleanUpdates: Record<string, unknown> = {
+        subassemblyId: target.subassemblyId,
         name: target.name,
         partNumber: target.partNumber,
         revision: target.revision || '',
@@ -2454,6 +2493,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           ? target.machinesUsed
           : [],
         machiningNotes: target.machiningNotes || '',
+        sortOrder:
+          typeof target.sortOrder === 'number' &&
+          Number.isFinite(target.sortOrder)
+            ? Math.trunc(target.sortOrder)
+            : 0,
       };
 
       if (!targetHasReq) {
@@ -2473,11 +2517,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         updatedAt: ts,
       };
 
-      const { error } = await supabase
+      const dbUpdates = toPartDbRow(payload);
+      let { error } = await supabase
         .from('parts')
-        .update(toPartDbRow(payload))
+        .update(dbUpdates)
         .eq('id', partId)
         .eq('project_id', projectId);
+
+      if (
+        error &&
+        (error.code === 'PGRST204' ||
+          error.code === '42703' ||
+          /sort_order/i.test(error.message || ''))
+      ) {
+        const legacyUpdates = { ...dbUpdates };
+        delete legacyUpdates.sort_order;
+        const retry = await supabase
+          .from('parts')
+          .update(legacyUpdates)
+          .eq('id', partId)
+          .eq('project_id', projectId);
+        error = retry.error;
+      }
 
       if (error) {
         handleSupabaseError(error, OperationType.UPDATE, `parts/${partId}`);
@@ -3041,9 +3102,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         updatedAt: ts,
       };
 
-      const { error } = await supabase
-        .from('parts')
-        .insert({ ...toPartDbRow(payload), id: partId });
+      const insertRow: Record<string, unknown> = { ...toPartDbRow(payload), id: partId };
+      let { error } = await supabase.from('parts').insert(insertRow);
+      if (
+        error &&
+        (error.code === 'PGRST204' ||
+          error.code === '42703' ||
+          /sort_order/i.test(error.message || ''))
+      ) {
+        const legacyRow = { ...insertRow };
+        delete legacyRow.sort_order;
+        const retry = await supabase.from('parts').insert(legacyRow);
+        error = retry.error;
+      }
 
       if (error) {
         handleSupabaseError(error, OperationType.CREATE, `parts/${partId}`);
@@ -3211,6 +3282,105 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       });
     },
     [user, logUserActivity, notifyProjectRefresh]
+  );
+
+  const moveAndReorderParts = useCallback(
+    async (
+      projectId: string,
+      updates: Array<{
+        partId: string;
+        subassemblyId?: string;
+        sortOrder?: number;
+      }>,
+      options?: {
+        silent?: boolean;
+        activitySummary?: string;
+        targetName?: string;
+      }
+    ) => {
+      if (!user) throw new Error('Must be signed in.');
+      if (updates.length === 0) return;
+      const actorLabel = getUserActorLabel(user);
+      const ts = nowIso();
+      let missingSortColumn = false;
+
+      await Promise.all(
+        updates.map(async (item) => {
+          const rowUpdates: Record<string, unknown> = {
+            updated_by: user.uid,
+            updated_by_name: actorLabel,
+            updated_at: ts,
+          };
+          if (item.subassemblyId !== undefined) {
+            rowUpdates.subassembly_id = item.subassemblyId;
+          }
+          if (
+            item.sortOrder !== undefined &&
+            Number.isFinite(item.sortOrder)
+          ) {
+            rowUpdates.sort_order = Math.trunc(item.sortOrder);
+          }
+
+          let { error } = await supabase
+            .from('parts')
+            .update(rowUpdates)
+            .eq('id', item.partId)
+            .eq('project_id', projectId);
+
+          if (
+            error &&
+            (error.code === 'PGRST204' ||
+              error.code === '42703' ||
+              /sort_order/i.test(error.message || ''))
+          ) {
+            missingSortColumn = true;
+            const legacyUpdates = { ...rowUpdates };
+            delete legacyUpdates.sort_order;
+            if (Object.keys(legacyUpdates).length > 3 || item.subassemblyId !== undefined) {
+              const retry = await supabase
+                .from('parts')
+                .update(legacyUpdates)
+                .eq('id', item.partId)
+                .eq('project_id', projectId);
+              error = retry.error;
+            } else {
+              error = null;
+            }
+          }
+
+          if (error) {
+            handleSupabaseError(
+              error,
+              OperationType.UPDATE,
+              `parts/${item.partId}`
+            );
+          }
+        })
+      );
+
+      notifyProjectRefresh(projectId);
+
+      if (missingSortColumn && !options?.silent) {
+        pushToast(
+          'info',
+          'Re-run supabase/schema.sql in Supabase SQL Editor to persist custom part order.'
+        );
+      }
+
+      if (!options?.silent && options?.activitySummary) {
+        void logUserActivity({
+          action: 'updated',
+          targetType: 'part',
+          targetId: updates[0].partId,
+          targetName:
+            options.targetName ||
+            `${updates.length} part${updates.length === 1 ? '' : 's'}`,
+          projectId,
+          summary: options.activitySummary,
+        });
+      }
+    },
+    [user, logUserActivity, notifyProjectRefresh, pushToast]
   );
 
   const deletePart = useCallback(
@@ -3667,6 +3837,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         restoreSubassemblyTree,
         createPart,
         updatePart,
+        moveAndReorderParts,
         deletePart,
         restorePartSnapshot,
         saveMachinesRoster,
@@ -3779,6 +3950,13 @@ export function useProjectDetails(projectId: string | null) {
         const key = part.subassemblyId || MAIN_BOM_SUBASSEMBLY_ID;
         if (!nextPartsMap[key]) nextPartsMap[key] = [];
         nextPartsMap[key].push(part);
+      }
+      for (const list of Object.values(nextPartsMap)) {
+        list.sort(
+          (a, b) =>
+            (a.sortOrder ?? 0) - (b.sortOrder ?? 0) ||
+            a.partNumber.localeCompare(b.partNumber)
+        );
       }
 
       setSubassemblies(subs);

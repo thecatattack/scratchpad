@@ -271,6 +271,11 @@ function aggregatePartsList(
   const aggregated: AggregatedPart[] = [];
 
   for (const group of groups.values()) {
+    group.sort(
+      (a, b) =>
+        (a.sortOrder ?? 0) - (b.sortOrder ?? 0) ||
+        a.partNumber.localeCompare(b.partNumber)
+    );
     const primary = group[0];
     const sourceParts = group.map((p) => {
       if (p.subassemblyId === MAIN_BOM_SUBASSEMBLY_ID) {
@@ -372,6 +377,7 @@ function aggregatePartsList(
       requestedBy: latestRequested?.requestedBy || '',
       requestedByName: latestRequested?.requestedByName || '',
       requestedAt: latestRequested?.requestedAt ?? null,
+      sortOrder: Math.min(...group.map((p) => p.sortOrder ?? 0)),
       status: combineStatus(group.map((p) => p.status)),
       priority: combinePriority(group.map((p) => p.priority)),
       costsMoney: group.some((p) => p.costsMoney),
@@ -380,7 +386,11 @@ function aggregatePartsList(
     });
   }
 
-  return aggregated.sort((a, b) => a.partNumber.localeCompare(b.partNumber));
+  return aggregated.sort(
+    (a, b) =>
+      (a.sortOrder ?? 0) - (b.sortOrder ?? 0) ||
+      a.partNumber.localeCompare(b.partNumber)
+  );
 }
 
 export function buildFlattenedScopeParts(
@@ -452,7 +462,11 @@ export function buildStructuredBomTree(
       partsBySub[sub.id] || [],
       sub,
       project
-    ).sort((a, b) => a.partNumber.localeCompare(b.partNumber));
+    ).sort(
+      (a, b) =>
+        (a.sortOrder ?? 0) - (b.sortOrder ?? 0) ||
+        a.partNumber.localeCompare(b.partNumber)
+    );
     const childSubs = (childrenMap.get(sub.id) || []).filter(
       (c) => !visited.has(c.id)
     );
@@ -475,7 +489,11 @@ export function buildStructuredBomTree(
       partsBySub[MAIN_BOM_SUBASSEMBLY_ID] || [],
       null,
       project
-    ).sort((a, b) => a.partNumber.localeCompare(b.partNumber));
+    ).sort(
+      (a, b) =>
+        (a.sortOrder ?? 0) - (b.sortOrder ?? 0) ||
+        a.partNumber.localeCompare(b.partNumber)
+    );
     const topSubs = childrenMap.get('') || [];
     const childNodes = topSubs.map((c) => buildChildNode(c, 1));
     return {

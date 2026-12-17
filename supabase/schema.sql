@@ -122,6 +122,7 @@ create table if not exists public.parts (
   total_ordered integer not null default 0 check (total_ordered >= 0),
   machines_used jsonb not null default '[]'::jsonb,
   machining_notes text not null default '',
+  sort_order integer not null default 0,
   created_by text not null default '',
   created_by_name text not null default '',
   updated_by text not null default '',
@@ -132,6 +133,9 @@ create table if not exists public.parts (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.parts
+  add column if not exists sort_order integer not null default 0;
 
 create index if not exists idx_parts_project_sub on public.parts (project_id, subassembly_id);
 

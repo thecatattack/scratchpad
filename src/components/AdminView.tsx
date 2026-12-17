@@ -4,6 +4,8 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  Eye,
+  EyeOff,
   HardDrive,
   KeyRound,
   Layers,
@@ -36,6 +38,7 @@ import {
 import { formatFileSize } from '../supabase';
 import { formatTimestamp } from '../utils/dateFormat';
 import { hashPassword } from '../utils/passkeyCrypto';
+import { CustomSelect } from './ui/CustomSelect';
 import { Modal } from './ui/Modal';
 import { UndoRedoButtons } from './ui/UndoRedoButtons';
 
@@ -166,6 +169,15 @@ export const AdminView: React.FC = () => {
     spendingPasskey: '',
     adminPasskey: '',
   });
+  const [showPasskeyDrafts, setShowPasskeyDrafts] = useState<{
+    teamPasskey: boolean;
+    spendingPasskey: boolean;
+    adminPasskey: boolean;
+  }>({
+    teamPasskey: false,
+    spendingPasskey: false,
+    adminPasskey: false,
+  });
   const [passkeyFormError, setPasskeyFormError] = useState('');
 
   // Machines & Catalog lists editor state
@@ -177,6 +189,7 @@ export const AdminView: React.FC = () => {
   // Project editor passwords state
   const [editingProjId, setEditingProjId] = useState<string | null>(null);
   const [editingProjPassword, setEditingProjPassword] = useState('');
+  const [showProjPasswordDraft, setShowProjPasswordDraft] = useState(false);
   const [confirmProject, setConfirmProject] = useState<Project | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -388,6 +401,11 @@ export const AdminView: React.FC = () => {
         spendingPasskey: '',
         adminPasskey: '',
       });
+      setShowPasskeyDrafts({
+        teamPasskey: false,
+        spendingPasskey: false,
+        adminPasskey: false,
+      });
       recordUndo('admin', {
         label: 'Update workspace mode passkeys',
         undo: () =>
@@ -415,6 +433,11 @@ export const AdminView: React.FC = () => {
         teamPasskey: '',
         spendingPasskey: '',
         adminPasskey: '',
+      });
+      setShowPasskeyDrafts({
+        teamPasskey: false,
+        spendingPasskey: false,
+        adminPasskey: false,
       });
       recordUndo('admin', {
         label: 'Reset mode passkeys to defaults',
@@ -632,6 +655,7 @@ export const AdminView: React.FC = () => {
       const nextHash = await updateProjectPassword(projectId, trimmed);
       setEditingProjId(null);
       setEditingProjPassword('');
+      setShowProjPasswordDraft(false);
       if (prevHash) {
         recordUndo('admin', {
           label: `Change password for "${projName}"`,
@@ -755,9 +779,9 @@ export const AdminView: React.FC = () => {
               <div>
                 <h2 className="text-lg font-bold">Workspace Mode Passwords</h2>
                 <p className="text-xs text-zinc-500">
-                  Set new passkeys for Team Gate, Spending Manager, or Admin
-                  Console. Existing passkeys are stored hashed and never shown
-                  in plain text.
+                  Saved passkeys are protected with irreversible one-way PBKDF2
+                  hashes and cannot be viewed once saved. Enter a new replacement
+                  below (use the eye icon to preview your draft before saving).
                 </p>
               </div>
             </div>
@@ -804,6 +828,7 @@ export const AdminView: React.FC = () => {
               ] as const
             ).map((item) => {
               const value = passkeyDrafts[item.key];
+              const isVisible = showPasskeyDrafts[item.key];
               return (
                 <div
                   key={item.key}
@@ -818,29 +843,53 @@ export const AdminView: React.FC = () => {
                         {item.label}
                       </label>
                       <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
-                        Protected
+                        Hashed (PBKDF2)
                       </span>
                     </div>
                     <p className="text-[11px] text-zinc-500 mt-0.5">
                       {item.hint}
                     </p>
                   </div>
-                  <input
-                    id={`mode-pass-${item.key}`}
-                    type="password"
-                    maxLength={64}
-                    autoComplete="new-password"
-                    placeholder="Leave blank to keep current"
-                    value={value}
-                    onChange={(e) => {
-                      setPasskeyDrafts((prev) => ({
-                        ...prev,
-                        [item.key]: e.target.value,
-                      }));
-                      setPasskeyFormError('');
-                    }}
-                    className="w-full px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#131317] text-xs font-mono-tabular"
-                  />
+                  <div className="relative">
+                    <input
+                      id={`mode-pass-${item.key}`}
+                      type={isVisible ? 'text' : 'password'}
+                      maxLength={64}
+                      autoComplete="new-password"
+                      placeholder="Leave blank to keep current"
+                      value={value}
+                      onChange={(e) => {
+                        setPasskeyDrafts((prev) => ({
+                          ...prev,
+                          [item.key]: e.target.value,
+                        }));
+                        setPasskeyFormError('');
+                      }}
+                      className="w-full pl-3 pr-9 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#131317] text-xs font-mono-tabular"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setShowPasskeyDrafts((prev) => ({
+                          ...prev,
+                          [item.key]: !prev[item.key],
+                        }))
+                      }
+                      aria-label={
+                        isVisible
+                          ? `Hide new ${item.label} draft`
+                          : `Show new ${item.label} draft`
+                      }
+                      title={isVisible ? 'Hide draft' : 'Show draft'}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                    >
+                      {isVisible ? (
+                        <EyeOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
                 </div>
               );
             })}
@@ -1088,8 +1137,8 @@ export const AdminView: React.FC = () => {
             Team Projects &amp; Editor Passwords ({projects.length})
           </h2>
           <p className="text-xs text-zinc-500 mt-0.5">
-            Project editor passwords are stored hashed. Use the edit button to
-            assign a new editor password.
+            Project editor passwords use one-way PBKDF2 hashes and cannot be
+            revealed once saved. Use the edit button to set a replacement password.
           </p>
         </div>
 
@@ -1112,18 +1161,43 @@ export const AdminView: React.FC = () => {
                     </div>
                     {isEditing ? (
                       <div className="mt-1.5 flex items-center gap-1.5 max-w-sm">
-                        <input
-                          type="password"
-                          maxLength={64}
-                          autoComplete="new-password"
-                          autoFocus
-                          value={editingProjPassword}
-                          onChange={(e) =>
-                            setEditingProjPassword(e.target.value)
-                          }
-                          placeholder="New editor password"
-                          className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-[#09090B] text-xs font-mono-tabular"
-                        />
+                        <div className="relative flex-1 min-w-0">
+                          <input
+                            type={showProjPasswordDraft ? 'text' : 'password'}
+                            maxLength={64}
+                            autoComplete="new-password"
+                            autoFocus
+                            value={editingProjPassword}
+                            onChange={(e) =>
+                              setEditingProjPassword(e.target.value)
+                            }
+                            placeholder="New editor password"
+                            className="w-full pl-2.5 pr-8 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-[#09090B] text-xs font-mono-tabular"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setShowProjPasswordDraft((prev) => !prev)
+                            }
+                            aria-label={
+                              showProjPasswordDraft
+                                ? 'Hide new password draft'
+                                : 'Show new password draft'
+                            }
+                            title={
+                              showProjPasswordDraft
+                                ? 'Hide draft'
+                                : 'Show draft'
+                            }
+                            className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 rounded text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                          >
+                            {showProjPasswordDraft ? (
+                              <EyeOff className="w-3.5 h-3.5" />
+                            ) : (
+                              <Eye className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        </div>
                         <button
                           type="button"
                           disabled={busy}
@@ -1141,6 +1215,7 @@ export const AdminView: React.FC = () => {
                           onClick={() => {
                             setEditingProjId(null);
                             setEditingProjPassword('');
+                            setShowProjPasswordDraft(false);
                           }}
                           title="Cancel"
                           className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-500"
@@ -1152,7 +1227,7 @@ export const AdminView: React.FC = () => {
                       <div className="text-xs text-zinc-500 mt-0.5">
                         Editor Password:{' '}
                         <span className="font-medium text-emerald-600 dark:text-emerald-400">
-                          {proj.editorPasswordHash ? 'Protected (hashed)' : 'Not set'}
+                          {proj.editorPasswordHash ? 'Protected (PBKDF2 hashed)' : 'Not set'}
                         </span>
                       </div>
                     )}
@@ -1164,6 +1239,7 @@ export const AdminView: React.FC = () => {
                       onClick={() => {
                         setEditingProjId(proj.id);
                         setEditingProjPassword('');
+                        setShowProjPasswordDraft(false);
                       }}
                       title="Change project editor password"
                       className="p-2 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-zinc-600 dark:text-zinc-300"
@@ -1229,71 +1305,63 @@ export const AdminView: React.FC = () => {
             />
           </div>
 
-          <select
-            aria-label="Filter activity by member"
+          <CustomSelect
+            ariaLabel="Filter activity by member"
             value={activityActorFilter}
-            onChange={(e) => setActivityActorFilter(e.target.value)}
-            className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] text-xs font-medium"
-          >
-            <option value="ALL">All Members</option>
-            {activityActorOptions.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+            onChange={setActivityActorFilter}
+            size="sm"
+            options={[
+              { value: 'ALL', label: 'All Members' },
+              ...activityActorOptions,
+            ]}
+          />
 
-          <select
-            aria-label="Filter activity by action"
+          <CustomSelect
+            ariaLabel="Filter activity by action"
             value={activityActionFilter}
-            onChange={(e) =>
-              setActivityActionFilter(
-                e.target.value as 'ALL' | UserActivityAction
-              )
+            onChange={(val) =>
+              setActivityActionFilter(val as 'ALL' | UserActivityAction)
             }
-            className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] text-xs font-medium"
-          >
-            <option value="ALL">All Actions</option>
-            <option value="created">Created</option>
-            <option value="updated">Updated</option>
-            <option value="requested">Requested</option>
-            <option value="deleted">Deleted</option>
-            <option value="restored">Restored</option>
-            <option value="settings">Settings</option>
-          </select>
+            size="sm"
+            options={[
+              { value: 'ALL', label: 'All Actions' },
+              { value: 'created', label: 'Created' },
+              { value: 'updated', label: 'Updated' },
+              { value: 'requested', label: 'Requested' },
+              { value: 'deleted', label: 'Deleted' },
+              { value: 'restored', label: 'Restored' },
+              { value: 'settings', label: 'Settings' },
+            ]}
+          />
 
-          <select
-            aria-label="Filter activity by category"
+          <CustomSelect
+            ariaLabel="Filter activity by category"
             value={activityTargetFilter}
-            onChange={(e) =>
-              setActivityTargetFilter(
-                e.target.value as 'ALL' | UserActivityTargetType
-              )
+            onChange={(val) =>
+              setActivityTargetFilter(val as 'ALL' | UserActivityTargetType)
             }
-            className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] text-xs font-medium"
-          >
-            <option value="ALL">All Categories</option>
-            <option value="part">Part</option>
-            <option value="subassembly">Subassembly</option>
-            <option value="project">Project</option>
-            <option value="settings">Shop Settings</option>
-            <option value="preferences">Preferences</option>
-          </select>
+            size="sm"
+            options={[
+              { value: 'ALL', label: 'All Categories' },
+              { value: 'part', label: 'Part' },
+              { value: 'subassembly', label: 'Subassembly' },
+              { value: 'project', label: 'Project' },
+              { value: 'settings', label: 'Shop Settings' },
+              { value: 'preferences', label: 'Preferences' },
+            ]}
+          />
 
-          <select
-            aria-label="Filter activity by project"
+          <CustomSelect
+            ariaLabel="Filter activity by project"
             value={activityProjectFilter}
-            onChange={(e) => setActivityProjectFilter(e.target.value)}
-            className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] text-xs font-medium"
-          >
-            <option value="ALL">All Projects</option>
-            <option value="__global__">Workspace / Global</option>
-            {activityProjectOptions.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+            onChange={setActivityProjectFilter}
+            size="sm"
+            options={[
+              { value: 'ALL', label: 'All Projects' },
+              { value: '__global__', label: 'Workspace / Global' },
+              ...activityProjectOptions,
+            ]}
+          />
 
           {hasActivityFilters ? (
             <button
