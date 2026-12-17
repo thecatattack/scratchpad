@@ -40,6 +40,7 @@ interface PurchaseRequestItemInput {
   status: string;
   subassemblyLabel: string;
   source: 'Purchased' | 'Outsourced' | 'Inventory';
+  costsMoney: boolean;
   vendorOrManufacturer: string;
   quantity: number;
   sparesRequested: number;
@@ -194,6 +195,7 @@ function sanitizeItem(raw: unknown): PurchaseRequestItemInput | null {
       : 'Regular Priority';
   const vendorLink = sanitizeHttpUrl(obj.vendorLink);
   const pictureUrl = sanitizeHttpUrl(obj.pictureUrl);
+  const costsMoney = obj.costsMoney === false ? false : true;
   const notes =
     typeof obj.notes === 'string' ? escapeDiscordText(obj.notes, 800) : '';
 
@@ -205,12 +207,13 @@ function sanitizeItem(raw: unknown): PurchaseRequestItemInput | null {
     status,
     subassemblyLabel,
     source,
+    costsMoney,
     vendorOrManufacturer,
     quantity,
     sparesRequested,
-    unitPrice,
+    unitPrice: costsMoney ? unitPrice : null,
     priority,
-    vendorLink,
+    vendorLink: costsMoney ? vendorLink : '',
     pictureUrl,
     notes,
   };
@@ -257,12 +260,18 @@ function buildDiscordPayload(params: {
     includePing && pingRoleId
       ? { parse: [] as string[], roles: [pingRoleId] }
       : { parse: [] as string[] };
-  const spendingLinkBit = spendingUrl
-    ? ` • **[Open in Scratchpad (Spending Manager)](${spendingUrl})**`
-    : '';
+  const hasAnyPaidItem = items.some(
+    (item) => !(item.source === 'Outsourced' && !item.costsMoney)
+  );
+  const spendingLinkBit =
+    spendingUrl && hasAnyPaidItem
+      ? ` • **[Open in Scratchpad (Spending Manager)](${spendingUrl})**`
+      : '';
 
   if (items.length === 1) {
     const item = items[0];
+    const isFreeOutsourced =
+      item.source === 'Outsourced' && !item.costsMoney;
     const partLabel =
       item.partNumber && item.partType === 'Custom' && item.revision
         ? `${item.partNumber} · Rev ${item.revision}`
@@ -271,16 +280,20 @@ function buildDiscordPayload(params: {
     const titlePrefix =
       requestKind === 'spares'
         ? 'Spares Request'
-        : requestKind === 'outsourced'
-        ? 'Outsourced Request'
+        : requestKind === 'outsourced' ||
+          (requestKind === 'bulk' && item.source === 'Outsourced')
+        ? isFreeOutsourced
+          ? 'Outsourced Request (No Cost)'
+          : 'Outsourced Request'
         : requestKind === 'split'
         ? 'Split Purchase Request'
         : 'Purchase Request';
 
     const supplierTitle = item.partType === 'COTS' ? 'Vendor' : 'Manufacturer';
-    const supplierDisplay = item.vendorLink
-      ? `[${item.vendorOrManufacturer || 'Open Link'}](${item.vendorLink})`
-      : item.vendorOrManufacturer || '—';
+    const supplierDisplay =
+      !isFreeOutsourced && item.vendorLink
+        ? `[${item.vendorOrManufacturer || 'Open Link'}](${item.vendorLink})`
+        : item.vendorOrManufacturer || '—';
 
     const qtyFieldName =
       item.source === 'Inventory' ? 'Spares to Buy' : 'Qty / Spares Req';
@@ -301,18 +314,22 @@ function buildDiscordPayload(params: {
       `**Project:** ${projectName} • **Sub:** ${item.subassemblyLabel || '—'} • **Status:** ${item.status}`,
       `**Part #:** \`${partLabel}\` • **${supplierTitle}:** ${supplierDisplay}`,
       `**${qtyFieldName}:** ${qtyFieldValue} • **Priority:** ${item.priority}`,
-      `**Unit Price:** ${unitPriceValue} • **Est. Total (${orderQty} ea):** ${estTotalValue}${
-        item.pictureUrl ? ` • [Picture](${item.pictureUrl})` : ''
-      }`,
+      isFreeOutsourced
+        ? `**Cost:** No Cost (Sponsor / Free)${
+            item.pictureUrl ? ` • [Picture](${item.pictureUrl})` : ''
+          }`
+        : `**Unit Price:** ${unitPriceValue} • **Est. Total (${orderQty} ea):** ${estTotalValue}${
+            item.pictureUrl ? ` • [Picture](${item.pictureUrl})` : ''
+          }`,
       `**Notes:** ${item.notes || 'None'}`,
-      ...(spendingUrl
+      ...(spendingUrl && !isFreeOutsourced
         ? [`**[Open in Scratchpad (Spending Manager)](${spendingUrl})**`]
         : []),
     ];
 
     const embed: Record<string, unknown> = {
       title: `${titlePrefix}: ${item.partName}`,
-      ...(spendingUrl ? { url: spendingUrl } : {}),
+      ...(spendingUrl && !isFreeOutsourced ? { url: spendingUrl } : {}),
       description: lines.join('\n').slice(0, 4000),
       color: getEmbedColor(item.priority),
       footer: {
@@ -333,12 +350,23 @@ function buildDiscordPayload(params: {
     };
   }
 
-  const knownPrices = items.filter((item) => item.unitPrice !== null);
+  const paidItems = items.filter(
+    (item) => !(item.source === 'Outsourced' && !item.costsMoney)
+  );
+  const knownPrices = paidItems.filter((item) => item.unitPrice !== null);
   const combinedEstimate = knownPrices.reduce((sum, item) => {
     return sum + getOrderQty(item) * (item.unitPrice || 0);
   }, 0);
-  const combinedEstimateStr =
-    knownPrices.length > 0 ? `$${combinedEstimate.toFixed(2)}` : '—';
+  const combinedEstimateStr = !hasAnyPaidItem
+    ? 'No Cost'
+    : knownPrices.length > 0
+    ? `$${combinedEstimate.toFixed(2)}`
+    : '—';
+
+  const allOutsourced = items.every((item) => item.source === 'Outsourced');
+  const bulkTitle = allOutsourced
+    ? `Bulk Outsourced Request (${items.length} parts)`
+    : `Bulk Purchase Request (${items.length} parts)`;
 
   const headerLine = `**Project:** ${projectName} • **Parts:** ${items.length} • **Est. Total:** ${combinedEstimateStr}${spendingLinkBit}`;
   const itemBlocks: string[] = [headerLine];
@@ -347,14 +375,17 @@ function buildDiscordPayload(params: {
 
   for (let idx = 0; idx < items.length; idx++) {
     const item = items[idx];
+    const isFreeOutsourced =
+      item.source === 'Outsourced' && !item.costsMoney;
     const partLabel =
       item.partNumber && item.partType === 'Custom' && item.revision
         ? `${item.partNumber} · Rev ${item.revision}`
         : item.partNumber || '—';
     const supplierTitle = item.partType === 'COTS' ? 'Vendor' : 'Mfr';
-    const supplierDisplay = item.vendorLink
-      ? `[${item.vendorOrManufacturer || 'Link'}](${item.vendorLink})`
-      : item.vendorOrManufacturer || '—';
+    const supplierDisplay =
+      !isFreeOutsourced && item.vendorLink
+        ? `[${item.vendorOrManufacturer || 'Link'}](${item.vendorLink})`
+        : item.vendorOrManufacturer || '—';
     const qtyLabel =
       item.source === 'Inventory'
         ? `Spares: ${item.sparesRequested} (${item.quantity} in stock)`
@@ -366,6 +397,9 @@ function buildDiscordPayload(params: {
       item.unitPrice !== null
         ? `$${(orderQty * item.unitPrice).toFixed(2)}`
         : '—';
+    const costSummary = isFreeOutsourced
+      ? `No Cost (${orderQty} ea)`
+      : `${unitPriceLabel} / **${estTotalLabel}** (${orderQty} ea)`;
     const picBit = item.pictureUrl ? ` • [Pic](${item.pictureUrl})` : '';
     const notesBit = item.notes
       ? ` • Notes: ${item.notes.slice(0, 90)}${item.notes.length > 90 ? '…' : ''}`
@@ -373,7 +407,7 @@ function buildDiscordPayload(params: {
 
     const block =
       `**${idx + 1}. ${item.partName}** (\`${partLabel}\`) — **${item.status}** • ${item.priority}\n` +
-      `  ${item.subassemblyLabel || '—'} • ${supplierTitle}: ${supplierDisplay} • ${qtyLabel} • ${unitPriceLabel} / **${estTotalLabel}** (${orderQty} ea)${picBit}${notesBit}`;
+      `  ${item.subassemblyLabel || '—'} • ${supplierTitle}: ${supplierDisplay} • ${qtyLabel} • ${costSummary}${picBit}${notesBit}`;
 
     if (charCount + block.length + 60 > 3950) {
       break;
@@ -393,8 +427,8 @@ function buildDiscordPayload(params: {
     allowed_mentions: allowedMentions,
     embeds: [
       {
-        title: `Bulk Purchase Request (${items.length} parts)`,
-        ...(spendingUrl ? { url: spendingUrl } : {}),
+        title: bulkTitle,
+        ...(spendingUrl && hasAnyPaidItem ? { url: spendingUrl } : {}),
         description: itemBlocks.join('\n').slice(0, 4000),
         color: 0xdc2626,
         footer: {

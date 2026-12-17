@@ -738,6 +738,7 @@ export const AdminView: React.FC = () => {
     const prevSettings: WebhookSettings = {
       roles: [...webhookSettings.roles],
       defaultSelection: webhookSettings.defaultSelection,
+      freeDefaultSelection: webhookSettings.freeDefaultSelection,
     };
     const nextRole: WebhookPingRole = {
       id: `role_${cleanRoleId}`,
@@ -747,6 +748,7 @@ export const AdminView: React.FC = () => {
     const nextSettings: WebhookSettings = {
       roles: [...webhookSettings.roles, nextRole],
       defaultSelection: webhookSettings.defaultSelection,
+      freeDefaultSelection: webhookSettings.freeDefaultSelection,
     };
 
     setBusy(true);
@@ -807,6 +809,7 @@ export const AdminView: React.FC = () => {
     const prevSettings: WebhookSettings = {
       roles: [...webhookSettings.roles],
       defaultSelection: webhookSettings.defaultSelection,
+      freeDefaultSelection: webhookSettings.freeDefaultSelection,
     };
     const nextSettings: WebhookSettings = {
       roles: webhookSettings.roles.map((r) =>
@@ -815,6 +818,7 @@ export const AdminView: React.FC = () => {
           : r
       ),
       defaultSelection: webhookSettings.defaultSelection,
+      freeDefaultSelection: webhookSettings.freeDefaultSelection,
     };
 
     setBusy(true);
@@ -851,6 +855,7 @@ export const AdminView: React.FC = () => {
     const prevSettings: WebhookSettings = {
       roles: [...webhookSettings.roles],
       defaultSelection: webhookSettings.defaultSelection,
+      freeDefaultSelection: webhookSettings.freeDefaultSelection,
     };
     const nextRoles = [...webhookSettings.roles];
     const [moved] = nextRoles.splice(index, 1);
@@ -858,6 +863,7 @@ export const AdminView: React.FC = () => {
     const nextSettings: WebhookSettings = {
       roles: nextRoles,
       defaultSelection: webhookSettings.defaultSelection,
+      freeDefaultSelection: webhookSettings.freeDefaultSelection,
     };
     setBusy(true);
     try {
@@ -881,6 +887,7 @@ export const AdminView: React.FC = () => {
     const prevSettings: WebhookSettings = {
       roles: [...webhookSettings.roles],
       defaultSelection: webhookSettings.defaultSelection,
+      freeDefaultSelection: webhookSettings.freeDefaultSelection,
     };
     const nextRoles = webhookSettings.roles.filter((r) => r.id !== role.id);
     const nextSettings: WebhookSettings = {
@@ -889,6 +896,10 @@ export const AdminView: React.FC = () => {
         webhookSettings.defaultSelection === role.id
           ? NO_PING_ROLE_VALUE
           : webhookSettings.defaultSelection,
+      freeDefaultSelection:
+        webhookSettings.freeDefaultSelection === role.id
+          ? NO_PING_ROLE_VALUE
+          : webhookSettings.freeDefaultSelection,
     };
     setBusy(true);
     try {
@@ -911,22 +922,33 @@ export const AdminView: React.FC = () => {
     }
   };
 
-  const handleChangeDefaultWebhookRole = async (nextDefault: string) => {
-    const currentDefault = resolveDefaultWebhookSelection(webhookSettings);
-    if (nextDefault === currentDefault) return;
+  const handleChangeDefaultWebhookRole = async (
+    nextDefault: string,
+    variant: 'paid' | 'free' = 'paid'
+  ) => {
+    const currentPaid = resolveDefaultWebhookSelection(webhookSettings, 'paid');
+    const currentFree = resolveDefaultWebhookSelection(webhookSettings, 'free');
+    if (variant === 'paid' && nextDefault === currentPaid) return;
+    if (variant === 'free' && nextDefault === currentFree) return;
+
     const prevSettings: WebhookSettings = {
       roles: [...webhookSettings.roles],
-      defaultSelection: currentDefault,
+      defaultSelection: currentPaid,
+      freeDefaultSelection: currentFree,
     };
     const nextSettings: WebhookSettings = {
       roles: [...webhookSettings.roles],
-      defaultSelection: nextDefault,
+      defaultSelection: variant === 'paid' ? nextDefault : currentPaid,
+      freeDefaultSelection: variant === 'free' ? nextDefault : currentFree,
     };
     setBusy(true);
     try {
       await saveWebhookSettings(nextSettings);
       recordUndo('admin', {
-        label: 'Change default webhook ping role',
+        label:
+          variant === 'free'
+            ? 'Change default free outsourced webhook ping role'
+            : 'Change default paid webhook ping role',
         undo: () => saveWebhookSettings(prevSettings, { silent: true }),
         redo: () => saveWebhookSettings(nextSettings, { silent: true }),
       });
@@ -946,10 +968,12 @@ export const AdminView: React.FC = () => {
     const prevSettings: WebhookSettings = {
       roles: [...webhookSettings.roles],
       defaultSelection: webhookSettings.defaultSelection,
+      freeDefaultSelection: webhookSettings.freeDefaultSelection,
     };
     const nextSettings: WebhookSettings = {
       roles: [...DEFAULT_WEBHOOK_SETTINGS.roles],
       defaultSelection: DEFAULT_WEBHOOK_SETTINGS.defaultSelection,
+      freeDefaultSelection: DEFAULT_WEBHOOK_SETTINGS.freeDefaultSelection,
     };
     setBusy(true);
     setWebhookFormError('');
@@ -1620,31 +1644,50 @@ export const AdminView: React.FC = () => {
           </button>
         </div>
 
-        {/* Default Selection + Add Role Form */}
+        {/* Default Selections + Add Role Form */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-          <div className="lg:col-span-4 p-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] space-y-2">
-            <label className="block text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-              Default Role Ping Selection
-            </label>
-            <CustomSelect
-              ariaLabel="Default Discord webhook ping role"
-              value={resolveDefaultWebhookSelection(webhookSettings)}
-              onChange={(val) => void handleChangeDefaultWebhookRole(val)}
-              disabled={busy}
-              size="sm"
-              surface="card"
-              className="w-full"
-              options={buildWebhookPingOptions(webhookSettings.roles)}
-            />
+          <div className="lg:col-span-5 p-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] space-y-3">
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                Default Role Ping (Paid Requests)
+              </label>
+              <CustomSelect
+                ariaLabel="Default Discord webhook ping role for paid requests"
+                value={resolveDefaultWebhookSelection(webhookSettings, 'paid')}
+                onChange={(val) => void handleChangeDefaultWebhookRole(val, 'paid')}
+                disabled={busy}
+                size="sm"
+                surface="card"
+                className="w-full"
+                options={buildWebhookPingOptions(webhookSettings.roles)}
+              />
+            </div>
+
+            <div className="space-y-1.5 pt-2 border-t border-zinc-200/70 dark:border-zinc-800">
+              <label className="block text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                Default Role Ping (Free Outsourced Parts)
+              </label>
+              <CustomSelect
+                ariaLabel="Default Discord webhook ping role for free outsourced parts"
+                value={resolveDefaultWebhookSelection(webhookSettings, 'free')}
+                onChange={(val) => void handleChangeDefaultWebhookRole(val, 'free')}
+                disabled={busy}
+                size="sm"
+                surface="card"
+                className="w-full"
+                options={buildWebhookPingOptions(webhookSettings.roles)}
+              />
+            </div>
+
             <p className="text-[11px] text-zinc-500">
-              Every purchase request dialog pre-selects this option while still
+              Request dialogs pre-select the matching default while still
               allowing members to switch roles or uncheck the webhook.
             </p>
           </div>
 
           <form
             onSubmit={handleAddWebhookRole}
-            className="lg:col-span-8 p-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] space-y-2.5"
+            className="lg:col-span-7 p-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] space-y-2.5"
           >
             <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
               Add Discord Ping Role
@@ -1697,39 +1740,60 @@ export const AdminView: React.FC = () => {
         {/* Configured Roles List */}
         <div className="divide-y divide-zinc-100 dark:divide-zinc-800 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/40 dark:bg-[#09090B]">
           {/* Built-in No ping option */}
-          <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+          <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2.5 min-w-0">
               <span className="font-mono-tabular text-zinc-400 w-5 text-right shrink-0">
                 —
               </span>
               <div className="min-w-0">
-                <div className="font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
+                <div className="font-semibold text-zinc-900 dark:text-zinc-100 flex flex-wrap items-center gap-2">
                   <span>No ping</span>
-                  {resolveDefaultWebhookSelection(webhookSettings) ===
+                  {resolveDefaultWebhookSelection(webhookSettings, 'paid') ===
                   NO_PING_ROLE_VALUE ? (
                     <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-600/15 text-red-600 dark:text-red-400">
-                      Default
+                      Paid Default
+                    </span>
+                  ) : null}
+                  {resolveDefaultWebhookSelection(webhookSettings, 'free') ===
+                  NO_PING_ROLE_VALUE ? (
+                    <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-emerald-600/15 text-emerald-600 dark:text-emerald-400">
+                      Free Default
                     </span>
                   ) : null}
                 </div>
                 <div className="text-[11px] text-zinc-500">
-                  Built-in option — posts purchase embed without mentioning a role
+                  Built-in option — posts request embed without mentioning a role
                 </div>
               </div>
             </div>
-            {resolveDefaultWebhookSelection(webhookSettings) !==
-            NO_PING_ROLE_VALUE ? (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  void handleChangeDefaultWebhookRole(NO_PING_ROLE_VALUE)
-                }
-                className="px-2.5 py-1 rounded border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 shrink-0"
-              >
-                Set Default
-              </button>
-            ) : null}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {resolveDefaultWebhookSelection(webhookSettings, 'paid') !==
+              NO_PING_ROLE_VALUE ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    void handleChangeDefaultWebhookRole(NO_PING_ROLE_VALUE, 'paid')
+                  }
+                  className="px-2 py-1 rounded border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-[11px] font-semibold text-zinc-600 dark:text-zinc-300"
+                >
+                  Set Paid Default
+                </button>
+              ) : null}
+              {resolveDefaultWebhookSelection(webhookSettings, 'free') !==
+              NO_PING_ROLE_VALUE ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    void handleChangeDefaultWebhookRole(NO_PING_ROLE_VALUE, 'free')
+                  }
+                  className="px-2 py-1 rounded border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-[11px] font-semibold text-zinc-600 dark:text-zinc-300"
+                >
+                  Set Free Default
+                </button>
+              ) : null}
+            </div>
           </div>
 
           {webhookSettings.roles.length === 0 ? (
@@ -1740,8 +1804,10 @@ export const AdminView: React.FC = () => {
           ) : (
             webhookSettings.roles.map((role, idx) => {
               const isEditing = editingWebhookRoleId === role.id;
-              const isDefault =
-                resolveDefaultWebhookSelection(webhookSettings) === role.id;
+              const isPaidDefault =
+                resolveDefaultWebhookSelection(webhookSettings, 'paid') === role.id;
+              const isFreeDefault =
+                resolveDefaultWebhookSelection(webhookSettings, 'free') === role.id;
 
               return (
                 <div
@@ -1805,9 +1871,14 @@ export const AdminView: React.FC = () => {
                         <div className="min-w-0">
                           <div className="font-semibold text-zinc-900 dark:text-zinc-100 flex flex-wrap items-center gap-2">
                             <span className="truncate">{role.name}</span>
-                            {isDefault ? (
+                            {isPaidDefault ? (
                               <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-600/15 text-red-600 dark:text-red-400">
-                                Default
+                                Paid Default
+                              </span>
+                            ) : null}
+                            {isFreeDefault ? (
+                              <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-emerald-600/15 text-emerald-600 dark:text-emerald-400">
+                                Free Default
                               </span>
                             ) : null}
                           </div>
@@ -1818,16 +1889,28 @@ export const AdminView: React.FC = () => {
                       </div>
 
                       <div className="flex items-center gap-1 shrink-0">
-                        {!isDefault ? (
+                        {!isPaidDefault ? (
                           <button
                             type="button"
                             disabled={busy}
                             onClick={() =>
-                              void handleChangeDefaultWebhookRole(role.id)
+                              void handleChangeDefaultWebhookRole(role.id, 'paid')
+                            }
+                            className="px-2 py-1 rounded border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-[11px] font-semibold text-zinc-600 dark:text-zinc-300"
+                          >
+                            Set Paid
+                          </button>
+                        ) : null}
+                        {!isFreeDefault ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              void handleChangeDefaultWebhookRole(role.id, 'free')
                             }
                             className="px-2 py-1 rounded border border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 mr-1"
                           >
-                            Set Default
+                            Set Free
                           </button>
                         ) : null}
                         <button

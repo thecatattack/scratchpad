@@ -110,6 +110,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
     userPreferences.defaultPartPathway
   );
   const [cotsPathway, setCotsPathway] = useState<'Purchased' | 'Inventory' | 'Split'>('Purchased');
+  const [inventorySparesInput, setInventorySparesInput] = useState('');
   const [inventoryQty, setInventoryQty] = useState(1);
   const [sparesToPurchase, setSparesToPurchase] = useState(0);
   const [splitVendorLink, setSplitVendorLink] = useState('');
@@ -159,6 +160,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
     setPicturePreview('');
     setPathway(userPreferences.defaultPartPathway);
     setCotsPathway('Purchased');
+    setInventorySparesInput('');
     setInventoryQty(1);
     setSparesToPurchase(0);
     setSplitVendorLink('');
@@ -210,6 +212,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
         setPathway('COTS');
         if (editingPart.source === 'Inventory' && (editingPart.sparesRequested || 0) > 0) {
           setCotsPathway('Split');
+          setInventorySparesInput('');
           setInventoryQty(editingPart.quantity);
           setSparesToPurchase(editingPart.sparesRequested);
           setSplitVendorLink(editingPart.vendorLink || '');
@@ -222,6 +225,11 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
         } else {
           setCotsPathway(
             editingPart.source === 'Inventory' ? 'Inventory' : 'Purchased'
+          );
+          setInventorySparesInput(
+            editingPart.source === 'Inventory'
+              ? String(Math.max(0, Math.floor(editingPart.sparesCount ?? 0)))
+              : ''
           );
           setInventoryQty(Math.max(1, editingPart.quantity > 1 ? editingPart.quantity - 1 : 1));
           setSparesToPurchase(editingPart.sparesRequested || 0);
@@ -430,6 +438,26 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
       if (pathway === 'COTS' && vendorSelect === 'Other' && !customVendor.trim()) {
         setErrorMsg('Please enter the Vendor name.');
         return false;
+      }
+      if (pathway === 'COTS' && cotsPathway === 'Inventory') {
+        const trimmedSpares = inventorySparesInput.trim();
+        if (!trimmedSpares) {
+          setErrorMsg(
+            'Please enter the amount of spare parts we will inventory (0 or more).'
+          );
+          return false;
+        }
+        const parsedSpares = Number(trimmedSpares);
+        if (
+          !Number.isFinite(parsedSpares) ||
+          parsedSpares < 0 ||
+          !Number.isInteger(parsedSpares)
+        ) {
+          setErrorMsg(
+            'Spare parts to inventory must be a whole number (0 or greater).'
+          );
+          return false;
+        }
       }
       if (pathway === 'COTS' && cotsPathway === 'Split') {
         const totalQty = Math.max(1, Math.floor(quantity));
@@ -685,7 +713,13 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
             ? editingPart.price
             : null,
         sparesRequested: 0,
-        sparesCount: 0,
+        sparesCount:
+          pathway === 'COTS' && cotsPathway === 'Inventory'
+            ? Math.min(
+                10000,
+                Math.max(0, Math.floor(Number(inventorySparesInput.trim()) || 0))
+              )
+            : 0,
         totalMachined: 0,
         totalOrdered: 0,
         machinesUsed: [],
@@ -1479,6 +1513,37 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
                     ))}
                   </div>
                 </div>
+
+                {cotsPathway === 'Inventory' ? (
+                  <div className="p-3.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] space-y-2">
+                    <div className="space-y-1">
+                      <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                        Amount of Spare Parts to Inventory <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={10000}
+                        step={1}
+                        required
+                        value={inventorySparesInput}
+                        onChange={(e) => {
+                          setInventorySparesInput(e.target.value);
+                          setErrorMsg('');
+                        }}
+                        placeholder="Enter spare quantity (e.g., 0, 2, 4)"
+                        className="w-full px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#131317] text-sm font-mono-tabular"
+                      />
+                    </div>
+                    <p className="text-[11px] text-zinc-500">
+                      BOM quantity ({Math.max(1, Math.floor(quantity))}) will be marked{' '}
+                      <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                        Obtained
+                      </span>{' '}
+                      from inventory, plus any spare parts entered above will be logged under Spare Parts.
+                    </p>
+                  </div>
+                ) : null}
 
                 {cotsPathway === 'Split' ? (() => {
                   const totalQty = Math.max(1, Math.floor(quantity));

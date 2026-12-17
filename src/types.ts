@@ -124,11 +124,13 @@ export interface WebhookPingRole {
 export interface WebhookSettings {
   roles: WebhookPingRole[];
   defaultSelection: string;
+  freeDefaultSelection: string;
 }
 
 export const DEFAULT_WEBHOOK_SETTINGS: WebhookSettings = {
   roles: [],
   defaultSelection: NO_PING_ROLE_VALUE,
+  freeDefaultSelection: NO_PING_ROLE_VALUE,
 };
 
 export const STOCK_SHAPES: StockShape[] = ['Box Tube', 'Plate', 'Tube'];

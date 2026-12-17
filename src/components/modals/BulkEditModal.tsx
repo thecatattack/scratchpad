@@ -191,8 +191,13 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
     setNotesMode('replace');
     setNotesText('');
     setSendWebhook(true);
-    setWebhookPingSelection(resolveDefaultWebhookSelection(webhookSettings));
-  }, [open, selectedParts, webhookSettings]);
+    setWebhookPingSelection(
+      resolveDefaultWebhookSelection(
+        webhookSettings,
+        summary.allFreeOutsourced ? 'free' : 'paid'
+      )
+    );
+  }, [open, selectedParts, webhookSettings, summary.allFreeOutsourced]);
 
   const materialOptions = getMaterialListForCategory(materialCategory);
 
@@ -506,15 +511,18 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
         const purchaseItems: DiscordPurchaseRequestItem[] = [];
         for (const agg of selectedParts) {
           const isPurchasedPart = agg.source === 'Purchased';
-          const isPaidOutsourced =
-            agg.source === 'Outsourced' &&
-            (applyCostsMoney ? costsMoney : agg.costsMoney);
-          if (!isPurchasedPart && !isPaidOutsourced) continue;
+          const isOutsourcedPart = agg.source === 'Outsourced';
+          if (!isPurchasedPart && !isOutsourcedPart) continue;
 
           const matchingChange = undoChanges.find((c) =>
             agg.sourceParts.some((ref) => ref.part.id === c.partId)
           );
           const afterSample = matchingChange?.after || agg;
+          const itemCostsMoney = isOutsourcedPart
+            ? applyCostsMoney
+              ? costsMoney
+              : agg.costsMoney
+            : true;
           const subassemblyLabel = agg.sourceParts
             .map((ref) =>
               ref.assemblyNumber
@@ -531,8 +539,9 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
             partType: afterSample.type,
             status: 'Requested',
             subassemblyLabel,
-            source: isPaidOutsourced ? 'Outsourced' : 'Purchased',
-            vendorOrManufacturer: isPaidOutsourced
+            source: isOutsourcedPart ? 'Outsourced' : 'Purchased',
+            costsMoney: itemCostsMoney,
+            vendorOrManufacturer: isOutsourcedPart
               ? afterSample.manufacturer || ''
               : afterSample.vendor || '',
             quantity: agg.quantity,
@@ -540,32 +549,74 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
               applySparesReq
                 ? afterSample.sparesRequested
                 : agg.sparesRequested,
-            unitPrice: afterSample.price ?? null,
+            unitPrice: itemCostsMoney ? afterSample.price ?? null : null,
             priority: afterSample.priority,
-            vendorLink: afterSample.vendorLink,
+            vendorLink: itemCostsMoney ? afterSample.vendorLink : '',
             pictureUrl: afterSample.pictureUrl || '',
             notes: afterSample.notes,
           });
         }
         if (purchaseItems.length > 0 && sendWebhook) {
-          const pingResolved = resolveWebhookPingSelection(
-            webhookSettings,
-            webhookPingSelection
-          );
-          const discordRes = await notifyDiscordPurchaseRequests({
-            projectId,
-            projectName,
-            requestKind: 'bulk',
-            pingMode: pingResolved.pingMode,
-            pingRoleId: pingResolved.pingRoleId,
-            items: purchaseItems,
-          });
-          if (!discordRes.ok) {
+          const batchMap = new Map<
+            string,
+            { isFreeOutsourced: boolean; items: DiscordPurchaseRequestItem[] }
+          >();
+          for (const item of purchaseItems) {
+            const isOutsourced = item.source === 'Outsourced';
+            const isFree = isOutsourced && item.costsMoney === false;
+            const key = isOutsourced
+              ? `outsourced::${isFree ? 'free' : 'paid'}::${(
+                  item.vendorOrManufacturer || ''
+                )
+                  .trim()
+                  .toLowerCase()}`
+              : 'purchased';
+            const existing = batchMap.get(key);
+            if (existing) {
+              existing.items.push(item);
+            } else {
+              batchMap.set(key, { isFreeOutsourced: isFree, items: [item] });
+            }
+          }
+
+          const batches = Array.from(batchMap.values());
+          const hasMixedCostTypes =
+            batches.some((b) => b.isFreeOutsourced) &&
+            batches.some((b) => !b.isFreeOutsourced);
+
+          const failedErrors: string[] = [];
+          for (const batch of batches) {
+            const selectionKey = hasMixedCostTypes
+              ? resolveDefaultWebhookSelection(
+                  webhookSettings,
+                  batch.isFreeOutsourced ? 'free' : 'paid'
+                )
+              : webhookPingSelection;
+            const pingResolved = resolveWebhookPingSelection(
+              webhookSettings,
+              selectionKey
+            );
+            const discordRes = await notifyDiscordPurchaseRequests({
+              projectId,
+              projectName,
+              requestKind:
+                batch.items.length === 1
+                  ? batch.items[0].source === 'Outsourced'
+                    ? 'outsourced'
+                    : 'purchase'
+                  : 'bulk',
+              pingMode: pingResolved.pingMode,
+              pingRoleId: pingResolved.pingRoleId,
+              items: batch.items,
+            });
+            if (!discordRes.ok) {
+              failedErrors.push(discordRes.error || 'unknown error');
+            }
+          }
+          if (failedErrors.length > 0) {
             pushToast(
               'info',
-              `Bulk edit saved, but Discord post failed: ${
-                discordRes.error || 'unknown error'
-              }`
+              `Bulk edit saved, but Discord post failed: ${failedErrors[0]}`
             );
           }
         }
@@ -695,9 +746,7 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
                 {workflowAction === 'send-request' &&
                 selectedParts.some(
                   (agg) =>
-                    agg.source === 'Purchased' ||
-                    (agg.source === 'Outsourced' &&
-                      (applyCostsMoney ? costsMoney : agg.costsMoney))
+                    agg.source === 'Purchased' || agg.source === 'Outsourced'
                 ) ? (
                   <WebhookNotifyControls
                     sendWebhook={sendWebhook}

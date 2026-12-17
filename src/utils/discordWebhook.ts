@@ -15,6 +15,7 @@ export interface DiscordPurchaseRequestItem {
   status?: string;
   subassemblyLabel?: string;
   source: 'Purchased' | 'Outsourced' | 'Inventory';
+  costsMoney?: boolean;
   vendorOrManufacturer?: string;
   quantity: number;
   sparesRequested: number;
@@ -51,6 +52,7 @@ export function sanitizeWebhookSettings(raw: unknown): WebhookSettings {
     return {
       roles: [],
       defaultSelection: NO_PING_ROLE_VALUE,
+      freeDefaultSelection: NO_PING_ROLE_VALUE,
     };
   }
   const obj = raw as Record<string, unknown>;
@@ -89,21 +91,35 @@ export function sanitizeWebhookSettings(raw: unknown): WebhookSettings {
     typeof obj.defaultSelection === 'string' ? obj.defaultSelection.trim() : '';
   const hasDefaultRole = cleanRoles.some((r) => r.id === rawDefault);
 
+  const rawFreeDefault =
+    typeof obj.freeDefaultSelection === 'string'
+      ? obj.freeDefaultSelection.trim()
+      : '';
+  const hasFreeDefaultRole = cleanRoles.some((r) => r.id === rawFreeDefault);
+
   return {
     roles: cleanRoles,
     defaultSelection: hasDefaultRole ? rawDefault : NO_PING_ROLE_VALUE,
+    freeDefaultSelection: hasFreeDefaultRole
+      ? rawFreeDefault
+      : NO_PING_ROLE_VALUE,
   };
 }
 
 export function resolveDefaultWebhookSelection(
-  settings: WebhookSettings = DEFAULT_WEBHOOK_SETTINGS
+  settings: WebhookSettings = DEFAULT_WEBHOOK_SETTINGS,
+  variant: 'paid' | 'free' = 'paid'
 ): string {
+  const candidate =
+    variant === 'free'
+      ? settings.freeDefaultSelection
+      : settings.defaultSelection;
   if (
-    settings.defaultSelection &&
-    settings.defaultSelection !== NO_PING_ROLE_VALUE &&
-    settings.roles.some((r) => r.id === settings.defaultSelection)
+    candidate &&
+    candidate !== NO_PING_ROLE_VALUE &&
+    settings.roles.some((r) => r.id === candidate)
   ) {
-    return settings.defaultSelection;
+    return candidate;
   }
   return NO_PING_ROLE_VALUE;
 }

@@ -161,8 +161,15 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
 
   useEffect(() => {
     setSendWebhookDraft(true);
-    setWebhookPingDraft(resolveDefaultWebhookSelection(webhookSettings));
-  }, [modal?.type, modal?.part.id, webhookSettings]);
+    const isFreeOutsourced =
+      modal?.type === 'request-outsourced' && !modal.part.costsMoney;
+    setWebhookPingDraft(
+      resolveDefaultWebhookSelection(
+        webhookSettings,
+        isFreeOutsourced ? 'free' : 'paid'
+      )
+    );
+  }, [modal?.type, modal?.part.id, modal?.part.costsMoney, webhookSettings]);
 
   useEffect(() => {
     if (!modal) return;
@@ -1436,21 +1443,28 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
     );
   }
 
-  // 10. Request Outsourced (Paid -> Spending Manager)
+  // 10. Request Outsourced (Paid -> Spending Manager, Free -> Parts Manager + Webhook)
   if (modal.type === 'request-outsourced') {
-    const parsedPrice = parseOptionalPrice(priceInput);
+    const isFreeOutsourced = !part.costsMoney;
+    const parsedPrice = isFreeOutsourced ? null : parseOptionalPrice(priceInput);
     const totalOrderQty = part.quantity + sparesDraft;
     return (
       <Modal
         open
         onClose={onClose}
         preventClose={busy}
-        title="Request Outsourced Order"
-        subtitle={`${partTag} · ${part.manufacturer}`}
+        title={isFreeOutsourced ? 'Request Outsourced Part' : 'Request Outsourced Order'}
+        subtitle={`${partTag} · ${part.manufacturer || 'Outsourced'}${
+          isFreeOutsourced ? ' · No Cost' : ''
+        }`}
         maxWidth="md"
       >
         <div className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div
+            className={`grid grid-cols-1 ${
+              isFreeOutsourced ? 'sm:grid-cols-2' : 'sm:grid-cols-3'
+            } gap-3`}
+          >
             <div className="space-y-1.5">
               <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
                 Priority
@@ -1476,24 +1490,26 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                 className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm font-mono-tabular"
               />
             </div>
-            <div className="space-y-1.5">
-              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-                Unit Price ($ USD)
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={1000000}
-                step="0.01"
-                value={priceInput}
-                onChange={(e) => setPriceInput(e.target.value)}
-                placeholder="0.00 (Optional)"
-                className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm font-mono-tabular"
-              />
-            </div>
+            {!isFreeOutsourced ? (
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                  Unit Price ($ USD)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={1000000}
+                  step="0.01"
+                  value={priceInput}
+                  onChange={(e) => setPriceInput(e.target.value)}
+                  placeholder="0.00 (Optional)"
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm font-mono-tabular"
+                />
+              </div>
+            ) : null}
           </div>
 
-          {parsedPrice !== null ? (
+          {!isFreeOutsourced && parsedPrice !== null ? (
             <div className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] text-xs flex items-center justify-between">
               <span className="text-zinc-500 dark:text-zinc-400">
                 Estimated Total ({part.quantity} BOM
@@ -1505,18 +1521,20 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
             </div>
           ) : null}
 
-          <div className="space-y-1.5">
-            <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-              Manufacturer Website Link (Optional)
-            </label>
-            <input
-              type="url"
-              value={linkDraft}
-              onChange={(e) => setLinkDraft(e.target.value)}
-              placeholder="https://www.sendcutsend.com/..."
-              className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
-            />
-          </div>
+          {!isFreeOutsourced ? (
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                Manufacturer Website Link (Optional)
+              </label>
+              <input
+                type="url"
+                value={linkDraft}
+                onChange={(e) => setLinkDraft(e.target.value)}
+                placeholder="https://www.sendcutsend.com/..."
+                className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
+              />
+            </div>
+          ) : null}
 
           <div className="space-y-1.5">
             <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
@@ -1560,20 +1578,25 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
               disabled={busy}
               onClick={async () => {
                 const nextSpares = parseNonNegativeInt(sparesDraft, 10000);
-                const nextPrice = parseOptionalPrice(priceInput);
-                const nextLink = linkDraft.trim().slice(0, 1000);
+                const nextPrice = isFreeOutsourced
+                  ? null
+                  : parseOptionalPrice(priceInput);
+                const nextLink = isFreeOutsourced
+                  ? ''
+                  : linkDraft.trim().slice(0, 1000);
                 const nextNotes = notesDraft.trim().slice(0, 2000);
                 try {
                   await updateAllContributingParts(
                     {
                       status: 'Requested',
                       priority: priorityDraft,
-                      vendorLink: nextLink,
-                      price: nextPrice,
                       sparesRequested: nextSpares,
                       notes: nextNotes,
+                      ...(isFreeOutsourced
+                        ? {}
+                        : { vendorLink: nextLink, price: nextPrice }),
                     },
-                    `Request outsourced order for "${part.name}"`
+                    `Request outsourced ${isFreeOutsourced ? 'part' : 'order'} for "${part.name}"`
                   );
                   if (sendWebhookDraft) {
                     const pingResolved = resolveWebhookPingSelection(
@@ -1595,6 +1618,7 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                           status: 'Requested',
                           subassemblyLabel,
                           source: 'Outsourced',
+                          costsMoney: part.costsMoney,
                           vendorOrManufacturer: part.manufacturer || '',
                           quantity: part.quantity,
                           sparesRequested: nextSpares,
@@ -1609,12 +1633,14 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                     if (discordRes.ok) {
                       pushToast(
                         'success',
-                        'Saved outsourced order request and posted to Discord.'
+                        isFreeOutsourced
+                          ? 'Saved outsourced request and posted to Discord.'
+                          : 'Saved outsourced order request and posted to Discord.'
                       );
                     } else {
                       pushToast(
                         'info',
-                        `Saved to Spending Manager, but Discord post failed: ${
+                        `Request saved, but Discord post failed: ${
                           discordRes.error || 'unknown error'
                         }`
                       );
@@ -1622,7 +1648,9 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                   } else {
                     pushToast(
                       'success',
-                      'Saved outsourced order request to Spending Manager.'
+                      isFreeOutsourced
+                        ? 'Outsourced part request saved.'
+                        : 'Saved outsourced order request to Spending Manager.'
                     );
                   }
                   onClose();

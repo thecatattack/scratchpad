@@ -89,6 +89,7 @@ import {
   AssemblyDrawingsTarget,
 } from './modals/AssemblyDrawingsModal';
 import { BulkEditModal } from './modals/BulkEditModal';
+import { BulkRequestModal } from './modals/BulkRequestModal';
 import { ActiveDetailModal, DetailModals } from './modals/DetailModals';
 import { PartWizardModal } from './modals/PartWizardModal';
 
@@ -247,10 +248,11 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   );
   const [deletingProject, setDeletingProject] = useState(false);
 
-  // Multi-select & Bulk Edit / Move state
+  // Multi-select & Bulk Edit / Move / Request state
   const [bulkSelectMode, setBulkSelectMode] = useState(false);
   const [selectedPartIds, setSelectedPartIds] = useState<string[]>([]);
   const [bulkEditOpen, setBulkEditOpen] = useState(false);
+  const [bulkRequestOpen, setBulkRequestOpen] = useState(false);
   const [bulkMoveOpen, setBulkMoveOpen] = useState(false);
   const [bulkMoveTargetSubId, setBulkMoveTargetSubId] = useState<string>(
     MAIN_BOM_SUBASSEMBLY_ID
@@ -502,6 +504,24 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     () => currentTabParts.filter((p) => selectedPartIds.includes(p.id)),
     [currentTabParts, selectedPartIds]
   );
+
+  const bulkRequestCandidates = useMemo(() => {
+    if (activeTab === 'purchased') {
+      return purchasedParts.filter(
+        (p) =>
+          p.source === 'Purchased' &&
+          (p.status === 'Not Started' || p.status === 'Denied')
+      );
+    }
+    if (activeTab === 'outsourced') {
+      return outsourcedParts.filter(
+        (p) =>
+          p.source === 'Outsourced' &&
+          (p.status === 'Not Started' || p.status === 'Denied')
+      );
+    }
+    return [];
+  }, [activeTab, purchasedParts, outsourcedParts]);
 
   const partMatchesActiveTab = (p: AggregatedPart): boolean => {
     if (activeTab === 'bom') {
@@ -1744,16 +1764,20 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
         },
       });
 
-      const isPaidPurchaseRequest =
+      const isPurchaseOrOutsourcedRequest =
         targetStatus === 'Requested' &&
-        (p.source === 'Purchased' || (p.source === 'Outsourced' && p.costsMoney));
+        (p.source === 'Purchased' || p.source === 'Outsourced');
 
-      if (isPaidPurchaseRequest) {
+      if (isPurchaseOrOutsourcedRequest) {
+        const isFreeOutsourced = p.source === 'Outsourced' && !p.costsMoney;
         if (webhookOpts?.sendWebhook ?? true) {
           const pingResolved = resolveWebhookPingSelection(
             webhookSettings,
             webhookOpts?.pingSelection ??
-              resolveDefaultWebhookSelection(webhookSettings)
+              resolveDefaultWebhookSelection(
+                webhookSettings,
+                isFreeOutsourced ? 'free' : 'paid'
+              )
           );
           const subLabel = p.sourceParts
             .map((ref) =>
@@ -1778,13 +1802,14 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                 status: 'Requested',
                 subassemblyLabel: subLabel,
                 source: p.source === 'Outsourced' ? 'Outsourced' : 'Purchased',
+                costsMoney: p.source === 'Outsourced' ? p.costsMoney : true,
                 vendorOrManufacturer:
                   p.source === 'Outsourced' ? p.manufacturer || '' : p.vendor || '',
                 quantity: p.quantity,
                 sparesRequested: p.sparesRequested,
-                unitPrice: p.price ?? null,
+                unitPrice: isFreeOutsourced ? null : p.price ?? null,
                 priority: p.priority,
-                vendorLink: p.vendorLink,
+                vendorLink: isFreeOutsourced ? '' : p.vendorLink,
                 pictureUrl: p.pictureUrl || '',
                 notes: p.notes,
               },
@@ -1876,13 +1901,19 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       return;
     }
 
-    const isPaidPurchaseRequest =
+    const isPurchaseOrOutsourcedRequest =
       targetStatus === 'Requested' &&
-      (p.source === 'Purchased' || (p.source === 'Outsourced' && p.costsMoney));
+      (p.source === 'Purchased' || p.source === 'Outsourced');
 
-    if (isPaidPurchaseRequest) {
+    if (isPurchaseOrOutsourcedRequest) {
+      const isFreeOutsourced = p.source === 'Outsourced' && !p.costsMoney;
       setKanbanSendWebhook(true);
-      setKanbanPingSelection(resolveDefaultWebhookSelection(webhookSettings));
+      setKanbanPingSelection(
+        resolveDefaultWebhookSelection(
+          webhookSettings,
+          isFreeOutsourced ? 'free' : 'paid'
+        )
+      );
       setKanbanRequestPrompt({ part: p, targetStatus });
       return;
     }
@@ -3569,6 +3600,28 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               </button>
             ) : null}
 
+            {editable &&
+            (activeTab === 'purchased' || activeTab === 'outsourced') ? (
+              <button
+                type="button"
+                disabled={bulkRequestCandidates.length === 0}
+                onClick={() => setBulkRequestOpen(true)}
+                title={
+                  bulkRequestCandidates.length === 0
+                    ? 'No Not Started or Denied parts available to bulk request'
+                    : `Bulk request ${bulkRequestCandidates.length} ${
+                        activeTab === 'outsourced' ? 'outsourced' : 'purchased'
+                      } part${
+                        bulkRequestCandidates.length === 1 ? '' : 's'
+                      } with one webhook`
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-40 disabled:hover:bg-red-600 text-white text-xs font-semibold transition-all active:scale-[0.98] whitespace-nowrap"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Bulk Request ({bulkRequestCandidates.length})</span>
+              </button>
+            ) : null}
+
             {activeTab === 'bom' || activeTab === 'spares' ? (
               <>
                 <CustomSelect
@@ -4862,7 +4915,11 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                       </button>
                     );
                   })()}
-                  {editable && p.costsMoney
+                  {editable &&
+                  (p.costsMoney ||
+                    p.status === 'Not Started' ||
+                    p.status === 'Denied' ||
+                    p.status === 'Requested')
                     ? renderRequestOrUnsendAction(p, 'request-outsourced')
                     : null}
                 </div>
@@ -5226,40 +5283,60 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                       ] as PartStatus[]
                     ),
                     editable
-                      ? (p) =>
-                          p.costsMoney ? (
-                            renderRequestOrUnsendAction(
+                      ? (p) => {
+                          if (p.costsMoney) {
+                            return renderRequestOrUnsendAction(
                               p,
                               'request-outsourced',
                               true
-                            )
-                          ) : (
-                            [
-                              'Needs Drawing',
-                              'Needs CAM',
-                              'Ready for Machine',
-                              'Shipping',
-                            ] as PartStatus[]
-                          ).includes(p.status) ? null : (
-                            <CustomSelect
-                              ariaLabel={`Status for ${p.name}`}
-                              value={p.status}
-                              onChange={(val) =>
-                                void handleOutsourcedStatusChange(
-                                  p,
-                                  val as PartStatus
-                                )
-                              }
-                              size="xs"
-                              className="bg-white dark:bg-[#09090B]"
-                              options={[
-                                { value: 'Not Started', label: 'Not Started' },
-                                { value: 'Requested', label: 'Requested' },
-                                { value: 'In-Progress', label: 'In-Progress' },
-                                { value: 'Obtained', label: 'Obtained' },
-                              ]}
-                            />
-                          )
+                            );
+                          }
+                          if (
+                            (
+                              [
+                                'Needs Drawing',
+                                'Needs CAM',
+                                'Ready for Machine',
+                                'Shipping',
+                              ] as PartStatus[]
+                            ).includes(p.status)
+                          ) {
+                            return null;
+                          }
+                          const showRequestAction =
+                            p.status === 'Not Started' ||
+                            p.status === 'Denied' ||
+                            p.status === 'Requested';
+                          return (
+                            <div className="flex items-center gap-1.5">
+                              {showRequestAction
+                                ? renderRequestOrUnsendAction(
+                                    p,
+                                    'request-outsourced',
+                                    true
+                                  )
+                                : null}
+                              <CustomSelect
+                                ariaLabel={`Status for ${p.name}`}
+                                value={p.status}
+                                onChange={(val) =>
+                                  void handleOutsourcedStatusChange(
+                                    p,
+                                    val as PartStatus
+                                  )
+                                }
+                                size="xs"
+                                className="bg-white dark:bg-[#09090B]"
+                                options={[
+                                  { value: 'Not Started', label: 'Not Started' },
+                                  { value: 'Requested', label: 'Requested' },
+                                  { value: 'In-Progress', label: 'In-Progress' },
+                                  { value: 'Obtained', label: 'Obtained' },
+                                ]}
+                              />
+                            </div>
+                          );
+                        }
                       : undefined
                   )
                 ) : (
@@ -5938,6 +6015,25 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
         />
       ) : null}
 
+      {/* Bulk Request Modal (Purchased / Outsourced) */}
+      {editable &&
+      (activeTab === 'purchased' || activeTab === 'outsourced') ? (
+        <BulkRequestModal
+          open={bulkRequestOpen}
+          onClose={() => setBulkRequestOpen(false)}
+          projectId={selectedProject.id}
+          mode={activeTab === 'outsourced' ? 'outsourced' : 'purchased'}
+          candidates={bulkRequestCandidates}
+          initialSelectedIds={bulkSelectMode ? selectedPartIds : []}
+          onSubmitted={() => {
+            if (bulkSelectMode) {
+              setSelectedPartIds([]);
+              setBulkSelectMode(false);
+            }
+          }}
+        />
+      ) : null}
+
       {/* Bulk Move Parts Modal */}
       {editable ? (
         <Modal
@@ -6145,7 +6241,12 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           if (!kanbanRequestBusy) setKanbanRequestPrompt(null);
         }}
         preventClose={kanbanRequestBusy}
-        title="Send Purchase Request"
+        title={
+          kanbanRequestPrompt?.part.source === 'Outsourced' &&
+          !kanbanRequestPrompt.part.costsMoney
+            ? 'Send Outsourced Request'
+            : 'Send Purchase Request'
+        }
         subtitle={
           kanbanRequestPrompt
             ? `${kanbanRequestPrompt.part.partNumber} · ${kanbanRequestPrompt.part.name}`
@@ -6157,7 +6258,11 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           <div className="space-y-4">
             <p className="text-xs text-zinc-600 dark:text-zinc-300">
               Move <strong>{kanbanRequestPrompt.part.name}</strong> to{' '}
-              <strong>Requested</strong> in Spending Manager.
+              <strong>Requested</strong>
+              {kanbanRequestPrompt.part.source === 'Outsourced' &&
+              !kanbanRequestPrompt.part.costsMoney
+                ? '.'
+                : ' in Spending Manager.'}
             </p>
 
             <WebhookNotifyControls
