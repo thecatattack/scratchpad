@@ -485,8 +485,8 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
         </div>
       </div>
 
-      <div className="pt-3 border-t border-zinc-100 dark:border-zinc-800 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1">
+      <div className="pt-3 border-t border-zinc-100 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex items-center gap-1 min-w-0">
           {(() => {
             const pdfCount = getPartDrawingPdfs(p).length;
             return (
@@ -500,13 +500,15 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
                     ? `View Drawing PDFs (${pdfCount})`
                     : 'View Drawing PDFs'
                 }
-                className={`min-h-[40px] min-w-[40px] px-2 inline-flex items-center justify-center gap-1 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-red-500 ${
+                className={`h-8 min-w-[30px] ${
+                  pdfCount > 0 ? 'px-1.5' : 'w-8'
+                } inline-flex items-center justify-center gap-0.5 rounded-md border border-zinc-200 dark:border-zinc-800 hover:border-red-500 ${
                   pdfCount > 0 ? 'text-red-500' : 'text-zinc-500'
                 }`}
               >
-                <FileText className="w-4 h-4" />
+                <FileText className="w-3.5 h-3.5 shrink-0" />
                 {pdfCount > 0 ? (
-                  <span className="text-[11px] font-mono-tabular font-bold">
+                  <span className="text-[10px] font-mono-tabular font-bold leading-none">
                     {pdfCount}
                   </span>
                 ) : null}
@@ -522,13 +524,13 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
                   setDetailModal({ type: 'notes', part: p, canEdit: false })
                 }
                 title={hasNotes ? 'View Notes (notes attached)' : 'View Notes'}
-                className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border hover:border-red-500 ${
+                className={`w-8 h-8 inline-flex items-center justify-center rounded-md border hover:border-red-500 ${
                   hasNotes
                     ? 'border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-400'
                     : 'border-zinc-200 dark:border-zinc-800 text-zinc-500'
                 }`}
               >
-                <StickyNote className="w-4 h-4" />
+                <StickyNote className="w-3.5 h-3.5" />
               </button>
             );
           })()}
@@ -538,17 +540,17 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
               setDetailModal({ type: 'files', part: p, canEdit: false })
             }
             title="View / Download Files"
-            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-red-500 text-zinc-500"
+            className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-zinc-200 dark:border-zinc-800 hover:border-red-500 text-zinc-500"
           >
-            <Paperclip className="w-4 h-4" />
+            <Paperclip className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             onClick={() => setDetailModal({ type: 'history', part: p })}
             title="View Activity & History"
-            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-red-500 text-zinc-500"
+            className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-zinc-200 dark:border-zinc-800 hover:border-red-500 text-zinc-500"
           >
-            <History className="w-4 h-4" />
+            <History className="w-3.5 h-3.5" />
           </button>
           {p.pictureUrl ? (
             <button
@@ -557,9 +559,9 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
                 setDetailModal({ type: 'picture', part: p, canEdit: false })
               }
               title="View Part Picture"
-              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-red-500 text-red-500"
+              className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-zinc-200 dark:border-zinc-800 hover:border-red-500 text-red-500"
             >
-              <ImageIcon className="w-4 h-4" />
+              <ImageIcon className="w-3.5 h-3.5" />
             </button>
           ) : null}
         </div>
@@ -567,9 +569,9 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
         <button
           type="button"
           onClick={() => setDetailModal({ type: 'machine-action', part: p })}
-          className="min-h-[44px] px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-all active:scale-[0.98]"
+          className="h-9 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-all active:scale-[0.98]"
         >
-          <Wrench className="w-4 h-4" />
+          <Wrench className="w-3.5 h-3.5" />
           <span>Machine</span>
         </button>
       </div>
@@ -746,6 +748,7 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
                     }`}
                   >
                     <span className="min-w-0 flex items-baseline gap-1.5 truncate">
+                      <span className="truncate">{sub.name}</span>
                       {sub.assemblyNumber ? (
                         <span
                           className={`font-mono-tabular text-[11px] shrink-0 ${
@@ -757,7 +760,6 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
                           {sub.assemblyNumber}
                         </span>
                       ) : null}
-                      <span className="truncate">{sub.name}</span>
                     </span>
                     <span
                       title={`${stats.active} open / ${stats.total} total machining jobs`}
@@ -859,7 +861,7 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
                 {selectedSubId === 'main'
                   ? `${formatMainBomLabel(selectedProject)} (All)`
                   : activeSubassembly
-                  ? `${activeSubassembly.assemblyNumber ? `${activeSubassembly.assemblyNumber} · ` : ''}${activeSubassembly.name}`
+                  ? `${activeSubassembly.name}${activeSubassembly.assemblyNumber ? ` · ${activeSubassembly.assemblyNumber}` : ''}`
                   : 'Subassembly'}
               </div>
             </div>
@@ -904,7 +906,7 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
                       {isLast ? (
                         <span className="font-semibold text-zinc-900 dark:text-zinc-100">
                           {crumb.assemblyNumber
-                            ? `${crumb.assemblyNumber} · ${crumb.name}`
+                            ? `${crumb.name} · ${crumb.assemblyNumber}`
                             : crumb.name}
                         </span>
                       ) : (
@@ -914,7 +916,7 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
                           className="hover:text-red-600 dark:hover:text-red-400 font-medium hover:underline"
                         >
                           {crumb.assemblyNumber
-                            ? `${crumb.assemblyNumber} · ${crumb.name}`
+                            ? `${crumb.name} · ${crumb.assemblyNumber}`
                             : crumb.name}
                         </button>
                       )}
@@ -929,7 +931,7 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
                 {selectedSubId === 'main'
                   ? `${formatMainBomLabel(selectedProject)} (All Assemblies)`
                   : activeSubassembly
-                  ? `${activeSubassembly.assemblyNumber ? `${activeSubassembly.assemblyNumber} — ` : ''}${activeSubassembly.name}`
+                  ? `${activeSubassembly.name}${activeSubassembly.assemblyNumber ? ` — ${activeSubassembly.assemblyNumber}` : ''}`
                   : 'Subassembly'}
               </h2>
               <span className="text-xs text-zinc-500 dark:text-zinc-400 font-mono-tabular">

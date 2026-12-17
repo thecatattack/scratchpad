@@ -156,7 +156,7 @@ interface AppContextValue {
   resendEmailConfirmation: (email: string) => Promise<void>;
   sendPasswordReset: (email: string) => Promise<void>;
   updatePassword: (newPassword: string) => Promise<void>;
-  signOutUser: () => Promise<void>;
+  signOutUser: (options?: { keepTeamUnlocked?: boolean }) => Promise<void>;
   unlockTeam: (passkey: string) => Promise<boolean>;
   unlockAdmin: (passkey: string) => Promise<boolean>;
   unlockAdminVault: (passkey: string) => Promise<boolean>;
@@ -967,6 +967,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const adminVaultRef = useRef<AdminPasswordVault | null>(null);
   adminVaultRef.current = adminVault;
   const adminVaultPrivateKeyRef = useRef<CryptoKey | null>(null);
+  const lastTeamPasskeyRef = useRef<string>('');
+  const verifiedTeamHashRef = useRef<string>('');
   const [adminVaultUnlocked, setAdminVaultUnlocked] = useState(false);
   const [revealedModePasswords, setRevealedModePasswords] = useState<{
     teamPasskey?: string;
@@ -1814,6 +1816,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         spendingPasskeyHash,
         adminPasskeyHash,
       });
+
+      if (
+        safeSessionGet('ca451_team_unlocked') === 'true' &&
+        verifiedTeamHashRef.current &&
+        verifiedTeamHashRef.current !== teamPasskeyHash
+      ) {
+        const stillMatches = lastTeamPasskeyRef.current
+          ? await verifySecret(lastTeamPasskeyRef.current, teamPasskeyHash)
+          : false;
+        if (!stillMatches) {
+          safeSessionRemove('ca451_team_unlocked');
+          setTeamUnlocked(false);
+          lastTeamPasskeyRef.current = '';
+          verifiedTeamHashRef.current = '';
+          pushToast(
+            'info',
+            'The team passkey has been updated. Please enter the current team passkey.'
+          );
+        } else {
+          verifiedTeamHashRef.current = teamPasskeyHash;
+        }
+      }
     } else {
       void supabase
         .from('settings')
@@ -1870,7 +1894,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           }
         });
     }
-  }, [user, decryptVaultEntries]);
+  }, [user, decryptVaultEntries, pushToast]);
 
   const loadStorageUsage = useCallback(async () => {
     if (!user || !user.emailVerified) return;
@@ -1952,6 +1976,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const signInWithProvider = useCallback(
     async (provider: OAuthProviderId) => {
+      if (!teamUnlocked) {
+        throw new Error('Verify the team passkey before signing in.');
+      }
       const label = provider === 'discord' ? 'Discord' : 'GitHub';
       try {
         await signInWithOAuthProvider(provider);
@@ -1966,19 +1993,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         throw new Error(friendlyMsg);
       }
     },
-    [pushToast]
+    [teamUnlocked, pushToast]
   );
 
   const signInWithEmail = useCallback(
     async (email: string, password: string) => {
+      if (!teamUnlocked) {
+        throw new Error('Verify the team passkey before signing in.');
+      }
       await signInWithEmailPassword(email, password);
       pushToast('success', 'Signed in with email.');
     },
-    [pushToast]
+    [teamUnlocked, pushToast]
   );
 
   const signUpWithEmail = useCallback(
     async (email: string, password: string, displayName: string) => {
+      if (!teamUnlocked) {
+        throw new Error('Verify the team passkey before creating an account.');
+      }
       const res = await signUpWithEmailPassword(email, password, displayName);
       if (res.needsEmailConfirmation) {
         pushToast(
@@ -1990,54 +2023,70 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       }
       return res;
     },
-    [pushToast]
+    [teamUnlocked, pushToast]
   );
 
   const resendEmailConfirmation = useCallback(
     async (email: string) => {
+      if (!teamUnlocked) {
+        throw new Error('Verify the team passkey first.');
+      }
       await resendSignupConfirmation(email);
       pushToast('success', 'Confirmation email sent.');
     },
-    [pushToast]
+    [teamUnlocked, pushToast]
   );
 
   const sendPasswordReset = useCallback(
     async (email: string) => {
+      if (!teamUnlocked) {
+        throw new Error('Verify the team passkey first.');
+      }
       await sendPasswordResetEmail(email);
       pushToast('success', 'Password reset email sent.');
     },
-    [pushToast]
+    [teamUnlocked, pushToast]
   );
 
   const updatePassword = useCallback(
     async (newPassword: string) => {
+      if (!teamUnlocked) {
+        throw new Error('Verify the team passkey first.');
+      }
       await updateAccountPassword(newPassword);
       setPasswordRecoveryMode(false);
       pushToast('success', 'Password updated.');
     },
-    [pushToast]
+    [teamUnlocked, pushToast]
   );
 
-  const signOutUser = useCallback(async () => {
-    await supabase.auth.signOut();
-    safeSessionRemove('ca451_team_unlocked');
-    safeSessionRemove('ca451_admin_unlocked');
-    safeSessionRemove('ca451_spending_unlocked');
-    safeSessionRemove('ca451_unlocked_projects');
-    setTeamUnlocked(false);
-    setAdminUnlocked(false);
-    setSpendingUnlocked(false);
-    setUnlockedProjectIds({});
-    adminVaultPrivateKeyRef.current = null;
-    adminVaultRef.current = null;
-    setAdminVault(null);
-    setAdminVaultUnlocked(false);
-    setRevealedModePasswords({});
-    setRevealedProjectPasswords({});
-    const cleared = emptyStacks();
-    undoStacksRef.current = cleared;
-    setUndoStacks(cleared);
-  }, []);
+  const signOutUser = useCallback(
+    async (options?: { keepTeamUnlocked?: boolean }) => {
+      await supabase.auth.signOut();
+      if (!options?.keepTeamUnlocked) {
+        safeSessionRemove('ca451_team_unlocked');
+        setTeamUnlocked(false);
+        lastTeamPasskeyRef.current = '';
+        verifiedTeamHashRef.current = '';
+      }
+      safeSessionRemove('ca451_admin_unlocked');
+      safeSessionRemove('ca451_spending_unlocked');
+      safeSessionRemove('ca451_unlocked_projects');
+      setAdminUnlocked(false);
+      setSpendingUnlocked(false);
+      setUnlockedProjectIds({});
+      adminVaultPrivateKeyRef.current = null;
+      adminVaultRef.current = null;
+      setAdminVault(null);
+      setAdminVaultUnlocked(false);
+      setRevealedModePasswords({});
+      setRevealedProjectPasswords({});
+      const cleared = emptyStacks();
+      undoStacksRef.current = cleared;
+      setUndoStacks(cleared);
+    },
+    []
+  );
 
   const unlockAdminVault = useCallback(
     async (passkey: string): Promise<boolean> => {
@@ -2094,7 +2143,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const unlockTeam = useCallback(
     async (passkey: string) => {
       const clean = clampUtf8(passkey.trim(), 64);
-      if (await verifySecret(clean, modePasskeys.teamPasskeyHash)) {
+      if (!clean) return false;
+      let targetHash = modePasskeys.teamPasskeyHash;
+      try {
+        const { data: rpcHash, error: rpcErr } = await supabase.rpc(
+          'get_team_passkey_hash'
+        );
+        if (
+          !rpcErr &&
+          typeof rpcHash === 'string' &&
+          isHashedSecret(rpcHash.trim())
+        ) {
+          targetHash = rpcHash.trim();
+        }
+      } catch {
+        // Fallback to local/loaded modePasskeys hash if RPC is not deployed
+      }
+      if (await verifySecret(clean, targetHash)) {
+        lastTeamPasskeyRef.current = clean;
+        verifiedTeamHashRef.current = targetHash;
         safeSessionSet('ca451_team_unlocked', 'true');
         setTeamUnlocked(true);
         const vault = adminVaultRef.current;
@@ -2502,14 +2569,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
             mainBomDescription === undefined
             ? 'Main BOM drawing PDFs updated.'
             : cleanNumber
-            ? `Main BOM updated (${cleanNumber} · ${cleanName}).`
+            ? `Main BOM updated (${cleanName} · ${cleanNumber}).`
             : `Main BOM "${cleanName}" updated.`
         );
         void logUserActivity({
           action: 'updated',
           targetType: 'project',
           targetId: projectId,
-          targetName: cleanNumber ? `${cleanNumber} · ${cleanName}` : cleanName,
+          targetName: cleanNumber ? `${cleanName} · ${cleanNumber}` : cleanName,
           projectId,
           projectName: projName,
           summary:
@@ -3104,7 +3171,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         action: 'created',
         targetType: 'subassembly',
         targetId: subId,
-        targetName: `${assemblyNumber.trim()} · ${name.trim()}`,
+        targetName: assemblyNumber.trim()
+          ? `${name.trim()} · ${assemblyNumber.trim()}`
+          : name.trim(),
         projectId,
         summary: cleanParent
           ? 'Created nested subassembly'
@@ -3204,7 +3273,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           targetType: 'subassembly',
           targetId: subassemblyId,
           targetName: effectiveNumber
-            ? `${effectiveNumber} · ${effectiveName}`
+            ? `${effectiveName} · ${effectiveNumber}`
             : effectiveName,
           projectId,
           summary:
@@ -3229,7 +3298,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       const silent = Boolean(options?.silent);
       const knownSub = knownSubNamesRef.current.get(subassemblyId);
       const subLabel = knownSub
-        ? `${knownSub.assemblyNumber} · ${knownSub.name}`
+        ? knownSub.assemblyNumber
+          ? `${knownSub.name} · ${knownSub.assemblyNumber}`
+          : knownSub.name
         : subassemblyId;
 
       const { data: subRows, error: subsErr } = await supabase
@@ -3452,7 +3523,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           action: 'restored',
           targetType: 'subassembly',
           targetId: rootSub.id,
-          targetName: `${rootSub.assemblyNumber} · ${rootSub.name}`,
+          targetName: rootSub.assemblyNumber
+            ? `${rootSub.name} · ${rootSub.assemblyNumber}`
+            : rootSub.name,
           projectId,
           summary: `Restored subassembly (${totalParts} parts)`,
         });
@@ -4066,6 +4139,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         handleSupabaseError(error, OperationType.WRITE, 'settings/passkeys');
       }
       setModePasskeys(cleanPasskeys);
+      verifiedTeamHashRef.current = cleanPasskeys.teamPasskeyHash;
+      lastTeamPasskeyRef.current = '';
 
       if (nextVault) {
         await persistAdminVault(nextVault);

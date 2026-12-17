@@ -89,7 +89,7 @@ function formatSubassemblyNames(p: AggregatedPart): string {
     new Set(
       p.sourceParts.map((ref) =>
         ref.assemblyNumber
-          ? `${ref.assemblyNumber} · ${ref.subassemblyName}`
+          ? `${ref.subassemblyName} · ${ref.assemblyNumber}`
           : ref.subassemblyName
       )
     )
@@ -312,7 +312,7 @@ export function buildBomExportTable(params: {
   if (isStructured && structuredRoot) {
     const walk = (node: StructuredBomNode) => {
       const assemblyLabel = node.assemblyNumber
-        ? `${node.assemblyNumber} · ${node.name}`
+        ? `${node.name} · ${node.assemblyNumber}`
         : node.name;
       for (const p of node.directParts) {
         if (partMatchesFilter && !partMatchesFilter(p)) continue;

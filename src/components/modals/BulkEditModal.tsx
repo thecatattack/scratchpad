@@ -518,7 +518,7 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
           const subassemblyLabel = agg.sourceParts
             .map((ref) =>
               ref.assemblyNumber
-                ? `${ref.assemblyNumber} · ${ref.subassemblyName}`
+                ? `${ref.subassemblyName} · ${ref.assemblyNumber}`
                 : ref.subassemblyName
             )
             .filter(Boolean)

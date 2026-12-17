@@ -129,7 +129,7 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
     ? modal.part.sourceParts
         .map((ref) =>
           ref.assemblyNumber
-            ? `${ref.assemblyNumber} · ${ref.subassemblyName}`
+            ? `${ref.subassemblyName} · ${ref.assemblyNumber}`
             : ref.subassemblyName
         )
         .filter(Boolean)
@@ -2778,7 +2778,7 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                       <div className="flex items-center justify-between gap-2 font-semibold text-zinc-900 dark:text-white">
                         <span>
                           {ref.assemblyNumber
-                            ? `${ref.assemblyNumber} · ${ref.subassemblyName}`
+                            ? `${ref.subassemblyName} · ${ref.assemblyNumber}`
                             : ref.subassemblyName}
                         </span>
                         <span className="font-mono-tabular text-zinc-500">

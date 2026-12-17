@@ -21,6 +21,25 @@ as $$
   );
 $$;
 
+-- 1b. Read-only pre-auth lookup for hashed team gate passkey (returns PBKDF2/legacy hash only, never plaintext)
+create or replace function public.get_team_passkey_hash()
+returns text
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select case
+    when (data ->> 'teamPasskeyHash') like 'pbkdf2_sha256$%'
+      or (data ->> 'teamPasskeyHash') like 'sha256_legacy$%'
+    then data ->> 'teamPasskeyHash'
+    else null
+  end
+  from public.settings
+  where id = 'passkeys'
+  limit 1;
+$$;
+
 -- 2. Admins registry
 create table if not exists public.admins (
   uid uuid primary key references auth.users(id) on delete cascade,
@@ -404,5 +423,6 @@ grant select, insert, update, delete on
   public.user_activity
   to authenticated;
 grant execute on function public.is_verified_user() to authenticated;
+grant execute on function public.get_team_passkey_hash() to anon, authenticated;
 grant execute on function public.record_team_storage_upload(bigint, text, bigint) to authenticated;
 grant execute on function public.record_team_storage_deletion(bigint, text) to authenticated;

@@ -898,6 +898,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
                     }`}
                   >
                     <span className="min-w-0 flex items-baseline gap-1.5 truncate">
+                      <span className="truncate">{sub.name}</span>
                       {sub.assemblyNumber ? (
                         <span
                           className={`font-mono-tabular text-[11px] shrink-0 ${
@@ -909,7 +910,6 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
                           {sub.assemblyNumber}
                         </span>
                       ) : null}
-                      <span className="truncate">{sub.name}</span>
                     </span>
                     <span
                       title={`${stats.active} open / ${stats.total} total purchase requests`}
@@ -1020,7 +1020,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
                 {selectedSubId === 'main'
                   ? `${formatMainBomLabel(selectedProject)} (All)`
                   : activeSubassembly
-                  ? `${activeSubassembly.assemblyNumber ? `${activeSubassembly.assemblyNumber} · ` : ''}${activeSubassembly.name}`
+                  ? `${activeSubassembly.name}${activeSubassembly.assemblyNumber ? ` · ${activeSubassembly.assemblyNumber}` : ''}`
                   : 'Subassembly'}
               </div>
             </div>
@@ -1065,7 +1065,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
                       {isLast ? (
                         <span className="font-semibold text-zinc-900 dark:text-zinc-100">
                           {crumb.assemblyNumber
-                            ? `${crumb.assemblyNumber} · ${crumb.name}`
+                            ? `${crumb.name} · ${crumb.assemblyNumber}`
                             : crumb.name}
                         </span>
                       ) : (
@@ -1075,7 +1075,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
                           className="hover:text-red-600 dark:hover:text-red-400 font-medium hover:underline"
                         >
                           {crumb.assemblyNumber
-                            ? `${crumb.assemblyNumber} · ${crumb.name}`
+                            ? `${crumb.name} · ${crumb.assemblyNumber}`
                             : crumb.name}
                         </button>
                       )}
@@ -1090,7 +1090,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
                 {selectedSubId === 'main'
                   ? `${formatMainBomLabel(selectedProject)} (All Assemblies)`
                   : activeSubassembly
-                  ? `${activeSubassembly.assemblyNumber ? `${activeSubassembly.assemblyNumber} — ` : ''}${activeSubassembly.name}`
+                  ? `${activeSubassembly.name}${activeSubassembly.assemblyNumber ? ` — ${activeSubassembly.assemblyNumber}` : ''}`
                   : 'Subassembly'}
               </h2>
               <span className="text-xs text-zinc-500 dark:text-zinc-400 font-mono-tabular">

@@ -119,22 +119,40 @@ export const TopBar: React.FC<TopBarProps> = ({ currentMode, onNavigate }) => {
 
           {user ? (
             <div className="flex items-center gap-2 pl-1 sm:pl-2 border-l border-zinc-200 dark:border-zinc-800">
-              <button
-                type="button"
-                onClick={() => setProfileOpen(true)}
-                aria-label="Open profile, defaults, and activity log"
-                title={`${userTitle} — Profile, Defaults & Activity Log`}
-                className="flex items-center gap-2 px-2 py-1 rounded-lg bg-zinc-100/80 dark:bg-[#131317] border border-zinc-200 dark:border-zinc-800 hover:border-red-500/70 transition-colors min-w-0 cursor-pointer active:scale-[0.98]"
-              >
-                {user.photoURL && !avatarFailed ? (
-                  <img
-                    src={user.photoURL}
-                    alt={userName}
-                    referrerPolicy="no-referrer"
-                    onError={() => setAvatarFailed(true)}
-                    className="w-6 h-6 rounded-full object-cover shrink-0 border border-zinc-300 dark:border-zinc-700"
-                  />
-                ) : (
+              {teamUnlocked && user.emailVerified ? (
+                <button
+                  type="button"
+                  onClick={() => setProfileOpen(true)}
+                  aria-label="Open profile, defaults, and activity log"
+                  title={`${userTitle} — Profile, Defaults & Activity Log`}
+                  className="flex items-center gap-2 px-2 py-1 rounded-lg bg-zinc-100/80 dark:bg-[#131317] border border-zinc-200 dark:border-zinc-800 hover:border-red-500/70 transition-colors min-w-0 cursor-pointer active:scale-[0.98]"
+                >
+                  {user.photoURL && !avatarFailed ? (
+                    <img
+                      src={user.photoURL}
+                      alt={userName}
+                      referrerPolicy="no-referrer"
+                      onError={() => setAvatarFailed(true)}
+                      className="w-6 h-6 rounded-full object-cover shrink-0 border border-zinc-300 dark:border-zinc-700"
+                    />
+                  ) : (
+                    <span className="w-6 h-6 rounded-full bg-red-600/15 text-red-600 dark:text-red-400 border border-red-500/30 flex items-center justify-center text-[11px] font-bold shrink-0">
+                      {user.displayName ? (
+                        user.displayName.trim().charAt(0).toUpperCase()
+                      ) : (
+                        <UserIcon className="w-3.5 h-3.5" />
+                      )}
+                    </span>
+                  )}
+                  <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-100 truncate max-w-[110px] sm:max-w-[160px]">
+                    {userName}
+                  </span>
+                </button>
+              ) : (
+                <div
+                  title={userTitle}
+                  className="flex items-center gap-2 px-2 py-1 rounded-lg bg-zinc-100/80 dark:bg-[#131317] border border-zinc-200 dark:border-zinc-800 min-w-0"
+                >
                   <span className="w-6 h-6 rounded-full bg-red-600/15 text-red-600 dark:text-red-400 border border-red-500/30 flex items-center justify-center text-[11px] font-bold shrink-0">
                     {user.displayName ? (
                       user.displayName.trim().charAt(0).toUpperCase()
@@ -142,11 +160,11 @@ export const TopBar: React.FC<TopBarProps> = ({ currentMode, onNavigate }) => {
                       <UserIcon className="w-3.5 h-3.5" />
                     )}
                   </span>
-                )}
-                <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-100 truncate max-w-[110px] sm:max-w-[160px]">
-                  {userName}
-                </span>
-              </button>
+                  <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-100 truncate max-w-[110px] sm:max-w-[160px]">
+                    {userName}
+                  </span>
+                </div>
+              )}
 
               <button
                 type="button"
@@ -164,7 +182,7 @@ export const TopBar: React.FC<TopBarProps> = ({ currentMode, onNavigate }) => {
         </div>
       </header>
 
-      {user ? (
+      {teamUnlocked && user && user.emailVerified ? (
         <ProfileModal
           open={profileOpen}
           onClose={() => setProfileOpen(false)}

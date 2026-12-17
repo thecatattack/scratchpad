@@ -64,7 +64,9 @@ export const AssemblyDrawingsModal: React.FC<AssemblyDrawingsModalProps> = ({
   const titleLabel =
     target.kind === 'main'
       ? formatMainBomLabel(target.project)
-      : `${target.subassembly.assemblyNumber} · ${target.subassembly.name}`;
+      : target.subassembly.assemblyNumber
+      ? `${target.subassembly.name} · ${target.subassembly.assemblyNumber}`
+      : target.subassembly.name;
   const description =
     target.kind === 'main'
       ? target.project.mainBomDescription?.trim() || ''

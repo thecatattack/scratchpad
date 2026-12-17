@@ -1211,7 +1211,7 @@ export const AdminView: React.FC = () => {
                 {
                   key: 'teamPasskey',
                   label: 'Team Gate Password',
-                  hint: 'Required after signing in to enter Scratchpad.',
+                  hint: 'Required before signing in or creating an account to enter Scratchpad.',
                 },
                 {
                   key: 'spendingPasskey',

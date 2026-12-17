@@ -39,7 +39,7 @@ export const SubassemblyLabels: React.FC<SubassemblyLabelsProps> = ({
     <div className={`flex flex-wrap gap-1 ${inTable ? '' : compact ? 'mt-1' : 'mt-1'}`}>
       {entries.map((entry) => {
         const title = entry.assemblyNumber
-          ? `${entry.assemblyNumber} · ${entry.subassemblyName}`
+          ? `${entry.subassemblyName} · ${entry.assemblyNumber}`
           : entry.subassemblyName;
         return (
           <span

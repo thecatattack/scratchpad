@@ -1751,7 +1751,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           const subLabel = p.sourceParts
             .map((ref) =>
               ref.assemblyNumber
-                ? `${ref.assemblyNumber} · ${ref.subassemblyName}`
+                ? `${ref.subassemblyName} · ${ref.assemblyNumber}`
                 : ref.subassemblyName
             )
             .filter(Boolean)
@@ -2304,7 +2304,11 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       return formatMainBomLabel(selectedProject);
     }
     const subObj = subassemblies.find((s) => s.id === targetSubId);
-    return subObj ? `${subObj.assemblyNumber} · ${subObj.name}` : targetSubId;
+    return subObj
+      ? subObj.assemblyNumber
+        ? `${subObj.name} · ${subObj.assemblyNumber}`
+        : subObj.name
+      : targetSubId;
   };
 
   const clearPartDragState = () => {
@@ -3211,7 +3215,9 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                         }`}
                       >
                         <span className="truncate">
-                          {sub.assemblyNumber} · {sub.name}
+                          {sub.assemblyNumber
+                            ? `${sub.name} · ${sub.assemblyNumber}`
+                            : sub.name}
                         </span>
                         <span className="font-mono-tabular opacity-75 ml-1.5 shrink-0">
                           {count}
@@ -3316,7 +3322,9 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                       <ChevronRight className="w-3 h-3 shrink-0" />
                       {isLast ? (
                         <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-                          {crumb.assemblyNumber} · {crumb.name}
+                          {crumb.assemblyNumber
+                            ? `${crumb.name} · ${crumb.assemblyNumber}`
+                            : crumb.name}
                         </span>
                       ) : (
                         <button
@@ -3324,7 +3332,9 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                           onClick={() => setSelectedSubId(crumb.id)}
                           className="hover:text-red-600 dark:hover:text-red-400 font-medium hover:underline"
                         >
-                          {crumb.assemblyNumber} · {crumb.name}
+                          {crumb.assemblyNumber
+                            ? `${crumb.name} · ${crumb.assemblyNumber}`
+                            : crumb.name}
                         </button>
                       )}
                     </React.Fragment>
@@ -3348,7 +3358,11 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                     <h2 className="text-2xl font-bold tracking-tight text-zinc-900 dark:text-white">
                       {selectedSubId === 'main'
                         ? formatMainBomLabel(selectedProject)
-                        : `${activeSubassembly?.assemblyNumber} — ${activeSubassembly?.name}`}
+                        : `${activeSubassembly?.name ?? ''}${
+                            activeSubassembly?.assemblyNumber
+                              ? ` — ${activeSubassembly.assemblyNumber}`
+                              : ''
+                          }`}
                     </h2>
                     {editable && selectedSubId === 'main' ? (
                       <button
@@ -3944,7 +3958,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                             </button>
                             <span className="text-xs font-bold text-zinc-900 dark:text-white truncate">
                               {node.assemblyNumber
-                                ? `${node.assemblyNumber} · ${node.name}`
+                                ? `${node.name} · ${node.assemblyNumber}`
                                 : node.name}
                             </span>
                             <span className="text-[11px] font-mono-tabular text-zinc-500">
@@ -5332,7 +5346,11 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                 },
                 ...subTreeList.map((item) => ({
                   value: item.subassembly.id,
-                  label: `${'— '.repeat(item.depth)}${item.subassembly.assemblyNumber} · ${item.subassembly.name}`,
+                  label: `${'— '.repeat(item.depth)}${
+                    item.subassembly.assemblyNumber
+                      ? `${item.subassembly.name} · ${item.subassembly.assemblyNumber}`
+                      : item.subassembly.name
+                  }`,
                 })),
               ]}
             />
@@ -5558,7 +5576,9 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
         title="Delete Subassembly"
         subtitle={
           confirmDeleteSub
-            ? `${confirmDeleteSub.assemblyNumber} · ${confirmDeleteSub.name}`
+            ? confirmDeleteSub.assemblyNumber
+              ? `${confirmDeleteSub.name} · ${confirmDeleteSub.assemblyNumber}`
+              : confirmDeleteSub.name
             : ''
         }
         maxWidth="sm"
@@ -5726,7 +5746,9 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             }
             const subObj = subassemblies.find((s) => s.id === targetSubId);
             return subObj
-              ? `${subObj.assemblyNumber} · ${subObj.name}`
+              ? subObj.assemblyNumber
+                ? `${subObj.name} · ${subObj.assemblyNumber}`
+                : subObj.name
               : targetSubId;
           })()}
           existingPartsInProject={allParts}
@@ -5768,7 +5790,11 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                     .filter((item) => !excluded.has(item.subassembly.id))
                     .map((item) => ({
                       value: item.subassembly.id,
-                      label: `${'— '.repeat(item.depth)}${item.subassembly.assemblyNumber} · ${item.subassembly.name}`,
+                      label: `${'— '.repeat(item.depth)}${
+                        item.subassembly.assemblyNumber
+                          ? `${item.subassembly.name} · ${item.subassembly.assemblyNumber}`
+                          : item.subassembly.name
+                      }`,
                     }));
                 })(),
               ]}
@@ -5937,7 +5963,11 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                   },
                   ...subTreeList.map((item) => ({
                     value: item.subassembly.id,
-                    label: `${'— '.repeat(item.depth)}${item.subassembly.assemblyNumber} · ${item.subassembly.name}`,
+                    label: `${'— '.repeat(item.depth)}${
+                      item.subassembly.assemblyNumber
+                        ? `${item.subassembly.name} · ${item.subassembly.assemblyNumber}`
+                        : item.subassembly.name
+                    }`,
                   })),
                 ]}
               />

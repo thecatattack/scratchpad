@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   ArrowRight,
   KeyRound,
+  Lock,
   LogOut,
   Mail,
   ShieldCheck,
@@ -71,10 +72,32 @@ export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
   const [needsConfirmationEmail, setNeedsConfirmationEmail] = useState('');
 
   const [passkey, setPasskey] = useState('');
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [passkeyError, setPasskeyError] = useState('');
+
+  const handlePasskeySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (passkeyBusy) return;
+    setPasskeyError('');
+    setPasskeyBusy(true);
+    try {
+      const ok = await unlockTeam(passkey);
+      if (!ok) {
+        setPasskeyError('Incorrect team passkey. Please verify with your team lead.');
+        return;
+      }
+      setPasskey('');
+      if (user && user.emailVerified && !passwordRecoveryMode) {
+        onUnlocked();
+      }
+    } finally {
+      setPasskeyBusy(false);
+    }
+  };
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!teamUnlocked) return;
     setAuthError('');
     setAuthNotice('');
     setNeedsConfirmationEmail('');
@@ -111,6 +134,7 @@ export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
     try {
       if (authTab === 'signin') {
         await signInWithEmail(cleanEmail, password);
+        onUnlocked();
       } else {
         if (!displayName.trim()) {
           setAuthError('Please enter your name so teammates recognize your edits.');
@@ -125,6 +149,8 @@ export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
           );
           setAuthTab('signin');
           setPassword('');
+        } else {
+          onUnlocked();
         }
       }
     } catch (err) {
@@ -142,9 +168,9 @@ export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
     }
   };
 
-  const handleResendConfirmation = async () => {
-    const targetEmail = (needsConfirmationEmail || email).trim();
-    if (!targetEmail) return;
+  const handleResendConfirmation = async (explicitEmail?: string) => {
+    const targetEmail = (explicitEmail || needsConfirmationEmail || email).trim();
+    if (!targetEmail || !teamUnlocked) return;
     setAuthBusy(true);
     setAuthError('');
     try {
@@ -161,6 +187,7 @@ export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
 
   const handlePasswordUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!teamUnlocked) return;
     setAuthError('');
     if (newPassword.length < 6) {
       setAuthError('New password must be at least 6 characters.');
@@ -170,7 +197,7 @@ export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
     try {
       await updatePassword(newPassword);
       setNewPassword('');
-      setAuthNotice('Password updated. Enter the team passkey below to continue.');
+      onUnlocked();
     } catch (err) {
       setAuthError(
         err instanceof Error ? err.message : 'Failed to update password.'
@@ -181,12 +208,14 @@ export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
   };
 
   const handleOAuthSignIn = async (provider: OAuthProviderId) => {
+    if (!teamUnlocked) return;
     setAuthError('');
     setAuthNotice('');
     setNeedsConfirmationEmail('');
     setAuthBusy(true);
     try {
       await signInWithProvider(provider);
+      onUnlocked();
     } catch (err) {
       setAuthError(
         err instanceof Error ? err.message : 'Sign-in failed. Please try again.'
@@ -194,16 +223,6 @@ export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
     } finally {
       setAuthBusy(false);
     }
-  };
-
-  const handlePasskeySubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setPasskeyError('');
-    if (!(await unlockTeam(passkey))) {
-      setPasskeyError('Incorrect team passkey. Please verify with your team lead.');
-      return;
-    }
-    onUnlocked();
   };
 
   return (
@@ -221,11 +240,97 @@ export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
           </div>
         </div>
 
-        {/* Step 1: Team Member Account (Email, Discord, or GitHub) */}
+        {/* Step 1: Team Passkey (must be completed before login or account creation) */}
         <div className="space-y-3 pt-2 border-t border-zinc-200 dark:border-zinc-800">
           <div className="flex items-center justify-between text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-            <span>1. Team Member Account</span>
-            {user && user.emailVerified ? (
+            <label htmlFor="team-passkey-input">1. Team Passkey</label>
+            {teamUnlocked ? (
+              <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                Verified
+              </span>
+            ) : null}
+          </div>
+
+          {teamUnlocked ? (
+            <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/5 text-xs text-emerald-700 dark:text-emerald-300">
+              <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <span>Team access verified. Sign in or create your account below.</span>
+            </div>
+          ) : (
+            <form onSubmit={handlePasskeySubmit} className="space-y-3">
+              {emailCallbackNotice ? (
+                <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                  Email link opened! Enter the team passkey below to unlock sign-in.
+                </p>
+              ) : null}
+
+              {authReady && user && user.emailVerified ? (
+                <p className="text-xs text-zinc-600 dark:text-zinc-400">
+                  Signed in as{' '}
+                  <strong className="text-zinc-900 dark:text-zinc-100">
+                    {user.displayName || user.email}
+                  </strong>
+                  . Enter the team passkey to continue.
+                </p>
+              ) : (
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  Enter the FRC #451 team passkey before signing in or creating an account.
+                </p>
+              )}
+
+              <div className="relative">
+                <KeyRound className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="team-passkey-input"
+                  type="password"
+                  required
+                  autoFocus
+                  value={passkey}
+                  onChange={(e) => {
+                    setPasskey(e.target.value);
+                    setPasskeyError('');
+                  }}
+                  placeholder="Enter team passkey"
+                  autoComplete="off"
+                  className="w-full pl-10 pr-4 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-[#09090B] text-sm text-zinc-900 dark:text-white placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600 focus:border-transparent"
+                />
+              </div>
+
+              {passkeyError ? (
+                <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                  {passkeyError}
+                </p>
+              ) : null}
+
+              <button
+                type="submit"
+                disabled={passkeyBusy || !passkey.trim()}
+                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-45 disabled:pointer-events-none text-white text-sm font-semibold transition-all active:scale-[0.98]"
+              >
+                <span>
+                  {passkeyBusy
+                    ? 'Verifying...'
+                    : authReady && user && user.emailVerified && !passwordRecoveryMode
+                    ? 'Enter Scratchpad'
+                    : 'Continue'}
+                </span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </form>
+          )}
+        </div>
+
+        {/* Step 2: Team Member Account (only unlocked after Team Passkey is verified) */}
+        <div className="space-y-3 pt-2 border-t border-zinc-200 dark:border-zinc-800">
+          <div className="flex items-center justify-between text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+            <span>2. Team Member Account</span>
+            {!teamUnlocked ? (
+              <span className="inline-flex items-center gap-1 text-zinc-400 dark:text-zinc-500">
+                <Lock className="w-3.5 h-3.5" />
+                Locked
+              </span>
+            ) : user && user.emailVerified ? (
               <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
                 <ShieldCheck className="w-3.5 h-3.5" />
                 Signed In
@@ -233,7 +338,16 @@ export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
             ) : null}
           </div>
 
-          {!authReady ? (
+          {!teamUnlocked ? (
+            <div className="flex items-center gap-2.5 px-3.5 py-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] text-xs text-zinc-500 dark:text-zinc-400">
+              <Lock className="w-4 h-4 shrink-0 text-zinc-400" />
+              <span>
+                {authReady && user && user.emailVerified
+                  ? 'Enter the team passkey above to unlock Scratchpad.'
+                  : 'Enter the team passkey above to unlock Sign In and Create Account.'}
+              </span>
+            </div>
+          ) : !authReady ? (
             <div className="h-12 rounded-lg bg-zinc-100 dark:bg-zinc-800/60 animate-pulse" />
           ) : passwordRecoveryMode && user ? (
             <form onSubmit={handlePasswordUpdate} className="space-y-3">
@@ -261,35 +375,67 @@ export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
               <button
                 type="submit"
                 disabled={authBusy}
-                className="w-full py-2.5 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 hover:opacity-90 disabled:opacity-50 text-xs font-semibold transition-all"
+                className="w-full py-2.5 rounded-lg bg-red-600 hover:bg-red-500 text-white disabled:opacity-50 text-xs font-semibold transition-all"
               >
                 {authBusy ? 'Updating Password...' : 'Save New Password'}
               </button>
             </form>
           ) : user ? (
-            <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] text-xs">
-              <div className="min-w-0">
-                <div className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">
-                  {user.displayName || 'Cat Attack Member'}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] text-xs">
+                <div className="min-w-0">
+                  <div className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                    {user.displayName || 'Cat Attack Member'}
+                  </div>
+                  <div className="text-zinc-500 dark:text-zinc-400 truncate">
+                    {user.email || 'Authenticated Account'}
+                  </div>
                 </div>
-                <div className="text-zinc-500 dark:text-zinc-400 truncate">
-                  {user.email || 'Authenticated Account'}
+                <div className="flex items-center gap-2 shrink-0">
+                  {!user.emailVerified ? (
+                    <span className="text-red-500 font-medium">Unverified</span>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => void signOutUser({ keepTeamUnlocked: true })}
+                    title="Switch account"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-zinc-300 dark:border-zinc-700 text-[11px] font-semibold text-zinc-700 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 transition-colors"
+                  >
+                    <LogOut className="w-3 h-3" />
+                    <span>Switch</span>
+                  </button>
                 </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {!user.emailVerified ? (
-                  <span className="text-red-500 font-medium">Unverified</span>
-                ) : null}
-                <button
-                  type="button"
-                  onClick={() => void signOutUser()}
-                  title="Switch account"
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-zinc-300 dark:border-zinc-700 text-[11px] font-semibold text-zinc-700 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 transition-colors"
-                >
-                  <LogOut className="w-3 h-3" />
-                  <span>Switch</span>
-                </button>
-              </div>
+
+              {!user.emailVerified && user.email ? (
+                <div className="space-y-2 text-xs">
+                  <p className="text-zinc-500 dark:text-zinc-400">
+                    Confirm your email address from the link sent to{' '}
+                    <strong className="text-zinc-800 dark:text-zinc-200">
+                      {user.email}
+                    </strong>{' '}
+                    before continuing.
+                  </p>
+                  {authError ? (
+                    <p className="font-medium text-red-600 dark:text-red-400">
+                      {authError}
+                    </p>
+                  ) : null}
+                  {authNotice ? (
+                    <p className="font-medium text-emerald-600 dark:text-emerald-400">
+                      {authNotice}
+                    </p>
+                  ) : null}
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onClick={() => void handleResendConfirmation(user.email || undefined)}
+                    className="font-semibold text-red-600 dark:text-red-400 hover:underline disabled:opacity-50"
+                  >
+                    Resend confirmation email
+                  </button>
+                </div>
+              ) : null}
             </div>
           ) : (
             <div className="space-y-3.5">
@@ -437,7 +583,7 @@ export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
                 <button
                   type="submit"
                   disabled={authBusy}
-                  className="w-full py-2.5 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 hover:opacity-90 disabled:opacity-50 text-xs font-semibold transition-all active:scale-[0.98]"
+                  className="w-full py-2.5 rounded-lg bg-red-600 hover:bg-red-500 text-white disabled:opacity-50 text-xs font-semibold transition-all active:scale-[0.98]"
                 >
                   {authBusy
                     ? 'Please wait...'
@@ -481,52 +627,6 @@ export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
             </div>
           )}
         </div>
-
-        {/* Step 2: Team Passkey */}
-        <form onSubmit={handlePasskeySubmit} className="space-y-4">
-          <div className="space-y-1.5">
-            <label
-              htmlFor="team-passkey-input"
-              className="flex items-center justify-between text-xs font-semibold text-zinc-700 dark:text-zinc-300"
-            >
-              <span>2. Team Passkey</span>
-              {teamUnlocked ? (
-                <span className="text-emerald-600 dark:text-emerald-400">
-                  Verified
-                </span>
-              ) : null}
-            </label>
-            <div className="relative">
-              <KeyRound className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                id="team-passkey-input"
-                type="password"
-                value={passkey}
-                onChange={(e) => {
-                  setPasskey(e.target.value);
-                  setPasskeyError('');
-                }}
-                placeholder="Enter team passkey"
-                autoComplete="off"
-                className="w-full pl-10 pr-4 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-[#09090B] text-sm text-zinc-900 dark:text-white placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600 focus:border-transparent"
-              />
-            </div>
-            {passkeyError ? (
-              <p className="text-xs font-medium text-red-600 dark:text-red-400">
-                {passkeyError}
-              </p>
-            ) : null}
-          </div>
-
-          <button
-            type="submit"
-            disabled={!user || !user.emailVerified}
-            className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-45 disabled:pointer-events-none text-white text-sm font-semibold transition-all active:scale-[0.98]"
-          >
-            <span>Enter Scratchpad</span>
-            <ArrowRight className="w-4 h-4" />
-          </button>
-        </form>
 
         <div className="pt-3 border-t border-zinc-200 dark:border-zinc-800 flex items-center justify-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
           <img

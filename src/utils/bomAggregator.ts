@@ -42,7 +42,7 @@ export function getMainBomNumber(project?: Project | null): string {
 export function formatMainBomLabel(project?: Project | null): string {
   const name = getMainBomName(project);
   const num = getMainBomNumber(project);
-  return num ? `${num} · ${name}` : name;
+  return num ? `${name} · ${num}` : name;
 }
 
 export function formatAssemblyLabel(
@@ -55,7 +55,7 @@ export function formatAssemblyLabel(
   }
   const sub = subassemblies.find((s) => s.id === subId);
   if (!sub) return subId;
-  return sub.assemblyNumber ? `${sub.assemblyNumber} · ${sub.name}` : sub.name;
+  return sub.assemblyNumber ? `${sub.name} · ${sub.assemblyNumber}` : sub.name;
 }
 
 export interface SubassemblyTreeItem {
