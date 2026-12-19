@@ -240,6 +240,8 @@ function buildDiscordPayload(params: {
   pingRoleId: string | null;
   includePing: boolean;
   spendingUrl: string;
+  filesUrl: string;
+  filesCount: number;
 }): Record<string, unknown> {
   const {
     projectName,
@@ -249,6 +251,8 @@ function buildDiscordPayload(params: {
     pingRoleId,
     includePing,
     spendingUrl,
+    filesUrl,
+    filesCount,
   } = params;
   const timestamp = new Date().toISOString();
   const mentionContent = includePing
@@ -263,10 +267,17 @@ function buildDiscordPayload(params: {
   const hasAnyPaidItem = items.some(
     (item) => !(item.source === 'Outsourced' && !item.costsMoney)
   );
+  const filesLinkLabel =
+    filesCount > 0
+      ? `Download Request Files (${filesCount} file${filesCount === 1 ? '' : 's'})`
+      : 'Download Request Files';
   const spendingLinkBit =
     spendingUrl && hasAnyPaidItem
       ? ` • **[Open in Scratchpad (Spending Manager)](${spendingUrl})**`
       : '';
+  const filesLinkBit = filesUrl
+    ? ` • **[${filesLinkLabel}](${filesUrl})**`
+    : '';
 
   if (items.length === 1) {
     const item = items[0];
@@ -310,6 +321,14 @@ function buildDiscordPayload(params: {
         ? `$${(orderQty * item.unitPrice).toFixed(2)}`
         : '—';
 
+    const actionLinks: string[] = [];
+    if (spendingUrl && !isFreeOutsourced) {
+      actionLinks.push(`**[Open in Scratchpad (Spending Manager)](${spendingUrl})**`);
+    }
+    if (filesUrl) {
+      actionLinks.push(`**[${filesLinkLabel}](${filesUrl})**`);
+    }
+
     const lines = [
       `**Project:** ${projectName} • **Sub:** ${item.subassemblyLabel || '—'} • **Status:** ${item.status}`,
       `**Part #:** \`${partLabel}\` • **${supplierTitle}:** ${supplierDisplay}`,
@@ -322,14 +341,15 @@ function buildDiscordPayload(params: {
             item.pictureUrl ? ` • [Picture](${item.pictureUrl})` : ''
           }`,
       `**Notes:** ${item.notes || 'None'}`,
-      ...(spendingUrl && !isFreeOutsourced
-        ? [`**[Open in Scratchpad (Spending Manager)](${spendingUrl})**`]
-        : []),
+      ...(actionLinks.length > 0 ? [actionLinks.join(' • ')] : []),
     ];
+
+    const primaryEmbedUrl =
+      spendingUrl && !isFreeOutsourced ? spendingUrl : filesUrl || '';
 
     const embed: Record<string, unknown> = {
       title: `${titlePrefix}: ${item.partName}`,
-      ...(spendingUrl && !isFreeOutsourced ? { url: spendingUrl } : {}),
+      ...(primaryEmbedUrl ? { url: primaryEmbedUrl } : {}),
       description: lines.join('\n').slice(0, 4000),
       color: getEmbedColor(item.priority),
       footer: {
@@ -368,7 +388,7 @@ function buildDiscordPayload(params: {
     ? `Bulk Outsourced Request (${items.length} parts)`
     : `Bulk Purchase Request (${items.length} parts)`;
 
-  const headerLine = `**Project:** ${projectName} • **Parts:** ${items.length} • **Est. Total:** ${combinedEstimateStr}${spendingLinkBit}`;
+  const headerLine = `**Project:** ${projectName} • **Parts:** ${items.length} • **Est. Total:** ${combinedEstimateStr}${spendingLinkBit}${filesLinkBit}`;
   const itemBlocks: string[] = [headerLine];
   let charCount = headerLine.length + 2;
   let includedCount = 0;
@@ -483,26 +503,27 @@ function isOriginAllowed(origin: string | undefined, req: Request): boolean {
   }
 }
 
+function isAllowedAppUrl(parsed: URL, req: Request): boolean {
+  const forwardedHost =
+    typeof req.headers['x-forwarded-host'] === 'string'
+      ? req.headers['x-forwarded-host'].split(',')[0].trim()
+      : '';
+  const allowedByOriginHeader =
+    typeof req.headers.origin === 'string' &&
+    req.headers.origin === parsed.origin;
+  const allowedByHost =
+    (Boolean(req.headers.host) && parsed.host === req.headers.host) ||
+    (Boolean(forwardedHost) && parsed.host === forwardedHost);
+  const allowedByList = getAllowedOriginsSet().has(parsed.origin);
+  return allowedByOriginHeader || allowedByHost || allowedByList;
+}
+
 function sanitizeSpendingUrl(raw: unknown, req: Request): string {
   const candidate = sanitizeHttpUrl(raw);
   if (candidate) {
     try {
       const parsed = new URL(candidate);
-      const forwardedHost =
-        typeof req.headers['x-forwarded-host'] === 'string'
-          ? req.headers['x-forwarded-host'].split(',')[0].trim()
-          : '';
-      const allowedByOriginHeader =
-        typeof req.headers.origin === 'string' &&
-        req.headers.origin === parsed.origin;
-      const allowedByHost =
-        (Boolean(req.headers.host) && parsed.host === req.headers.host) ||
-        (Boolean(forwardedHost) && parsed.host === forwardedHost);
-      const allowedByList = getAllowedOriginsSet().has(parsed.origin);
-      if (
-        (allowedByOriginHeader || allowedByHost || allowedByList) &&
-        parsed.hash.startsWith('#/spending')
-      ) {
+      if (isAllowedAppUrl(parsed, req) && parsed.hash.startsWith('#/spending')) {
         return parsed.toString();
       }
     } catch {
@@ -517,6 +538,23 @@ function sanitizeSpendingUrl(raw: unknown, req: Request): string {
     } catch {
       return '';
     }
+  }
+  return '';
+}
+
+function sanitizeRequestFilesUrl(raw: unknown, req: Request): string {
+  const candidate = sanitizeHttpUrl(raw);
+  if (!candidate) return '';
+  try {
+    const parsed = new URL(candidate);
+    if (
+      isAllowedAppUrl(parsed, req) &&
+      parsed.hash.startsWith('#/request-files/')
+    ) {
+      return parsed.toString();
+    }
+  } catch {
+    return '';
   }
   return '';
 }
@@ -706,6 +744,10 @@ async function startServer() {
       }
 
       const spendingUrl = sanitizeSpendingUrl(body.spendingUrl, req);
+      const filesUrl = sanitizeRequestFilesUrl(body.filesUrl, req);
+      const filesCount = filesUrl
+        ? clampNonNegativeInt(body.filesCount, 500)
+        : 0;
 
       const discordPayload = buildDiscordPayload({
         projectName,
@@ -715,6 +757,8 @@ async function startServer() {
         pingRoleId: resolvedPingRoleId,
         includePing,
         spendingUrl,
+        filesUrl,
+        filesCount,
       });
 
       try {

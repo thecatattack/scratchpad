@@ -88,6 +88,7 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<'ALL' | PartStatus>('ALL');
   const [priorityFilter, setPriorityFilter] = useState<'ALL' | PartPriority>('ALL');
   const [machineFilter, setMachineFilter] = useState<'ALL' | string>('ALL');
+  const [materialFilter, setMaterialFilter] = useState<'ALL' | string>('ALL');
   const [detailModal, setDetailModal] = useState<ActiveDetailModal>(null);
   const [draggedPartId, setDraggedPartId] = useState<string | null>(null);
   const [dragOverStatus, setDragOverStatus] = useState<PartStatus | null>(null);
@@ -278,9 +279,35 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [machines, baseRequestedParts]);
 
+  const availableMaterials = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of baseRequestedParts) {
+      const m = (p.materialName || '').trim();
+      if (m) set.add(m);
+    }
+    return Array.from(set).sort((a, b) =>
+      a.localeCompare(b, undefined, { sensitivity: 'base' })
+    );
+  }, [baseRequestedParts]);
+
+  useEffect(() => {
+    if (
+      materialFilter !== 'ALL' &&
+      !availableMaterials.includes(materialFilter)
+    ) {
+      setMaterialFilter('ALL');
+    }
+  }, [materialFilter, availableMaterials]);
+
   const matchesSearchAndNonStatus = (p: AggregatedPart) => {
     if (priorityFilter !== 'ALL' && p.priority !== priorityFilter) return false;
     if (machineFilter !== 'ALL' && !(p.machines || []).includes(machineFilter)) {
+      return false;
+    }
+    if (
+      materialFilter !== 'ALL' &&
+      (p.materialName || '').trim() !== materialFilter
+    ) {
       return false;
     }
     const q = searchQuery.trim().toLowerCase();
@@ -301,7 +328,13 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
 
   const statusStatsParts = useMemo(
     () => baseRequestedParts.filter(matchesSearchAndNonStatus),
-    [baseRequestedParts, searchQuery, priorityFilter, machineFilter]
+    [
+      baseRequestedParts,
+      searchQuery,
+      priorityFilter,
+      machineFilter,
+      materialFilter,
+    ]
   );
 
   const requestedParts: AggregatedPart[] = useMemo(
@@ -316,13 +349,15 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
     searchQuery.trim() !== '' ||
     statusFilter !== 'ALL' ||
     priorityFilter !== 'ALL' ||
-    machineFilter !== 'ALL';
+    machineFilter !== 'ALL' ||
+    materialFilter !== 'ALL';
 
   const clearFilters = () => {
     setSearchQuery('');
     setStatusFilter('ALL');
     setPriorityFilter('ALL');
     setMachineFilter('ALL');
+    setMaterialFilter('ALL');
   };
 
   if (!selectedProject) {
@@ -1022,19 +1057,17 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
               />
 
               <CustomSelect
-                ariaLabel="Filter by status"
-                value={statusFilter}
-                onChange={(val) => setStatusFilter(val as 'ALL' | PartStatus)}
+                ariaLabel="Filter by material"
+                value={materialFilter}
+                onChange={setMaterialFilter}
                 surface="card"
                 size="sm"
                 options={[
-                  { value: 'ALL', label: 'All Statuses' },
-                  { value: 'Requested', label: 'Requested' },
-                  { value: 'Needs Drawing', label: 'Needs Drawing' },
-                  { value: 'Needs CAM', label: 'Needs CAM' },
-                  { value: 'Ready for Machine', label: 'Ready for Machine' },
-                  { value: 'In-Progress', label: 'In-Progress' },
-                  { value: 'Obtained', label: 'Obtained' },
+                  { value: 'ALL', label: 'All Materials' },
+                  ...availableMaterials.map((mat) => ({
+                    value: mat,
+                    label: mat,
+                  })),
                 ]}
               />
 

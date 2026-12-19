@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckSquare, Send, Square } from 'lucide-react';
+import { CheckSquare, Paperclip, Send, Square } from 'lucide-react';
 import {
   AggregatedPart,
   NO_PING_ROLE_VALUE,
@@ -8,9 +8,16 @@ import {
   PartPriority,
 } from '../../types';
 import { useApp } from '../../context/AppContext';
+import { formatFileSize } from '../../supabase';
 import { computeNextPartSnapshot } from '../../utils/undoHelpers';
+import { getPartDrawingPdfs } from '../../utils/bomAggregator';
 import {
   DiscordPurchaseRequestItem,
+  PartFileAttachmentSelection,
+  classifyPartAttachedFiles,
+  collectWebhookAttachmentsForEntries,
+  createAndUploadRequestFilesBundle,
+  createDefaultPartFileSelection,
   notifyDiscordPurchaseRequests,
   resolveDefaultWebhookSelection,
   resolveWebhookPingSelection,
@@ -18,6 +25,7 @@ import {
 import { CustomSelect } from '../ui/CustomSelect';
 import { Modal } from '../ui/Modal';
 import { SubassemblyLabels } from '../ui/SubassemblyLabels';
+import { WebhookFileAttachments } from '../ui/WebhookFileAttachments';
 import { WebhookNotifyControls } from '../ui/WebhookNotifyControls';
 
 interface BulkRequestModalProps {
@@ -36,6 +44,7 @@ interface RowDraft {
   priceInput: string;
   vendorLink: string;
   notes: string;
+  fileSelection: PartFileAttachmentSelection;
 }
 
 interface OutsourcedBatchGroup {
@@ -102,6 +111,7 @@ export const BulkRequestModal: React.FC<BulkRequestModalProps> = ({
   onSubmitted,
 }) => {
   const {
+    user,
     projects,
     webhookSettings,
     updatePart,
@@ -128,6 +138,10 @@ export const BulkRequestModal: React.FC<BulkRequestModalProps> = ({
     NO_PING_ROLE_VALUE
   );
   const [pingTouched, setPingTouched] = useState(false);
+  const [batchAttachFilesEnabled, setBatchAttachFilesEnabled] = useState(false);
+  const [batchAttachStl, setBatchAttachStl] = useState(false);
+  const [batchAttachDxf, setBatchAttachDxf] = useState(true);
+  const [batchRenameFiles, setBatchRenameFiles] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -144,6 +158,24 @@ export const BulkRequestModal: React.FC<BulkRequestModalProps> = ({
     [mode, activeGroup, candidates]
   );
 
+  const computeBatchFileDefaults = (
+    groupParts: AggregatedPart[],
+    isFreeBatch: boolean
+  ) => {
+    const hasMatchingDefault = groupParts.some((p) => {
+      const classified = classifyPartAttachedFiles(p.attachedFiles || []);
+      return isFreeBatch
+        ? classified.stlFiles.length > 0
+        : classified.dxfFiles.length > 0;
+    });
+    return {
+      enabled: hasMatchingDefault,
+      attachStl: isFreeBatch,
+      attachDxf: !isFreeBatch,
+      renameFiles: true,
+    };
+  };
+
   useEffect(() => {
     if (!open) return;
     setErrorMsg('');
@@ -153,6 +185,8 @@ export const BulkRequestModal: React.FC<BulkRequestModalProps> = ({
 
     const nextDrafts: Record<string, RowDraft> = {};
     for (const part of candidates) {
+      const isFreePart =
+        mode === 'outsourced' && part.source === 'Outsourced' && !part.costsMoney;
       nextDrafts[part.id] = {
         priority: PRIORITIES.includes(part.priority)
           ? part.priority
@@ -164,6 +198,10 @@ export const BulkRequestModal: React.FC<BulkRequestModalProps> = ({
             : '',
         vendorLink: part.vendorLink || '',
         notes: part.notes || '',
+        fileSelection: createDefaultPartFileSelection(
+          part.attachedFiles || [],
+          isFreePart
+        ),
       };
     }
     setDrafts(nextDrafts);
@@ -184,12 +222,18 @@ export const BulkRequestModal: React.FC<BulkRequestModalProps> = ({
         matched.length > 0 ? matched : groupParts.map((p) => p.id)
       );
       setSendWebhook(true);
+      const isFreeGroup = Boolean(preferredGroup && !preferredGroup.costsMoney);
       setWebhookPingSelection(
         resolveDefaultWebhookSelection(
           webhookSettings,
-          preferredGroup && !preferredGroup.costsMoney ? 'free' : 'paid'
+          isFreeGroup ? 'free' : 'paid'
         )
       );
+      const fileDefaults = computeBatchFileDefaults(groupParts, isFreeGroup);
+      setBatchAttachFilesEnabled(fileDefaults.enabled);
+      setBatchAttachStl(fileDefaults.attachStl);
+      setBatchAttachDxf(fileDefaults.attachDxf);
+      setBatchRenameFiles(fileDefaults.renameFiles);
       return;
     }
 
@@ -207,6 +251,11 @@ export const BulkRequestModal: React.FC<BulkRequestModalProps> = ({
     setWebhookPingSelection(
       resolveDefaultWebhookSelection(webhookSettings, 'paid')
     );
+    const fileDefaults = computeBatchFileDefaults(candidates, false);
+    setBatchAttachFilesEnabled(fileDefaults.enabled);
+    setBatchAttachStl(fileDefaults.attachStl);
+    setBatchAttachDxf(fileDefaults.attachDxf);
+    setBatchRenameFiles(fileDefaults.renameFiles);
   }, [open, mode, candidates, initialSelectedIds, webhookSettings]);
 
   const handleSelectOutsourcedGroup = (group: OutsourcedBatchGroup) => {
@@ -227,6 +276,14 @@ export const BulkRequestModal: React.FC<BulkRequestModalProps> = ({
         group.costsMoney ? 'paid' : 'free'
       )
     );
+    const fileDefaults = computeBatchFileDefaults(
+      group.parts,
+      !group.costsMoney
+    );
+    setBatchAttachFilesEnabled(fileDefaults.enabled);
+    setBatchAttachStl(fileDefaults.attachStl);
+    setBatchAttachDxf(fileDefaults.attachDxf);
+    setBatchRenameFiles(fileDefaults.renameFiles);
   };
 
   const selectedParts = useMemo(
@@ -266,6 +323,45 @@ export const BulkRequestModal: React.FC<BulkRequestModalProps> = ({
     return { total, pricedCount };
   }, [selectedParts, drafts, mode]);
 
+  const hasAnyAttachedFiles = useMemo(
+    () => activeCandidates.some((c) => (c.attachedFiles || []).length > 0),
+    [activeCandidates]
+  );
+
+  const batchAttachmentsPreview = useMemo(() => {
+    if (!sendWebhook || !batchAttachFilesEnabled) {
+      return {
+        files: [],
+        totalSelectedCount: 0,
+        totalBytes: 0,
+      };
+    }
+    return collectWebhookAttachmentsForEntries(
+      selectedParts.map((part) => {
+        const draft = drafts[part.id];
+        const spares = parseNonNegativeInt(draft?.sparesInput || '0', 10000);
+        const selection =
+          draft?.fileSelection ||
+          createDefaultPartFileSelection(
+            part.attachedFiles || [],
+            mode === 'outsourced' && !part.costsMoney
+          );
+        return {
+          partName: part.name,
+          totalQty: part.quantity + spares,
+          files: part.attachedFiles || [],
+          selection,
+        };
+      })
+    );
+  }, [
+    sendWebhook,
+    batchAttachFilesEnabled,
+    selectedParts,
+    drafts,
+    mode,
+  ]);
+
   const updateDraft = (partId: string, patch: Partial<RowDraft>) => {
     setDrafts((prev) => {
       const existing = prev[partId] || {
@@ -274,11 +370,35 @@ export const BulkRequestModal: React.FC<BulkRequestModalProps> = ({
         priceInput: '',
         vendorLink: '',
         notes: '',
+        fileSelection: createDefaultPartFileSelection(
+          [],
+          isCurrentGroupFreeOutsourced
+        ),
       };
       return {
         ...prev,
         [partId]: { ...existing, ...patch },
       };
+    });
+  };
+
+  const applyBatchFilePatch = (
+    patch: Partial<PartFileAttachmentSelection>
+  ) => {
+    const activeSet = new Set(activeCandidates.map((c) => c.id));
+    setDrafts((prev) => {
+      const next = { ...prev };
+      for (const id of activeSet) {
+        if (!next[id]) continue;
+        next[id] = {
+          ...next[id],
+          fileSelection: {
+            ...next[id].fileSelection,
+            ...patch,
+          },
+        };
+      }
+      return next;
     });
   };
 
@@ -447,27 +567,135 @@ export const BulkRequestModal: React.FC<BulkRequestModalProps> = ({
           webhookSettings,
           webhookPingSelection
         );
+        const bulkRequestKind =
+          discordItems.length === 1
+            ? mode === 'outsourced'
+              ? 'outsourced'
+              : 'purchase'
+            : 'bulk';
+
+        let filesUrl = '';
+        let filesCount = 0;
+        let bundleWarning = '';
+
+        if (batchAttachFilesEnabled) {
+          const bundleEntries = selectedParts
+            .filter((agg) => (agg.attachedFiles || []).length > 0)
+            .map((agg) => {
+              const draft = drafts[agg.id];
+              const isFreeOutsourced =
+                mode === 'outsourced' &&
+                agg.source === 'Outsourced' &&
+                !agg.costsMoney;
+              const nextPriority = draft?.priority || agg.priority;
+              const nextSpares = parseNonNegativeInt(
+                draft?.sparesInput || '0',
+                10000
+              );
+              const nextPrice = isFreeOutsourced
+                ? null
+                : parseOptionalPrice(draft?.priceInput || '');
+              const nextLink = isFreeOutsourced
+                ? ''
+                : (draft?.vendorLink || '').trim().slice(0, 1000);
+              const nextNotes = (draft?.notes || '').trim().slice(0, 2000);
+              const subassemblyLabel = agg.sourceParts
+                .map((ref) =>
+                  ref.assemblyNumber
+                    ? `${ref.subassemblyName} · ${ref.assemblyNumber}`
+                    : ref.subassemblyName
+                )
+                .filter(Boolean)
+                .join(', ');
+              const fileSelection =
+                draft?.fileSelection ||
+                createDefaultPartFileSelection(
+                  agg.attachedFiles || [],
+                  isFreeOutsourced
+                );
+
+              return {
+                partIds: agg.sourceParts.map((s) => s.part.id),
+                partName: agg.name,
+                partNumber: agg.partNumber,
+                revision: agg.type === 'Custom' ? agg.revision : '',
+                partType: agg.type,
+                status: 'Requested',
+                source: agg.source,
+                costsMoney: mode === 'outsourced' ? agg.costsMoney : true,
+                vendorOrManufacturer:
+                  mode === 'outsourced'
+                    ? agg.manufacturer || ''
+                    : agg.vendor || '',
+                subassemblyLabel,
+                quantity: agg.quantity,
+                sparesRequested: nextSpares,
+                totalOrderQty: agg.quantity + nextSpares,
+                unitPrice: nextPrice,
+                priority: nextPriority,
+                vendorLink: nextLink,
+                pictureUrl: agg.pictureUrl || '',
+                notes: nextNotes,
+                materialCategory: agg.materialCategory,
+                materialName: agg.materialName,
+                stockShape: agg.stockShape,
+                dimensions: agg.dimensions,
+                machines: agg.machines,
+                drawingPdfs: getPartDrawingPdfs(agg),
+                allAttachedFiles: agg.attachedFiles || [],
+                sourceFiles: agg.attachedFiles || [],
+                fileSelection,
+              };
+            });
+
+          if (bundleEntries.length > 0) {
+            try {
+              const bundleRes = await createAndUploadRequestFilesBundle({
+                projectId,
+                projectName,
+                requestKind: bulkRequestKind,
+                createdByName:
+                  user?.displayName || user?.email || 'Team Member',
+                entries: bundleEntries,
+              });
+              filesUrl = bundleRes.filesUrl;
+              filesCount = bundleRes.filesCount;
+            } catch (bundleErr) {
+              bundleWarning =
+                bundleErr instanceof Error
+                  ? bundleErr.message
+                  : 'Failed to prepare file download link.';
+            }
+          }
+        }
+
         const discordRes = await notifyDiscordPurchaseRequests({
           projectId,
           projectName,
-          requestKind:
-            discordItems.length === 1
-              ? mode === 'outsourced'
-                ? 'outsourced'
-                : 'purchase'
-              : 'bulk',
+          requestKind: bulkRequestKind,
           pingMode: pingResolved.pingMode,
           pingRoleId: pingResolved.pingRoleId,
+          filesUrl,
+          filesCount,
           items: discordItems,
         });
 
         if (discordRes.ok) {
-          pushToast(
-            'success',
-            `Requested ${requestedCount} part${
-              requestedCount === 1 ? '' : 's'
-            }${batchScopeLabel} and sent 1 Discord notification.`
-          );
+          if (bundleWarning) {
+            pushToast(
+              'info',
+              `Requested ${requestedCount} part${
+                requestedCount === 1 ? '' : 's'
+              }${batchScopeLabel} and sent 1 Discord notification, but file download link failed: ${bundleWarning}`
+            );
+          } else {
+            pushToast(
+              'success',
+              `Requested ${requestedCount} part${
+                requestedCount === 1 ? '' : 's'
+              }${batchScopeLabel} and sent 1 Discord notification.`
+            );
+          }
         } else {
           pushToast(
             'info',
@@ -649,10 +877,108 @@ export const BulkRequestModal: React.FC<BulkRequestModalProps> = ({
               </div>
             ) : null}
 
+            {/* Overall Batch Webhook File Download Link Controls (Hideable) */}
+            {sendWebhook && hasAnyAttachedFiles ? (
+              <div className="p-3 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="flex items-center gap-2 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={batchAttachFilesEnabled}
+                      disabled={submitting}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setBatchAttachFilesEnabled(checked);
+                      }}
+                      className="rounded border-zinc-400 text-red-600 focus:ring-red-500"
+                    />
+                    <Paperclip className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                    <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                      Include File Download Link in Bulk Webhook
+                    </span>
+                  </label>
+                  {batchAttachFilesEnabled ? (
+                    <span className="text-[11px] font-mono-tabular text-zinc-500">
+                      {batchAttachmentsPreview.totalSelectedCount} file
+                      {batchAttachmentsPreview.totalSelectedCount === 1
+                        ? ''
+                        : 's'}{' '}
+                      in link ({formatFileSize(batchAttachmentsPreview.totalBytes)})
+                    </span>
+                  ) : (
+                    <span className="text-[11px] text-zinc-500">
+                      Hidden · No file download link will be sent
+                    </span>
+                  )}
+                </div>
+
+                {batchAttachFilesEnabled ? (
+                  <div className="space-y-2 pt-2 border-t border-zinc-200/80 dark:border-zinc-800">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <label className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs font-medium cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={batchAttachStl}
+                          disabled={submitting}
+                          onChange={(e) => {
+                            const next = e.target.checked;
+                            setBatchAttachStl(next);
+                            applyBatchFilePatch({
+                              attachStl: next,
+                              ...(next ? { enabled: true } : {}),
+                            });
+                          }}
+                          className="rounded border-zinc-400 text-red-600 focus:ring-red-500"
+                        />
+                        <span>Include .STL files (All)</span>
+                      </label>
+
+                      <label className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs font-medium cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={batchAttachDxf}
+                          disabled={submitting}
+                          onChange={(e) => {
+                            const next = e.target.checked;
+                            setBatchAttachDxf(next);
+                            applyBatchFilePatch({
+                              attachDxf: next,
+                              ...(next ? { enabled: true } : {}),
+                            });
+                          }}
+                          className="rounded border-zinc-400 text-red-600 focus:ring-red-500"
+                        />
+                        <span>Include .DXF files (All)</span>
+                      </label>
+
+                      <label className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs font-medium cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={batchRenameFiles}
+                          disabled={submitting}
+                          onChange={(e) => {
+                            const next = e.target.checked;
+                            setBatchRenameFiles(next);
+                            applyBatchFilePatch({ renameFiles: next });
+                          }}
+                          className="rounded border-zinc-400 text-red-600 focus:ring-red-500"
+                        />
+                        <span>Rename (partName(QTY)[A/B].ext)</span>
+                      </label>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
             {/* Scrollable Part Rows */}
             <div className="space-y-2.5 max-h-[42vh] overflow-y-auto pr-1">
               {activeCandidates.map((part) => {
                 const checked = selectedIds.includes(part.id);
+                const isFreeOutsourced =
+                  mode === 'outsourced' &&
+                  part.source === 'Outsourced' &&
+                  !part.costsMoney;
                 const draft = drafts[part.id] || {
                   priority: part.priority,
                   sparesInput: String(part.sparesRequested || 0),
@@ -663,11 +989,13 @@ export const BulkRequestModal: React.FC<BulkRequestModalProps> = ({
                       : '',
                   vendorLink: part.vendorLink || '',
                   notes: part.notes || '',
+                  fileSelection: createDefaultPartFileSelection(
+                    part.attachedFiles || [],
+                    isFreeOutsourced
+                  ),
                 };
-                const isFreeOutsourced =
-                  mode === 'outsourced' &&
-                  part.source === 'Outsourced' &&
-                  !part.costsMoney;
+                const totalPartQty =
+                  part.quantity + parseNonNegativeInt(draft.sparesInput || '0', 10000);
 
                 return (
                   <div
@@ -847,6 +1175,22 @@ export const BulkRequestModal: React.FC<BulkRequestModalProps> = ({
                             />
                           </div>
                         </div>
+
+                        {sendWebhook &&
+                        batchAttachFilesEnabled &&
+                        (part.attachedFiles || []).length > 0 ? (
+                          <WebhookFileAttachments
+                            partName={part.name}
+                            totalQuantity={totalPartQty}
+                            attachedFiles={part.attachedFiles || []}
+                            selection={draft.fileSelection}
+                            onChange={(nextFileSel) =>
+                              updateDraft(part.id, { fileSelection: nextFileSel })
+                            }
+                            disabled={submitting}
+                            nested
+                          />
+                        ) : null}
                       </div>
                     ) : null}
                   </div>

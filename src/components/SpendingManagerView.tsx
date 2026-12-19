@@ -335,11 +335,21 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
   const availableSuppliers = useMemo(() => {
     const set = new Set<string>();
     for (const p of basePurchaseRequests) {
+      if (sourceFilter !== 'ALL' && p.source !== sourceFilter) continue;
       const s = (p.type === 'COTS' ? p.vendor : p.manufacturer).trim();
       if (s) set.add(s);
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [basePurchaseRequests]);
+  }, [basePurchaseRequests, sourceFilter]);
+
+  useEffect(() => {
+    if (
+      supplierFilter !== 'ALL' &&
+      !availableSuppliers.includes(supplierFilter)
+    ) {
+      setSupplierFilter('ALL');
+    }
+  }, [supplierFilter, availableSuppliers]);
 
   const matchesSearchAndNonStatus = (p: AggregatedPart) => {
     if (sourceFilter !== 'ALL' && p.source !== sourceFilter) return false;
@@ -1175,13 +1185,28 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
               />
 
               <CustomSelect
-                ariaLabel="Filter by vendor or manufacturer"
+                ariaLabel={
+                  sourceFilter === 'Outsourced'
+                    ? 'Filter by manufacturer'
+                    : sourceFilter === 'Purchased' || sourceFilter === 'Inventory'
+                    ? 'Filter by vendor'
+                    : 'Filter by vendor or manufacturer'
+                }
                 value={supplierFilter}
                 onChange={setSupplierFilter}
                 surface="card"
                 size="sm"
                 options={[
-                  { value: 'ALL', label: 'All Vendors / Mfg' },
+                  {
+                    value: 'ALL',
+                    label:
+                      sourceFilter === 'Outsourced'
+                        ? 'All Manufacturers'
+                        : sourceFilter === 'Purchased' ||
+                          sourceFilter === 'Inventory'
+                        ? 'All Vendors'
+                        : 'All Vendors / Mfg',
+                  },
                   ...availableSuppliers.map((sup) => ({ value: sup, label: sup })),
                 ]}
               />
@@ -1195,25 +1220,6 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
                 options={[
                   { value: 'ALL', label: 'All Priorities' },
                   ...PRIORITIES.map((pr) => ({ value: pr, label: pr })),
-                ]}
-              />
-
-              <CustomSelect
-                ariaLabel="Filter by status"
-                value={statusFilter}
-                onChange={(val) => setStatusFilter(val as 'ALL' | PartStatus)}
-                surface="card"
-                size="sm"
-                options={[
-                  { value: 'ALL', label: 'All Statuses' },
-                  { value: 'Requested', label: 'Requested' },
-                  { value: 'Needs Drawing', label: 'Needs Drawing' },
-                  { value: 'Needs CAM', label: 'Needs CAM' },
-                  { value: 'Ready for Machine', label: 'Ready for Machine' },
-                  { value: 'In-Progress', label: 'In-Progress' },
-                  { value: 'Shipping', label: 'Shipping' },
-                  { value: 'Denied', label: 'Denied' },
-                  { value: 'Obtained', label: 'Obtained' },
                 ]}
               />
 

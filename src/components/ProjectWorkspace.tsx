@@ -65,6 +65,9 @@ import {
   triggerCsvDownload,
 } from '../utils/bomExporter';
 import {
+  PartFileAttachmentSelection,
+  createAndUploadRequestFilesBundle,
+  createDefaultPartFileSelection,
   notifyDiscordPurchaseRequests,
   resolveDefaultWebhookSelection,
   resolveWebhookPingSelection,
@@ -83,6 +86,7 @@ import { StatusProgressBar } from './ui/StatusProgressBar';
 import { PriorityLabel, StatusLabel } from './ui/StatusText';
 import { SubassemblyLabels } from './ui/SubassemblyLabels';
 import { UndoRedoButtons } from './ui/UndoRedoButtons';
+import { WebhookFileAttachments } from './ui/WebhookFileAttachments';
 import { WebhookNotifyControls } from './ui/WebhookNotifyControls';
 import {
   AssemblyDrawingsModal,
@@ -213,6 +217,10 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   const [kanbanPingSelection, setKanbanPingSelection] = useState<string>(
     NO_PING_ROLE_VALUE
   );
+  const [kanbanFileSelection, setKanbanFileSelection] =
+    useState<PartFileAttachmentSelection>(() =>
+      createDefaultPartFileSelection([], false)
+    );
   const [kanbanRequestBusy, setKanbanRequestBusy] = useState(false);
 
   useEffect(() => {
@@ -230,6 +238,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     'ALL' | 'In-House' | 'Outsourced' | 'Purchased' | 'Inventory'
   >('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | PartStatus>('ALL');
+  const [attributeFilter, setAttributeFilter] = useState<string>('ALL');
 
   // Wizard & Detail modals
   const [wizardOpen, setWizardOpen] = useState(false);
@@ -401,16 +410,203 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     );
   };
 
+  const attributeFilterMeta = useMemo(() => {
+    const collectSorted = (items: AggregatedPart[], getter: (p: AggregatedPart) => string) => {
+      const set = new Set<string>();
+      for (const item of items) {
+        const val = getter(item).trim();
+        if (val) set.add(val);
+      }
+      return Array.from(set).sort((a, b) =>
+        a.localeCompare(b, undefined, { sensitivity: 'base' })
+      );
+    };
+
+    if (activeTab === 'in-house') {
+      const mats = collectSorted(
+        displayParts.filter((p) => p.source === 'In-House'),
+        (p) => (p.type === 'Custom' ? p.materialName : '')
+      );
+      return {
+        ariaLabel: 'Filter by material',
+        options: [
+          { value: 'ALL', label: 'All Materials' },
+          ...mats.map((m) => ({ value: `material::${m}`, label: m })),
+        ],
+      };
+    }
+
+    if (activeTab === 'purchased') {
+      const vendors = collectSorted(
+        displayParts.filter((p) => p.type === 'COTS'),
+        (p) => p.vendor
+      );
+      return {
+        ariaLabel: 'Filter by vendor',
+        options: [
+          { value: 'ALL', label: 'All Vendors' },
+          ...vendors.map((v) => ({ value: `vendor::${v}`, label: v })),
+        ],
+      };
+    }
+
+    if (activeTab === 'outsourced') {
+      const manufacturers = collectSorted(
+        displayParts.filter((p) => p.source === 'Outsourced'),
+        (p) => p.manufacturer
+      );
+      return {
+        ariaLabel: 'Filter by manufacturer',
+        options: [
+          { value: 'ALL', label: 'All Manufacturers' },
+          ...manufacturers.map((m) => ({
+            value: `manufacturer::${m}`,
+            label: m,
+          })),
+        ],
+      };
+    }
+
+    // BOM Table or Spare Parts: adapt to typeFilter / sourceFilter when narrowed
+    const scopedParts = (
+      activeTab === 'spares'
+        ? displayParts.filter((p) => p.sparesCount > 0)
+        : displayParts
+    ).filter((p) => {
+      if (typeFilter !== 'ALL' && p.type !== typeFilter) return false;
+      if (sourceFilter !== 'ALL' && p.source !== sourceFilter) return false;
+      return true;
+    });
+
+    if (
+      sourceFilter === 'Purchased' ||
+      sourceFilter === 'Inventory' ||
+      typeFilter === 'COTS'
+    ) {
+      const vendors = collectSorted(
+        scopedParts.filter((p) => p.type === 'COTS'),
+        (p) => p.vendor
+      );
+      return {
+        ariaLabel: 'Filter by vendor',
+        options: [
+          { value: 'ALL', label: 'All Vendors' },
+          ...vendors.map((v) => ({ value: `vendor::${v}`, label: v })),
+        ],
+      };
+    }
+
+    if (sourceFilter === 'Outsourced') {
+      const manufacturers = collectSorted(
+        scopedParts.filter((p) => p.source === 'Outsourced'),
+        (p) => p.manufacturer
+      );
+      return {
+        ariaLabel: 'Filter by manufacturer',
+        options: [
+          { value: 'ALL', label: 'All Manufacturers' },
+          ...manufacturers.map((m) => ({
+            value: `manufacturer::${m}`,
+            label: m,
+          })),
+        ],
+      };
+    }
+
+    if (sourceFilter === 'In-House') {
+      const mats = collectSorted(
+        scopedParts.filter((p) => p.source === 'In-House'),
+        (p) => (p.type === 'Custom' ? p.materialName : '')
+      );
+      return {
+        ariaLabel: 'Filter by material',
+        options: [
+          { value: 'ALL', label: 'All Materials' },
+          ...mats.map((m) => ({ value: `material::${m}`, label: m })),
+        ],
+      };
+    }
+
+    const mats = collectSorted(
+      scopedParts.filter((p) => p.type === 'Custom'),
+      (p) => p.materialName
+    );
+    const vendors =
+      typeFilter === 'Custom'
+        ? []
+        : collectSorted(
+            scopedParts.filter((p) => p.type === 'COTS'),
+            (p) => p.vendor
+          );
+    const manufacturers = collectSorted(
+      scopedParts.filter((p) => p.source === 'Outsourced'),
+      (p) => p.manufacturer
+    );
+
+    return {
+      ariaLabel:
+        typeFilter === 'Custom'
+          ? 'Filter by material or manufacturer'
+          : 'Filter by material, vendor, or manufacturer',
+      options: [
+        {
+          value: 'ALL',
+          label:
+            typeFilter === 'Custom'
+              ? 'All Materials / Mfg'
+              : 'All Materials / Vendors',
+        },
+        ...mats.map((m) => ({
+          value: `material::${m}`,
+          label: `Material: ${m}`,
+        })),
+        ...vendors.map((v) => ({
+          value: `vendor::${v}`,
+          label: `Vendor: ${v}`,
+        })),
+        ...manufacturers.map((m) => ({
+          value: `manufacturer::${m}`,
+          label: `Manufacturer: ${m}`,
+        })),
+      ],
+    };
+  }, [activeTab, displayParts, typeFilter, sourceFilter]);
+
+  const matchesAttributeFilter = (p: AggregatedPart): boolean => {
+    if (attributeFilter === 'ALL') return true;
+    if (attributeFilter.startsWith('material::')) {
+      const target = attributeFilter.slice('material::'.length);
+      return p.type === 'Custom' && p.materialName.trim() === target;
+    }
+    if (attributeFilter.startsWith('vendor::')) {
+      const target = attributeFilter.slice('vendor::'.length);
+      return p.type === 'COTS' && p.vendor.trim() === target;
+    }
+    if (attributeFilter.startsWith('manufacturer::')) {
+      const target = attributeFilter.slice('manufacturer::'.length);
+      return p.source === 'Outsourced' && p.manufacturer.trim() === target;
+    }
+    return true;
+  };
+
   const bomParts = useMemo(
     () =>
       displayParts.filter((p) => {
         if (!matchesSearch(p)) return false;
         if (typeFilter !== 'ALL' && p.type !== typeFilter) return false;
         if (sourceFilter !== 'ALL' && p.source !== sourceFilter) return false;
+        if (!matchesAttributeFilter(p)) return false;
         if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
         return true;
       }),
-    [displayParts, searchQuery, typeFilter, sourceFilter, statusFilter]
+    [
+      displayParts,
+      searchQuery,
+      typeFilter,
+      sourceFilter,
+      attributeFilter,
+      statusFilter,
+    ]
   );
 
   const inHouseParts = useMemo(
@@ -418,10 +614,11 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       displayParts.filter((p) => {
         if (p.source !== 'In-House') return false;
         if (!matchesSearch(p)) return false;
+        if (!matchesAttributeFilter(p)) return false;
         if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
         return true;
       }),
-    [displayParts, searchQuery, statusFilter]
+    [displayParts, searchQuery, attributeFilter, statusFilter]
   );
 
   const purchasedParts = useMemo(
@@ -429,10 +626,11 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       displayParts.filter((p) => {
         if (p.type !== 'COTS') return false;
         if (!matchesSearch(p)) return false;
+        if (!matchesAttributeFilter(p)) return false;
         if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
         return true;
       }),
-    [displayParts, searchQuery, statusFilter]
+    [displayParts, searchQuery, attributeFilter, statusFilter]
   );
 
   const outsourcedParts = useMemo(
@@ -440,10 +638,11 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       displayParts.filter((p) => {
         if (p.source !== 'Outsourced') return false;
         if (!matchesSearch(p)) return false;
+        if (!matchesAttributeFilter(p)) return false;
         if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
         return true;
       }),
-    [displayParts, searchQuery, statusFilter]
+    [displayParts, searchQuery, attributeFilter, statusFilter]
   );
 
   const spareParts = useMemo(
@@ -453,10 +652,18 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
         if (!matchesSearch(p)) return false;
         if (typeFilter !== 'ALL' && p.type !== typeFilter) return false;
         if (sourceFilter !== 'ALL' && p.source !== sourceFilter) return false;
+        if (!matchesAttributeFilter(p)) return false;
         if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
         return true;
       }),
-    [displayParts, searchQuery, typeFilter, sourceFilter, statusFilter]
+    [
+      displayParts,
+      searchQuery,
+      typeFilter,
+      sourceFilter,
+      attributeFilter,
+      statusFilter,
+    ]
   );
 
   const statusStatsParts = useMemo(() => {
@@ -465,22 +672,30 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
         if (!matchesSearch(p)) return false;
         if (typeFilter !== 'ALL' && p.type !== typeFilter) return false;
         if (sourceFilter !== 'ALL' && p.source !== sourceFilter) return false;
+        if (!matchesAttributeFilter(p)) return false;
         return true;
       });
     }
     if (activeTab === 'in-house') {
       return displayParts.filter(
-        (p) => p.source === 'In-House' && matchesSearch(p)
+        (p) =>
+          p.source === 'In-House' &&
+          matchesSearch(p) &&
+          matchesAttributeFilter(p)
       );
     }
     if (activeTab === 'purchased') {
       return displayParts.filter(
-        (p) => p.type === 'COTS' && matchesSearch(p)
+        (p) =>
+          p.type === 'COTS' && matchesSearch(p) && matchesAttributeFilter(p)
       );
     }
     if (activeTab === 'outsourced') {
       return displayParts.filter(
-        (p) => p.source === 'Outsourced' && matchesSearch(p)
+        (p) =>
+          p.source === 'Outsourced' &&
+          matchesSearch(p) &&
+          matchesAttributeFilter(p)
       );
     }
     return displayParts.filter((p) => {
@@ -488,9 +703,17 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       if (!matchesSearch(p)) return false;
       if (typeFilter !== 'ALL' && p.type !== typeFilter) return false;
       if (sourceFilter !== 'ALL' && p.source !== sourceFilter) return false;
+      if (!matchesAttributeFilter(p)) return false;
       return true;
     });
-  }, [activeTab, displayParts, searchQuery, typeFilter, sourceFilter]);
+  }, [
+    activeTab,
+    displayParts,
+    searchQuery,
+    typeFilter,
+    sourceFilter,
+    attributeFilter,
+  ]);
 
   const currentTabParts = useMemo(() => {
     if (activeTab === 'bom') return bomParts;
@@ -527,27 +750,32 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     if (activeTab === 'bom') {
       if (typeFilter !== 'ALL' && p.type !== typeFilter) return false;
       if (sourceFilter !== 'ALL' && p.source !== sourceFilter) return false;
+      if (!matchesAttributeFilter(p)) return false;
       if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
       return matchesSearch(p);
     }
     if (activeTab === 'in-house') {
       if (p.source !== 'In-House') return false;
+      if (!matchesAttributeFilter(p)) return false;
       if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
       return matchesSearch(p);
     }
     if (activeTab === 'purchased') {
       if (p.type !== 'COTS') return false;
+      if (!matchesAttributeFilter(p)) return false;
       if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
       return matchesSearch(p);
     }
     if (activeTab === 'outsourced') {
       if (p.source !== 'Outsourced') return false;
+      if (!matchesAttributeFilter(p)) return false;
       if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
       return matchesSearch(p);
     }
     if (p.sparesCount <= 0) return false;
     if (typeFilter !== 'ALL' && p.type !== typeFilter) return false;
     if (sourceFilter !== 'ALL' && p.source !== sourceFilter) return false;
+    if (!matchesAttributeFilter(p)) return false;
     if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
     return matchesSearch(p);
   };
@@ -566,6 +794,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     activeTab,
     typeFilter,
     sourceFilter,
+    attributeFilter,
     statusFilter,
     searchQuery,
   ]);
@@ -591,6 +820,15 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   useEffect(() => {
     setSelectedPartIds([]);
   }, [selectedSubId, activeTab, selectedProjectId]);
+
+  useEffect(() => {
+    if (
+      attributeFilter !== 'ALL' &&
+      !attributeFilterMeta.options.some((opt) => opt.value === attributeFilter)
+    ) {
+      setAttributeFilter('ALL');
+    }
+  }, [attributeFilter, attributeFilterMeta]);
 
   useEffect(() => {
     if (!editable) {
@@ -1725,7 +1963,11 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   const executeKanbanDrop = async (
     p: AggregatedPart,
     targetStatus: PartStatus,
-    webhookOpts?: { sendWebhook: boolean; pingSelection: string }
+    webhookOpts?: {
+      sendWebhook: boolean;
+      pingSelection: string;
+      fileSelection?: PartFileAttachmentSelection;
+    }
   ) => {
     const projId = selectedProject.id;
     const entries = p.sourceParts.map((ref) => ({
@@ -1787,12 +2029,77 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             )
             .filter(Boolean)
             .join(', ');
+          const requestKind =
+            p.source === 'Outsourced' ? 'outsourced' : 'purchase';
+          const source = p.source === 'Outsourced' ? 'Outsourced' : 'Purchased';
+          const costsMoney = p.source === 'Outsourced' ? p.costsMoney : true;
+          const vendorOrMfg =
+            p.source === 'Outsourced' ? p.manufacturer || '' : p.vendor || '';
+
+          let filesUrl = '';
+          let filesCount = 0;
+          let bundleWarning = '';
+          if (
+            webhookOpts?.fileSelection?.enabled &&
+            (p.attachedFiles || []).length > 0
+          ) {
+            try {
+              const bundleRes = await createAndUploadRequestFilesBundle({
+                projectId: projId,
+                projectName: selectedProject.name,
+                requestKind,
+                createdByName:
+                  user?.displayName || user?.email || 'Team Member',
+                entries: [
+                  {
+                    partIds: p.sourceParts.map((s) => s.part.id),
+                    partName: p.name,
+                    partNumber: p.partNumber,
+                    revision: p.type === 'Custom' ? p.revision : '',
+                    partType: p.type,
+                    status: 'Requested',
+                    source,
+                    costsMoney,
+                    vendorOrManufacturer: vendorOrMfg,
+                    subassemblyLabel: subLabel,
+                    quantity: p.quantity,
+                    sparesRequested: p.sparesRequested,
+                    totalOrderQty: p.quantity + p.sparesRequested,
+                    unitPrice: isFreeOutsourced ? null : p.price ?? null,
+                    priority: p.priority,
+                    vendorLink: isFreeOutsourced ? '' : p.vendorLink,
+                    pictureUrl: p.pictureUrl || '',
+                    notes: p.notes,
+                    materialCategory: p.materialCategory,
+                    materialName: p.materialName,
+                    stockShape: p.stockShape,
+                    dimensions: p.dimensions,
+                    machines: p.machines,
+                    drawingPdfs: getPartDrawingPdfs(p),
+                    allAttachedFiles: p.attachedFiles || [],
+                    sourceFiles: p.attachedFiles || [],
+                    fileSelection: webhookOpts.fileSelection,
+                  },
+                ],
+              });
+              filesUrl = bundleRes.filesUrl;
+              filesCount = bundleRes.filesCount;
+            } catch (bundleErr) {
+              bundleWarning =
+                bundleErr instanceof Error
+                  ? bundleErr.message
+                  : 'Failed to prepare file download link.';
+            }
+          }
+
           const discordRes = await notifyDiscordPurchaseRequests({
             projectId: projId,
             projectName: selectedProject.name,
-            requestKind: p.source === 'Outsourced' ? 'outsourced' : 'purchase',
+            requestKind,
             pingMode: pingResolved.pingMode,
             pingRoleId: pingResolved.pingRoleId,
+            filesUrl,
+            filesCount,
             items: [
               {
                 partName: p.name,
@@ -1801,10 +2108,9 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                 partType: p.type,
                 status: 'Requested',
                 subassemblyLabel: subLabel,
-                source: p.source === 'Outsourced' ? 'Outsourced' : 'Purchased',
-                costsMoney: p.source === 'Outsourced' ? p.costsMoney : true,
-                vendorOrManufacturer:
-                  p.source === 'Outsourced' ? p.manufacturer || '' : p.vendor || '',
+                source,
+                costsMoney,
+                vendorOrManufacturer: vendorOrMfg,
                 quantity: p.quantity,
                 sparesRequested: p.sparesRequested,
                 unitPrice: isFreeOutsourced ? null : p.price ?? null,
@@ -1816,10 +2122,17 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             ],
           });
           if (discordRes.ok) {
-            pushToast(
-              'success',
-              `Moved "${p.name}" to Requested and posted to Discord.`
-            );
+            if (bundleWarning) {
+              pushToast(
+                'info',
+                `Moved "${p.name}" to Requested and posted to Discord, but file download link failed: ${bundleWarning}`
+              );
+            } else {
+              pushToast(
+                'success',
+                `Moved "${p.name}" to Requested and posted to Discord.`
+              );
+            }
           } else {
             pushToast(
               'info',
@@ -1913,6 +2226,9 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           webhookSettings,
           isFreeOutsourced ? 'free' : 'paid'
         )
+      );
+      setKanbanFileSelection(
+        createDefaultPartFileSelection(p.attachedFiles || [], isFreeOutsourced)
       );
       setKanbanRequestPrompt({ part: p, targetStatus });
       return;
@@ -3665,23 +3981,12 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             ) : null}
 
             <CustomSelect
-              ariaLabel="Filter by status"
-              value={statusFilter}
-              onChange={(val) => setStatusFilter(val as 'ALL' | PartStatus)}
+              ariaLabel={attributeFilterMeta.ariaLabel}
+              value={attributeFilter}
+              onChange={setAttributeFilter}
               surface="card"
               size="sm"
-              options={[
-                { value: 'ALL', label: 'All Statuses' },
-                { value: 'Not Started', label: 'Not Started' },
-                { value: 'Requested', label: 'Requested' },
-                { value: 'Needs Drawing', label: 'Needs Drawing' },
-                { value: 'Needs CAM', label: 'Needs CAM' },
-                { value: 'Ready for Machine', label: 'Ready for Machine' },
-                { value: 'In-Progress', label: 'In-Progress' },
-                { value: 'Shipping', label: 'Shipping' },
-                { value: 'Denied', label: 'Denied' },
-                { value: 'Obtained', label: 'Obtained' },
-              ]}
+              options={attributeFilterMeta.options}
             />
           </div>
 
@@ -3955,6 +4260,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           const hasStructuredFilters =
             searchQuery.trim() !== '' ||
             statusFilter !== 'ALL' ||
+            attributeFilter !== 'ALL' ||
             ((activeTab === 'bom' || activeTab === 'spares') &&
               (typeFilter !== 'ALL' || sourceFilter !== 'ALL'));
 
@@ -6275,6 +6581,20 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               compact
             />
 
+            {kanbanSendWebhook && kanbanRequestPrompt.part.attachedFiles.length > 0 ? (
+              <WebhookFileAttachments
+                partName={kanbanRequestPrompt.part.name}
+                totalQuantity={
+                  kanbanRequestPrompt.part.quantity +
+                  kanbanRequestPrompt.part.sparesRequested
+                }
+                attachedFiles={kanbanRequestPrompt.part.attachedFiles}
+                selection={kanbanFileSelection}
+                onChange={setKanbanFileSelection}
+                disabled={kanbanRequestBusy}
+              />
+            ) : null}
+
             <div className="flex justify-end gap-2">
               <button
                 type="button"
@@ -6295,6 +6615,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                     await executeKanbanDrop(pending.part, pending.targetStatus, {
                       sendWebhook: kanbanSendWebhook,
                       pingSelection: kanbanPingSelection,
+                      fileSelection: kanbanFileSelection,
                     });
                     setKanbanRequestPrompt(null);
                   } finally {

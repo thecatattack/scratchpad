@@ -34,6 +34,9 @@ import {
 import { getPartDrawingPdfs } from '../../utils/bomAggregator';
 import { computeNextPartSnapshot } from '../../utils/undoHelpers';
 import {
+  PartFileAttachmentSelection,
+  createAndUploadRequestFilesBundle,
+  createDefaultPartFileSelection,
   notifyDiscordPurchaseRequests,
   resolveDefaultWebhookSelection,
   resolveWebhookPingSelection,
@@ -41,6 +44,7 @@ import {
 import { CustomSelect } from '../ui/CustomSelect';
 import { Modal } from '../ui/Modal';
 import { SubassemblyLabels } from '../ui/SubassemblyLabels';
+import { WebhookFileAttachments } from '../ui/WebhookFileAttachments';
 import { WebhookNotifyControls } from '../ui/WebhookNotifyControls';
 
 export type ActiveDetailModal =
@@ -116,6 +120,7 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
   undoScope = 'parts-manager',
 }) => {
   const {
+    user,
     projects,
     webhookSettings,
     updatePart,
@@ -152,6 +157,10 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
   const [webhookPingDraft, setWebhookPingDraft] = useState<string>(
     NO_PING_ROLE_VALUE
   );
+  const [fileSelectionDraft, setFileSelectionDraft] =
+    useState<PartFileAttachmentSelection>(() =>
+      createDefaultPartFileSelection([], false)
+    );
   const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -167,6 +176,12 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
       resolveDefaultWebhookSelection(
         webhookSettings,
         isFreeOutsourced ? 'free' : 'paid'
+      )
+    );
+    setFileSelectionDraft(
+      createDefaultPartFileSelection(
+        modal?.part.attachedFiles || [],
+        isFreeOutsourced
       )
     );
   }, [modal?.type, modal?.part.id, modal?.part.costsMoney, webhookSettings]);
@@ -1340,6 +1355,17 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
             compact
           />
 
+          {sendWebhookDraft && part.attachedFiles.length > 0 ? (
+            <WebhookFileAttachments
+              partName={part.name}
+              totalQuantity={totalOrderQty}
+              attachedFiles={part.attachedFiles}
+              selection={fileSelectionDraft}
+              onChange={setFileSelectionDraft}
+              disabled={busy}
+            />
+          ) : null}
+
           {actionError ? (
             <div className="p-2.5 rounded-lg border border-red-500/40 bg-red-500/10 text-xs text-red-600 dark:text-red-400">
               {actionError}
@@ -1380,12 +1406,74 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                       webhookSettings,
                       webhookPingDraft
                     );
+                    const partSource =
+                      part.source === 'Inventory' ? 'Inventory' : 'Purchased';
+                    let filesUrl = '';
+                    let filesCount = 0;
+                    let bundleWarning = '';
+                    if (
+                      fileSelectionDraft.enabled &&
+                      part.attachedFiles.length > 0
+                    ) {
+                      try {
+                        const bundleRes = await createAndUploadRequestFilesBundle(
+                          {
+                            projectId,
+                            projectName,
+                            requestKind: 'purchase',
+                            createdByName:
+                              user?.displayName || user?.email || 'Team Member',
+                            entries: [
+                              {
+                                partIds: part.sourceParts.map((s) => s.part.id),
+                                partName: part.name,
+                                partNumber: part.partNumber,
+                                revision:
+                                  part.type === 'Custom' ? part.revision : '',
+                                partType: part.type,
+                                status: 'Requested',
+                                source: partSource,
+                                costsMoney: true,
+                                vendorOrManufacturer: part.vendor || '',
+                                subassemblyLabel,
+                                quantity: part.quantity,
+                                sparesRequested: nextSpares,
+                                totalOrderQty: part.quantity + nextSpares,
+                                unitPrice: nextPrice,
+                                priority: priorityDraft,
+                                vendorLink: nextLink,
+                                pictureUrl: part.pictureUrl || '',
+                                notes: nextNotes,
+                                materialCategory: part.materialCategory,
+                                materialName: part.materialName,
+                                stockShape: part.stockShape,
+                                dimensions: part.dimensions,
+                                machines: part.machines,
+                                drawingPdfs: getPartDrawingPdfs(part),
+                                allAttachedFiles: part.attachedFiles,
+                                sourceFiles: part.attachedFiles,
+                                fileSelection: fileSelectionDraft,
+                              },
+                            ],
+                          }
+                        );
+                        filesUrl = bundleRes.filesUrl;
+                        filesCount = bundleRes.filesCount;
+                      } catch (bundleErr) {
+                        bundleWarning =
+                          bundleErr instanceof Error
+                            ? bundleErr.message
+                            : 'Failed to prepare file download link.';
+                      }
+                    }
                     const discordRes = await notifyDiscordPurchaseRequests({
                       projectId,
                       projectName,
                       requestKind: 'purchase',
                       pingMode: pingResolved.pingMode,
                       pingRoleId: pingResolved.pingRoleId,
+                      filesUrl,
+                      filesCount,
                       items: [
                         {
                           partName: part.name,
@@ -1394,8 +1482,7 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                           partType: part.type,
                           status: 'Requested',
                           subassemblyLabel,
-                          source:
-                            part.source === 'Inventory' ? 'Inventory' : 'Purchased',
+                          source: partSource,
                           vendorOrManufacturer: part.vendor || '',
                           quantity: part.quantity,
                           sparesRequested: nextSpares,
@@ -1408,10 +1495,17 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                       ],
                     });
                     if (discordRes.ok) {
-                      pushToast(
-                        'success',
-                        'Saved purchase request and posted to Discord.'
-                      );
+                      if (bundleWarning) {
+                        pushToast(
+                          'info',
+                          `Saved purchase request and posted to Discord, but file download link failed: ${bundleWarning}`
+                        );
+                      } else {
+                        pushToast(
+                          'success',
+                          'Saved purchase request and posted to Discord.'
+                        );
+                      }
                     } else {
                       pushToast(
                         'info',
@@ -1558,6 +1652,17 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
             compact
           />
 
+          {sendWebhookDraft && part.attachedFiles.length > 0 ? (
+            <WebhookFileAttachments
+              partName={part.name}
+              totalQuantity={totalOrderQty}
+              attachedFiles={part.attachedFiles}
+              selection={fileSelectionDraft}
+              onChange={setFileSelectionDraft}
+              disabled={busy}
+            />
+          ) : null}
+
           {actionError ? (
             <div className="p-2.5 rounded-lg border border-red-500/40 bg-red-500/10 text-xs text-red-600 dark:text-red-400">
               {actionError}
@@ -1603,12 +1708,72 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                       webhookSettings,
                       webhookPingDraft
                     );
+                    let filesUrl = '';
+                    let filesCount = 0;
+                    let bundleWarning = '';
+                    if (
+                      fileSelectionDraft.enabled &&
+                      part.attachedFiles.length > 0
+                    ) {
+                      try {
+                        const bundleRes = await createAndUploadRequestFilesBundle(
+                          {
+                            projectId,
+                            projectName,
+                            requestKind: 'outsourced',
+                            createdByName:
+                              user?.displayName || user?.email || 'Team Member',
+                            entries: [
+                              {
+                                partIds: part.sourceParts.map((s) => s.part.id),
+                                partName: part.name,
+                                partNumber: part.partNumber,
+                                revision:
+                                  part.type === 'Custom' ? part.revision : '',
+                                partType: part.type,
+                                status: 'Requested',
+                                source: 'Outsourced',
+                                costsMoney: part.costsMoney,
+                                vendorOrManufacturer: part.manufacturer || '',
+                                subassemblyLabel,
+                                quantity: part.quantity,
+                                sparesRequested: nextSpares,
+                                totalOrderQty: part.quantity + nextSpares,
+                                unitPrice: nextPrice,
+                                priority: priorityDraft,
+                                vendorLink: nextLink,
+                                pictureUrl: part.pictureUrl || '',
+                                notes: nextNotes,
+                                materialCategory: part.materialCategory,
+                                materialName: part.materialName,
+                                stockShape: part.stockShape,
+                                dimensions: part.dimensions,
+                                machines: part.machines,
+                                drawingPdfs: getPartDrawingPdfs(part),
+                                allAttachedFiles: part.attachedFiles,
+                                sourceFiles: part.attachedFiles,
+                                fileSelection: fileSelectionDraft,
+                              },
+                            ],
+                          }
+                        );
+                        filesUrl = bundleRes.filesUrl;
+                        filesCount = bundleRes.filesCount;
+                      } catch (bundleErr) {
+                        bundleWarning =
+                          bundleErr instanceof Error
+                            ? bundleErr.message
+                            : 'Failed to prepare file download link.';
+                      }
+                    }
                     const discordRes = await notifyDiscordPurchaseRequests({
                       projectId,
                       projectName,
                       requestKind: 'outsourced',
                       pingMode: pingResolved.pingMode,
                       pingRoleId: pingResolved.pingRoleId,
+                      filesUrl,
+                      filesCount,
                       items: [
                         {
                           partName: part.name,
@@ -1631,12 +1796,19 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                       ],
                     });
                     if (discordRes.ok) {
-                      pushToast(
-                        'success',
-                        isFreeOutsourced
-                          ? 'Saved outsourced request and posted to Discord.'
-                          : 'Saved outsourced order request and posted to Discord.'
-                      );
+                      if (bundleWarning) {
+                        pushToast(
+                          'info',
+                          `Request saved and posted to Discord, but file download link failed: ${bundleWarning}`
+                        );
+                      } else {
+                        pushToast(
+                          'success',
+                          isFreeOutsourced
+                            ? 'Saved outsourced request and posted to Discord.'
+                            : 'Saved outsourced order request and posted to Discord.'
+                        );
+                      }
                     } else {
                       pushToast(
                         'info',
@@ -1897,15 +2069,27 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
           </div>
 
           {!isInHouse && (isPurchased || isOutsourcedPaid) ? (
-            <WebhookNotifyControls
-              sendWebhook={sendWebhookDraft}
-              onSendWebhookChange={setSendWebhookDraft}
-              pingSelection={webhookPingDraft}
-              onPingSelectionChange={setWebhookPingDraft}
-              roles={webhookSettings.roles}
-              disabled={busy}
-              compact
-            />
+            <>
+              <WebhookNotifyControls
+                sendWebhook={sendWebhookDraft}
+                onSendWebhookChange={setSendWebhookDraft}
+                pingSelection={webhookPingDraft}
+                onPingSelectionChange={setWebhookPingDraft}
+                roles={webhookSettings.roles}
+                disabled={busy}
+                compact
+              />
+              {sendWebhookDraft && part.attachedFiles.length > 0 ? (
+                <WebhookFileAttachments
+                  partName={part.name}
+                  totalQuantity={Math.max(1, sparesDraft || 1)}
+                  attachedFiles={part.attachedFiles}
+                  selection={fileSelectionDraft}
+                  onChange={setFileSelectionDraft}
+                  disabled={busy}
+                />
+              ) : null}
+            </>
           ) : null}
 
           {actionError ? (
@@ -1961,35 +2145,103 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                         webhookSettings,
                         webhookPingDraft
                       );
+                      const nextSpareStatus =
+                        part.source === 'Inventory' &&
+                        part.status === 'Obtained' &&
+                        part.totalOrdered === 0 &&
+                        nextSpares > 0
+                          ? 'Requested'
+                          : part.status;
+                      const spareSource =
+                        part.source === 'Inventory'
+                          ? 'Inventory'
+                          : isOutsourcedPaid
+                          ? 'Outsourced'
+                          : 'Purchased';
+                      const spareVendorOrMfg = isOutsourcedPaid
+                        ? part.manufacturer || ''
+                        : part.vendor || '';
+
+                      let filesUrl = '';
+                      let filesCount = 0;
+                      let bundleWarning = '';
+                      if (
+                        fileSelectionDraft.enabled &&
+                        part.attachedFiles.length > 0
+                      ) {
+                        try {
+                          const bundleRes =
+                            await createAndUploadRequestFilesBundle({
+                              projectId,
+                              projectName,
+                              requestKind: 'spares',
+                              createdByName:
+                                user?.displayName ||
+                                user?.email ||
+                                'Team Member',
+                              entries: [
+                                {
+                                  partIds: part.sourceParts.map(
+                                    (s) => s.part.id
+                                  ),
+                                  partName: part.name,
+                                  partNumber: part.partNumber,
+                                  revision:
+                                    part.type === 'Custom' ? part.revision : '',
+                                  partType: part.type,
+                                  status: nextSpareStatus,
+                                  source: spareSource,
+                                  costsMoney: true,
+                                  vendorOrManufacturer: spareVendorOrMfg,
+                                  subassemblyLabel,
+                                  quantity: part.quantity,
+                                  sparesRequested: nextSpares,
+                                  totalOrderQty: nextSpares,
+                                  unitPrice: nextPrice,
+                                  priority: priorityDraft,
+                                  vendorLink: nextLink,
+                                  pictureUrl: part.pictureUrl || '',
+                                  notes: nextNotes,
+                                  materialCategory: part.materialCategory,
+                                  materialName: part.materialName,
+                                  stockShape: part.stockShape,
+                                  dimensions: part.dimensions,
+                                  machines: part.machines,
+                                  drawingPdfs: getPartDrawingPdfs(part),
+                                  allAttachedFiles: part.attachedFiles,
+                                  sourceFiles: part.attachedFiles,
+                                  fileSelection: fileSelectionDraft,
+                                },
+                              ],
+                            });
+                          filesUrl = bundleRes.filesUrl;
+                          filesCount = bundleRes.filesCount;
+                        } catch (bundleErr) {
+                          bundleWarning =
+                            bundleErr instanceof Error
+                              ? bundleErr.message
+                              : 'Failed to prepare file download link.';
+                        }
+                      }
+
                       const discordRes = await notifyDiscordPurchaseRequests({
                         projectId,
                         projectName,
                         requestKind: 'spares',
                         pingMode: pingResolved.pingMode,
                         pingRoleId: pingResolved.pingRoleId,
+                        filesUrl,
+                        filesCount,
                         items: [
                           {
                             partName: part.name,
                             partNumber: part.partNumber,
                             revision: part.type === 'Custom' ? part.revision : '',
                             partType: part.type,
-                            status:
-                              part.source === 'Inventory' &&
-                              part.status === 'Obtained' &&
-                              part.totalOrdered === 0 &&
-                              nextSpares > 0
-                                ? 'Requested'
-                                : part.status,
+                            status: nextSpareStatus,
                             subassemblyLabel,
-                            source:
-                              part.source === 'Inventory'
-                                ? 'Inventory'
-                                : isOutsourcedPaid
-                                ? 'Outsourced'
-                                : 'Purchased',
-                            vendorOrManufacturer: isOutsourcedPaid
-                              ? part.manufacturer || ''
-                              : part.vendor || '',
+                            source: spareSource,
+                            vendorOrManufacturer: spareVendorOrMfg,
                             quantity: part.quantity,
                             sparesRequested: nextSpares,
                             unitPrice: nextPrice,
@@ -2001,10 +2253,17 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                         ],
                       });
                       if (discordRes.ok) {
-                        pushToast(
-                          'success',
-                          'Spare purchase request saved and posted to Discord.'
-                        );
+                        if (bundleWarning) {
+                          pushToast(
+                            'info',
+                            `Spare request saved and posted to Discord, but file download link failed: ${bundleWarning}`
+                          );
+                        } else {
+                          pushToast(
+                            'success',
+                            'Spare purchase request saved and posted to Discord.'
+                          );
+                        }
                       } else {
                         pushToast(
                           'info',

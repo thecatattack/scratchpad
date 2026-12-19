@@ -277,7 +277,8 @@ export type AppMode =
   | 'parts-manager'
   | 'machining'
   | 'spending'
-  | 'admin';
+  | 'admin'
+  | 'request-files';
 
 export type ProjectTab = 'bom' | 'in-house' | 'purchased' | 'outsourced' | 'spares';
 

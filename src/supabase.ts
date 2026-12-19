@@ -17,6 +17,21 @@ export const TEAM_STORAGE_BUCKET = 'team-files';
 
 const OAUTH_POPUP_NAME_PREFIX = 'scratchpad_supabase_';
 const OAUTH_BROADCAST_CHANNEL = 'scratchpad_supabase_oauth';
+const PENDING_HASH_STORAGE_KEY = 'scratchpad_pending_hash_v1';
+
+export function consumePendingOAuthHash(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const saved = window.sessionStorage.getItem(PENDING_HASH_STORAGE_KEY);
+    if (saved) {
+      window.sessionStorage.removeItem(PENDING_HASH_STORAGE_KEY);
+      return saved;
+    }
+  } catch {
+    // Ignore storage restriction
+  }
+  return null;
+}
 
 const hasOAuthParamsInLocation =
   typeof window !== 'undefined' &&
@@ -176,6 +191,16 @@ export async function signInWithOAuthProvider(
   })();
 
   if (!insideIframe) {
+    if (typeof window !== 'undefined' && window.location.hash) {
+      try {
+        window.sessionStorage.setItem(
+          PENDING_HASH_STORAGE_KEY,
+          window.location.hash
+        );
+      } catch {
+        // Ignore storage restriction
+      }
+    }
     const { error } = await supabase.auth.signInWithOAuth({
       provider,
       options: { redirectTo },
@@ -763,3 +788,77 @@ export async function deleteTeamFileByUrl(url: string): Promise<void> {
     // Ignore if already deleted or external URL
   }
 }
+
+export async function uploadTeamJsonManifest(
+  storagePath: string,
+  payload: unknown
+): Promise<string> {
+  const safePath = sanitizeStoragePath(storagePath);
+  const jsonText = JSON.stringify(payload);
+  const blob = new Blob([jsonText], { type: 'application/json' });
+  const { error } = await supabase.storage
+    .from(TEAM_STORAGE_BUCKET)
+    .upload(safePath, blob, {
+      contentType: 'application/json',
+      upsert: true,
+    });
+  if (error) {
+    throw new Error(`Could not save request files link (${error.message}).`);
+  }
+  return safePath;
+}
+
+export async function downloadTeamJsonManifest<T>(
+  storagePath: string
+): Promise<T | null> {
+  const safePath = sanitizeStoragePath(storagePath);
+  const { data, error } = await supabase.storage
+    .from(TEAM_STORAGE_BUCKET)
+    .download(safePath);
+  if (error || !data) {
+    return null;
+  }
+  const text = await data.text();
+  return JSON.parse(text) as T;
+}
+
+export async function downloadStoredFileWithFilename(params: {
+  url: string;
+  storagePath?: string;
+  downloadName: string;
+}): Promise<void> {
+  let blob: Blob | null = null;
+  const cleanPath = (params.storagePath || '').trim().replace(/^\/+/, '');
+  if (cleanPath && !cleanPath.includes('..')) {
+    const { data, error } = await supabase.storage
+      .from(TEAM_STORAGE_BUCKET)
+      .download(cleanPath);
+    if (!error && data) {
+      blob = data;
+    }
+  }
+
+  if (!blob && params.url) {
+    const response = await fetch(params.url);
+    if (!response.ok) {
+      throw new Error(`Download failed (${response.status}).`);
+    }
+    blob = await response.blob();
+  }
+
+  if (!blob) {
+    throw new Error('Could not download file from storage.');
+  }
+
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objectUrl;
+  a.download = params.downloadName || 'file';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => {
+    URL.revokeObjectURL(objectUrl);
+  }, 60_000);
+}
+

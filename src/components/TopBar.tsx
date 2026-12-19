@@ -25,6 +25,7 @@ const MODE_LABELS: Record<AppMode, string> = {
   machining: 'Machining Manager',
   spending: 'Spending Manager',
   admin: 'Admin',
+  'request-files': 'Request Files',
 };
 
 export const TopBar: React.FC<TopBarProps> = ({ currentMode, onNavigate }) => {

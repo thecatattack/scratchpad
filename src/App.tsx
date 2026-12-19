@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
+import { consumePendingOAuthHash } from './supabase';
 import { useHashRoute } from './utils/hashRouter';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { ToastContainer, TopBar } from './components/TopBar';
@@ -9,6 +10,7 @@ import { ProjectWorkspace } from './components/ProjectWorkspace';
 import { MachiningManagerView } from './components/MachiningManagerView';
 import { SpendingManagerView } from './components/SpendingManagerView';
 import { AdminView } from './components/AdminView';
+import { RequestFilesView } from './components/RequestFilesView';
 
 const AppShell: React.FC = () => {
   const {
@@ -30,9 +32,15 @@ const AppShell: React.FC = () => {
       appliedLandingRef.current = false;
       return;
     }
+    const pendingHash = consumePendingOAuthHash();
+    const rawHash = window.location.hash.replace(/^#\/?/, '').trim();
+    if (pendingHash && pendingHash.startsWith('#/') && (!rawHash || rawHash === 'gate')) {
+      appliedLandingRef.current = true;
+      window.location.hash = pendingHash;
+      return;
+    }
     if (preferencesLoading || appliedLandingRef.current) return;
     appliedLandingRef.current = true;
-    const rawHash = window.location.hash.replace(/^#\/?/, '').trim();
     if (!rawHash || rawHash === 'gate') {
       if (userPreferences.defaultLandingMode !== 'modes') {
         navigate(userPreferences.defaultLandingMode);
@@ -59,7 +67,12 @@ const AppShell: React.FC = () => {
         {isGateOpen ? (
           <TeamGate
             onUnlocked={() => {
+              const pendingHash = consumePendingOAuthHash();
               const rawHash = window.location.hash.replace(/^#\/?/, '').trim();
+              if (pendingHash && pendingHash.startsWith('#/') && (!rawHash || rawHash === 'gate')) {
+                window.location.hash = pendingHash;
+                return;
+              }
               if (route.mode === 'gate' || !rawHash) {
                 navigate(userPreferences.defaultLandingMode);
               }
@@ -91,6 +104,12 @@ const AppShell: React.FC = () => {
           />
         ) : activeMode === 'admin' ? (
           <AdminView />
+        ) : activeMode === 'request-files' ? (
+          <RequestFilesView
+            projectId={route.projectId}
+            bundleId={route.bundleId}
+            onNavigate={navigate}
+          />
         ) : (
           <ModesHub onSelectMode={(m) => navigate(m)} />
         )}
