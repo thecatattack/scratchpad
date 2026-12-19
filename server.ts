@@ -242,7 +242,8 @@ function buildDiscordPayload(params: {
   spendingUrl: string;
   filesUrl: string;
   filesCount: number;
-}): Record<string, unknown> {
+  includeFilesButton?: boolean;
+}): { payload: Record<string, unknown>; hasComponents: boolean } {
   const {
     projectName,
     requestKind,
@@ -253,6 +254,7 @@ function buildDiscordPayload(params: {
     spendingUrl,
     filesUrl,
     filesCount,
+    includeFilesButton = true,
   } = params;
   const timestamp = new Date().toISOString();
   const mentionContent = includePing
@@ -267,6 +269,28 @@ function buildDiscordPayload(params: {
   const hasAnyPaidItem = items.some(
     (item) => !(item.source === 'Outsourced' && !item.costsMoney)
   );
+  const canUseFilesButton =
+    Boolean(filesUrl) && includeFilesButton && filesUrl.length <= 512;
+  const filesButtonLabel = (
+    filesCount > 0
+      ? `Download Files (${filesCount} file${filesCount === 1 ? '' : 's'})`
+      : 'Download Request Files'
+  ).slice(0, 80);
+  const filesComponents = canUseFilesButton
+    ? [
+        {
+          type: 1,
+          components: [
+            {
+              type: 2,
+              style: 5,
+              label: filesButtonLabel,
+              url: filesUrl,
+            },
+          ],
+        },
+      ]
+    : undefined;
   const filesLinkLabel =
     filesCount > 0
       ? `Download Request Files (${filesCount} file${filesCount === 1 ? '' : 's'})`
@@ -275,9 +299,10 @@ function buildDiscordPayload(params: {
     spendingUrl && hasAnyPaidItem
       ? ` • **[Open in Scratchpad (Spending Manager)](${spendingUrl})**`
       : '';
-  const filesLinkBit = filesUrl
-    ? ` • **[${filesLinkLabel}](${filesUrl})**`
-    : '';
+  const filesLinkBit =
+    filesUrl && !canUseFilesButton
+      ? ` • **[${filesLinkLabel}](${filesUrl})**`
+      : '';
 
   if (items.length === 1) {
     const item = items[0];
@@ -325,7 +350,7 @@ function buildDiscordPayload(params: {
     if (spendingUrl && !isFreeOutsourced) {
       actionLinks.push(`**[Open in Scratchpad (Spending Manager)](${spendingUrl})**`);
     }
-    if (filesUrl) {
+    if (filesUrl && !canUseFilesButton) {
       actionLinks.push(`**[${filesLinkLabel}](${filesUrl})**`);
     }
 
@@ -345,7 +370,11 @@ function buildDiscordPayload(params: {
     ];
 
     const primaryEmbedUrl =
-      spendingUrl && !isFreeOutsourced ? spendingUrl : filesUrl || '';
+      spendingUrl && !isFreeOutsourced
+        ? spendingUrl
+        : !canUseFilesButton
+        ? filesUrl || ''
+        : '';
 
     const embed: Record<string, unknown> = {
       title: `${titlePrefix}: ${item.partName}`,
@@ -363,10 +392,14 @@ function buildDiscordPayload(params: {
     }
 
     return {
-      username: 'Scratchpad',
-      ...(mentionContent !== undefined ? { content: mentionContent } : {}),
-      allowed_mentions: allowedMentions,
-      embeds: [embed],
+      hasComponents: Boolean(filesComponents),
+      payload: {
+        username: 'Scratchpad',
+        ...(mentionContent !== undefined ? { content: mentionContent } : {}),
+        allowed_mentions: allowedMentions,
+        embeds: [embed],
+        ...(filesComponents ? { components: filesComponents } : {}),
+      },
     };
   }
 
@@ -442,21 +475,25 @@ function buildDiscordPayload(params: {
   }
 
   return {
-    username: 'Scratchpad',
-    ...(mentionContent !== undefined ? { content: mentionContent } : {}),
-    allowed_mentions: allowedMentions,
-    embeds: [
-      {
-        title: bulkTitle,
-        ...(spendingUrl && hasAnyPaidItem ? { url: spendingUrl } : {}),
-        description: itemBlocks.join('\n').slice(0, 4000),
-        color: 0xdc2626,
-        footer: {
-          text: `Requested by ${requesterDisplay}`,
+    hasComponents: Boolean(filesComponents),
+    payload: {
+      username: 'Scratchpad',
+      ...(mentionContent !== undefined ? { content: mentionContent } : {}),
+      allowed_mentions: allowedMentions,
+      embeds: [
+        {
+          title: bulkTitle,
+          ...(spendingUrl && hasAnyPaidItem ? { url: spendingUrl } : {}),
+          description: itemBlocks.join('\n').slice(0, 4000),
+          color: 0xdc2626,
+          footer: {
+            text: `Requested by ${requesterDisplay}`,
+          },
+          timestamp,
         },
-        timestamp,
-      },
-    ],
+      ],
+      ...(filesComponents ? { components: filesComponents } : {}),
+    },
   };
 }
 
@@ -749,7 +786,7 @@ async function startServer() {
         ? clampNonNegativeInt(body.filesCount, 500)
         : 0;
 
-      const discordPayload = buildDiscordPayload({
+      const primaryResult = buildDiscordPayload({
         projectName,
         requestKind,
         items,
@@ -759,15 +796,44 @@ async function startServer() {
         spendingUrl,
         filesUrl,
         filesCount,
+        includeFilesButton: true,
       });
 
+      const targetWebhookUrl = (() => {
+        if (!primaryResult.hasComponents) return webhookUrl;
+        const parsed = new URL(webhookUrl);
+        parsed.searchParams.set('with_components', 'true');
+        return parsed.toString();
+      })();
+
       try {
-        const discordRes = await fetch(webhookUrl, {
+        let discordRes = await fetch(targetWebhookUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(discordPayload),
+          body: JSON.stringify(primaryResult.payload),
           signal: AbortSignal.timeout(10000),
         });
+
+        if (!discordRes.ok && primaryResult.hasComponents && discordRes.status === 400) {
+          const fallbackResult = buildDiscordPayload({
+            projectName,
+            requestKind,
+            items,
+            requesterDisplay,
+            pingRoleId: resolvedPingRoleId,
+            includePing,
+            spendingUrl,
+            filesUrl,
+            filesCount,
+            includeFilesButton: false,
+          });
+          discordRes = await fetch(webhookUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(fallbackResult.payload),
+            signal: AbortSignal.timeout(10000),
+          });
+        }
 
         if (!discordRes.ok) {
           res.status(502).json({

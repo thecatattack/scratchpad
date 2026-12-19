@@ -60,10 +60,10 @@ const AppShell: React.FC = () => {
     : route.mode;
 
   return (
-    <div className="min-h-screen flex flex-col bg-zinc-50 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100">
+    <div className="min-h-screen flex flex-col overflow-x-hidden bg-zinc-50 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100">
       <TopBar currentMode={activeMode} onNavigate={navigate} />
 
-      <div className="flex-1">
+      <div className="flex-1 min-w-0">
         {isGateOpen ? (
           <TeamGate
             onUnlocked={() => {

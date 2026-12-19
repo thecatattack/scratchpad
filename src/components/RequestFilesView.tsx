@@ -370,10 +370,10 @@ export const RequestFilesView: React.FC<RequestFilesViewProps> = ({
     : null;
 
   return (
-    <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-5">
+    <div className="max-w-5xl mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-4 sm:space-y-5">
       {/* Header & Actions Card */}
-      <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] p-4 sm:p-5 space-y-3.5 sm:space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -398,7 +398,7 @@ export const RequestFilesView: React.FC<RequestFilesViewProps> = ({
             type="button"
             disabled={downloadingAll || flattenedRows.length === 0}
             onClick={handleDownloadAll}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-semibold shadow-sm"
+            className="inline-flex items-center justify-center gap-2 w-full sm:w-auto px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-semibold shadow-sm"
           >
             {downloadingAll ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -413,31 +413,29 @@ export const RequestFilesView: React.FC<RequestFilesViewProps> = ({
           </button>
         </div>
 
-        <div className="flex flex-wrap items-start justify-between gap-4 pt-2 border-t border-zinc-200 dark:border-zinc-800">
-          <div className="space-y-1">
-            <h1 className="text-xl font-bold tracking-tight text-zinc-900 dark:text-white">
+        <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-3 pt-3 border-t border-zinc-200 dark:border-zinc-800">
+          <div className="space-y-1.5 min-w-0">
+            <h1 className="text-lg sm:text-xl font-bold tracking-tight text-zinc-900 dark:text-white">
               {formatRequestKindLabel(bundle.requestKind)}
             </h1>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-500 dark:text-zinc-400">
               <span>
                 Project:{' '}
                 <strong className="text-zinc-900 dark:text-zinc-100">
                   {liveProject?.name || bundle.projectName}
                 </strong>
               </span>
-              <span>·</span>
               <span>
-                Requested by{' '}
+                By{' '}
                 <strong className="text-zinc-900 dark:text-zinc-100">
                   {bundle.createdByName || 'Team Member'}
                 </strong>
               </span>
-              <span>·</span>
               <span>{formatTimestamp(bundle.createdAt)}</span>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 text-xs font-mono-tabular">
+          <div className="flex flex-wrap items-center gap-2 text-xs font-mono-tabular shrink-0">
             <div className="px-3 py-1.5 rounded-lg bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
               <span className="text-zinc-500">Parts: </span>
               <strong className="text-zinc-900 dark:text-white">
@@ -463,7 +461,7 @@ export const RequestFilesView: React.FC<RequestFilesViewProps> = ({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search files by filename, part name, part number, or manufacturer..."
+            placeholder="Search by filename, part name, part #, or manufacturer..."
             className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-sm placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600"
           />
         </div>
@@ -485,57 +483,57 @@ export const RequestFilesView: React.FC<RequestFilesViewProps> = ({
             return (
               <div
                 key={row.rowKey}
-                className="p-4 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] flex flex-wrap items-center justify-between gap-4 hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors"
+                className="p-3.5 sm:p-4 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3.5 sm:gap-4 hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors"
               >
-                <div className="flex items-start gap-3.5 min-w-0 flex-1">
-                  <div className="w-11 h-11 rounded-xl bg-red-500/10 border border-red-500/20 flex flex-col items-center justify-center shrink-0">
+                <div className="flex items-start gap-3 min-w-0 flex-1">
+                  <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-red-500/10 border border-red-500/20 flex flex-col items-center justify-center shrink-0 mt-0.5 sm:mt-0">
                     <FileCode2 className="w-4 h-4 text-red-500" />
                     <span className="text-[9px] font-bold tracking-wider text-red-600 dark:text-red-400">
                       {extBadge}
                     </span>
                   </div>
 
-                  <div className="min-w-0 space-y-1 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-sm font-bold text-zinc-900 dark:text-white break-all">
+                  <div className="min-w-0 flex-1 space-y-1.5 sm:space-y-1">
+                    <div className="flex items-start justify-between sm:justify-start gap-2">
+                      <span className="font-mono text-xs sm:text-sm font-bold text-zinc-900 dark:text-white [overflow-wrap:anywhere] leading-snug">
                         {row.file.downloadName}
                       </span>
-                      <span className="text-[11px] font-mono-tabular text-zinc-500 shrink-0">
+                      <span className="text-[11px] font-mono-tabular text-zinc-500 shrink-0 pt-0.5">
                         {formatFileSize(row.file.size)}
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-zinc-500 dark:text-zinc-400">
-                      <span className="font-mono-tabular font-semibold text-red-600 dark:text-red-400">
-                        {row.item.partNumber}
-                      </span>
-                      <span>·</span>
-                      <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-zinc-500 dark:text-zinc-400">
+                      {row.item.partNumber ? (
+                        <span className="px-1.5 py-0.5 rounded bg-red-500/10 font-mono-tabular text-[11px] font-semibold text-red-600 dark:text-red-400">
+                          {row.item.partNumber}
+                        </span>
+                      ) : null}
+                      <span className="font-semibold text-zinc-800 dark:text-zinc-200 break-words">
                         {row.item.partName}
                       </span>
-                      <span>·</span>
-                      <span className="font-mono-tabular">
-                        Order QTY: <strong>{row.item.totalOrderQty}</strong>
+                      <span className="font-mono-tabular whitespace-nowrap">
+                        QTY: <strong className="text-zinc-800 dark:text-zinc-200">{row.item.totalOrderQty}</strong>
                       </span>
                       {row.item.vendorOrManufacturer ? (
-                        <>
-                          <span>·</span>
-                          <span>{row.item.vendorOrManufacturer}</span>
-                        </>
-                      ) : null}
-                      {isRenamed ? (
-                        <>
-                          <span>·</span>
-                          <span className="text-[11px] text-zinc-400">
-                            Original: {row.file.originalName}
-                          </span>
-                        </>
+                        <span className="truncate max-w-full sm:max-w-[220px]">
+                          {row.item.vendorOrManufacturer}
+                        </span>
                       ) : null}
                     </div>
+
+                    {isRenamed ? (
+                      <div
+                        title={row.file.originalName}
+                        className="text-[11px] text-zinc-400 truncate"
+                      >
+                        Original: {row.file.originalName}
+                      </div>
+                    ) : null}
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center sm:shrink-0">
                   <button
                     type="button"
                     onClick={() =>
@@ -544,9 +542,9 @@ export const RequestFilesView: React.FC<RequestFilesViewProps> = ({
                         livePart: row.livePart,
                       })
                     }
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 hover:border-red-500 text-xs font-semibold text-zinc-800 dark:text-zinc-200"
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 hover:border-red-500 text-xs font-semibold text-zinc-800 dark:text-zinc-200 whitespace-nowrap"
                   >
-                    <Info className="w-3.5 h-3.5 text-red-500" />
+                    <Info className="w-3.5 h-3.5 text-red-500 shrink-0" />
                     <span>Part Details</span>
                   </button>
 
@@ -554,12 +552,12 @@ export const RequestFilesView: React.FC<RequestFilesViewProps> = ({
                     type="button"
                     disabled={isBusy || downloadingAll}
                     onClick={() => handleDownloadSingle(row)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-semibold"
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap"
                   >
                     {isBusy ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                     ) : (
-                      <Download className="w-3.5 h-3.5" />
+                      <Download className="w-3.5 h-3.5 shrink-0" />
                     )}
                     <span>{isBusy ? 'Downloading...' : 'Download'}</span>
                   </button>
@@ -780,11 +778,11 @@ export const RequestFilesView: React.FC<RequestFilesViewProps> = ({
                     key={`${file.storagePath || file.downloadName}-${idx}`}
                     className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B]"
                   >
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <div className="font-mono font-semibold text-zinc-900 dark:text-white truncate">
                         {file.downloadName}
                       </div>
-                      <div className="text-[11px] text-zinc-500">
+                      <div className="text-[11px] text-zinc-500 truncate">
                         {formatFileSize(file.size)}
                         {file.downloadName !== file.originalName
                           ? ` · Original: ${file.originalName}`
@@ -821,7 +819,7 @@ export const RequestFilesView: React.FC<RequestFilesViewProps> = ({
                       key={`${pdf.storagePath || pdf.url}-${idx}`}
                       className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B]"
                     >
-                      <span className="inline-flex items-center gap-2 min-w-0">
+                      <span className="inline-flex items-center gap-2 min-w-0 flex-1">
                         <FileText className="w-3.5 h-3.5 text-red-500 shrink-0" />
                         <span className="truncate font-medium">{pdf.name}</span>
                       </span>

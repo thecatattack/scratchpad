@@ -46,7 +46,7 @@ export const TopBar: React.FC<TopBarProps> = ({ currentMode, onNavigate }) => {
   return (
     <>
       <header className="sticky top-0 z-40 border-b border-zinc-200 dark:border-zinc-800 bg-white/95 dark:bg-[#09090B]/95 backdrop-blur-sm">
-      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4 sm:gap-8">
+      <div className="max-w-[1440px] mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-2 sm:gap-8">
         {/* Zone 1: Single-line Brand Wordmark */}
         <a
           href="#/modes"
@@ -54,9 +54,9 @@ export const TopBar: React.FC<TopBarProps> = ({ currentMode, onNavigate }) => {
             e.preventDefault();
             onNavigate(teamUnlocked ? 'modes' : 'gate');
           }}
-          className="flex items-center gap-2.5 text-xl font-bold tracking-tight text-zinc-900 dark:text-white whitespace-nowrap shrink-0 font-display"
+          className="flex items-center gap-2 sm:gap-2.5 text-lg sm:text-xl font-bold tracking-tight text-zinc-900 dark:text-white whitespace-nowrap shrink-0 font-display"
         >
-          <ScratchpadLogo className="w-8 h-8 shrink-0" />
+          <ScratchpadLogo className="w-7 h-7 sm:w-8 sm:h-8 shrink-0" />
           <span>Scratchpad</span>
         </a>
 
@@ -96,7 +96,7 @@ export const TopBar: React.FC<TopBarProps> = ({ currentMode, onNavigate }) => {
         )}
 
         {/* Zone 3: Theme Toggle + Switch Modes + Account Info + Sign Out */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
           <button
             type="button"
             onClick={toggleDarkMode}
@@ -111,22 +111,25 @@ export const TopBar: React.FC<TopBarProps> = ({ currentMode, onNavigate }) => {
             <button
               type="button"
               onClick={() => onNavigate('modes')}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg bg-red-600 hover:bg-red-500 text-white transition-all active:scale-[0.98] whitespace-nowrap shrink-0"
+              aria-label="Switch Mode"
+              title="Switch Mode"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-semibold rounded-lg bg-red-600 hover:bg-red-500 text-white transition-all active:scale-[0.98] whitespace-nowrap shrink-0"
             >
               <ArrowLeftRight className="w-3.5 h-3.5" />
-              <span>Switch Mode</span>
+              <span className="sm:hidden">Modes</span>
+              <span className="hidden sm:inline">Switch Mode</span>
             </button>
           ) : null}
 
           {user ? (
-            <div className="flex items-center gap-2 pl-1 sm:pl-2 border-l border-zinc-200 dark:border-zinc-800">
+            <div className="flex items-center gap-1.5 sm:gap-2 pl-1.5 sm:pl-2 border-l border-zinc-200 dark:border-zinc-800">
               {teamUnlocked && user.emailVerified ? (
                 <button
                   type="button"
                   onClick={() => setProfileOpen(true)}
                   aria-label="Open profile, defaults, and activity log"
                   title={`${userTitle} — Profile, Defaults & Activity Log`}
-                  className="flex items-center gap-2 px-2 py-1 rounded-lg bg-zinc-100/80 dark:bg-[#131317] border border-zinc-200 dark:border-zinc-800 hover:border-red-500/70 transition-colors min-w-0 cursor-pointer active:scale-[0.98]"
+                  className="flex items-center gap-2 px-1.5 sm:px-2 py-1 rounded-lg bg-zinc-100/80 dark:bg-[#131317] border border-zinc-200 dark:border-zinc-800 hover:border-red-500/70 transition-colors min-w-0 cursor-pointer active:scale-[0.98]"
                 >
                   {user.photoURL && !avatarFailed ? (
                     <img
@@ -145,14 +148,14 @@ export const TopBar: React.FC<TopBarProps> = ({ currentMode, onNavigate }) => {
                       )}
                     </span>
                   )}
-                  <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-100 truncate max-w-[110px] sm:max-w-[160px]">
+                  <span className="hidden sm:inline text-xs font-semibold text-zinc-800 dark:text-zinc-100 truncate max-w-[140px] md:max-w-[160px]">
                     {userName}
                   </span>
                 </button>
               ) : (
                 <div
                   title={userTitle}
-                  className="flex items-center gap-2 px-2 py-1 rounded-lg bg-zinc-100/80 dark:bg-[#131317] border border-zinc-200 dark:border-zinc-800 min-w-0"
+                  className="flex items-center gap-2 px-1.5 sm:px-2 py-1 rounded-lg bg-zinc-100/80 dark:bg-[#131317] border border-zinc-200 dark:border-zinc-800 min-w-0"
                 >
                   <span className="w-6 h-6 rounded-full bg-red-600/15 text-red-600 dark:text-red-400 border border-red-500/30 flex items-center justify-center text-[11px] font-bold shrink-0">
                     {user.displayName ? (
@@ -161,7 +164,7 @@ export const TopBar: React.FC<TopBarProps> = ({ currentMode, onNavigate }) => {
                       <UserIcon className="w-3.5 h-3.5" />
                     )}
                   </span>
-                  <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-100 truncate max-w-[110px] sm:max-w-[160px]">
+                  <span className="hidden sm:inline text-xs font-semibold text-zinc-800 dark:text-zinc-100 truncate max-w-[140px] md:max-w-[160px]">
                     {userName}
                   </span>
                 </div>
