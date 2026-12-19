@@ -7,17 +7,14 @@ import React, {
   useState,
 } from 'react';
 import {
-  AdminPasswordVault,
   CatalogLists,
   DEFAULT_CATALOG_LISTS,
   DEFAULT_MACHINES,
-  DEFAULT_MODE_PASSKEYS,
   DEFAULT_USER_PREFERENCES,
   DEFAULT_WEBHOOK_SETTINGS,
   MAIN_BOM_SUBASSEMBLY_ID,
   MAX_FILE_SIZE_BYTES,
   MAX_TOTAL_STORAGE_BYTES,
-  ModePasskeys,
   Part,
   Project,
   StorageUsage,
@@ -52,17 +49,10 @@ import {
 } from '../supabase';
 import { getPartDrawingPdfs } from '../utils/bomAggregator';
 import {
-  createAdminVault,
-  decryptWithVaultPrivateKey,
-  encryptWithVaultPublicKey,
-  hashPassword,
-  isHashedSecret,
-  isValidAdminVault,
-  normalizeSecretToHash,
-  rewrapAdminVaultPrivateKey,
-  unwrapAdminVaultPrivateKey,
-  verifySecret,
-} from '../utils/passkeyCrypto';
+  backendFetch,
+  clearInMemoryPasskeyToken,
+  setInMemoryPasskeyToken,
+} from '../utils/backendApi';
 import { sanitizeWebhookSettings } from '../utils/discordWebhook';
 
 export interface ToastMessage {
@@ -122,6 +112,13 @@ interface AppContextValue {
   teamUnlocked: boolean;
   adminUnlocked: boolean;
   spendingUnlocked: boolean;
+  passkeysLoading: boolean;
+  passkeysNeedBootstrap: boolean;
+  passkeyScopeStatus: {
+    teamConfigured: boolean;
+    spendingConfigured: boolean;
+    adminConfigured: boolean;
+  };
   unlockedProjectIds: Record<string, boolean>;
   darkMode: boolean;
   projects: Project[];
@@ -129,15 +126,6 @@ interface AppContextValue {
   machines: string[];
   catalogLists: CatalogLists;
   webhookSettings: WebhookSettings;
-  modePasskeys: ModePasskeys;
-  adminVault: AdminPasswordVault | null;
-  adminVaultUnlocked: boolean;
-  revealedModePasswords: {
-    teamPasskey?: string;
-    spendingPasskey?: string;
-    adminPasskey?: string;
-  };
-  revealedProjectPasswords: Record<string, string>;
   storageUsage: StorageUsage | null;
   userPreferences: UserPreferences;
   preferencesLoading: boolean;
@@ -157,9 +145,13 @@ interface AppContextValue {
   sendPasswordReset: (email: string) => Promise<void>;
   updatePassword: (newPassword: string) => Promise<void>;
   signOutUser: (options?: { keepTeamUnlocked?: boolean }) => Promise<void>;
+  bootstrapModePasskeys: (input: {
+    teamPasskey: string;
+    spendingPasskey: string;
+    adminPasskey: string;
+  }) => Promise<void>;
   unlockTeam: (passkey: string) => Promise<boolean>;
   unlockAdmin: (passkey: string) => Promise<boolean>;
-  unlockAdminVault: (passkey: string) => Promise<boolean>;
   unlockSpending: (passkey: string) => Promise<boolean>;
   unlockProjectEditor: (projectId: string, password: string) => Promise<boolean>;
   toggleDarkMode: () => void;
@@ -212,14 +204,13 @@ interface AppContextValue {
       mainBomNumber?: string;
       mainBomDescription?: string;
       editorPassword?: string;
-      editorPasswordHash?: string;
       coverImageFile?: File | null;
       removeCoverImage?: boolean;
       coverImageUrlOverride?: string;
       preserveStorage?: boolean;
       silent?: boolean;
     }
-  ) => Promise<{ coverImageUrl: string; editorPasswordHash: string }>;
+  ) => Promise<{ coverImageUrl: string }>;
   updateMainBomMeta: (
     projectId: string,
     input: {
@@ -322,30 +313,11 @@ interface AppContextValue {
     nextWebhook: WebhookSettings,
     options?: { silent?: boolean }
   ) => Promise<void>;
-  saveModePasskeys: (
-    nextPasskeys: {
-      teamPasskey?: string;
-      spendingPasskey?: string;
-      adminPasskey?: string;
-      hashesOverride?: ModePasskeys;
-      vaultOverride?: AdminPasswordVault | null;
-    },
-    options?: { silent?: boolean }
-  ) => Promise<{
-    prevHashes: ModePasskeys;
-    nextHashes: ModePasskeys;
-    prevVault: AdminPasswordVault | null;
-    nextVault: AdminPasswordVault | null;
-  }>;
   updateProjectPassword: (
     projectId: string,
-    nextPasswordOrHash: string,
-    options?: {
-      silent?: boolean;
-      isPreHashed?: boolean;
-      vaultCipherOverride?: string;
-    }
-  ) => Promise<string>;
+    nextPassword: string,
+    options?: { silent?: boolean }
+  ) => Promise<void>;
   recalculateStorageUsage: () => Promise<void>;
 }
 
@@ -574,15 +546,42 @@ const LEGACY_PART_DEFAULT_FIELDS: Record<string, unknown> = {
   machinesUsed: [],
 };
 
-async function mapProjectRow(row: Record<string, unknown>): Promise<Project> {
+const PROJECT_PUBLIC_COLUMNS =
+  'id, team_code, name, description, main_bom_name, main_bom_number, main_bom_description, main_bom_drawing_pdfs, cover_image_url, created_by, created_at, updated_at';
+
+async function hashProjectPasswordOnServer(password: string): Promise<string> {
+  const { data: sessionData } = await supabase.auth.getSession();
+  const accessToken = sessionData.session?.access_token;
+  if (!accessToken) {
+    throw new Error('Must be signed in.');
+  }
+  const res = await backendFetch('/api/projects/hash-password', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({ password }),
+  });
+  const body = (await res.json().catch(() => null)) as {
+    ok?: boolean;
+    hash?: string;
+    error?: string;
+  } | null;
+  if (!res.ok || !body?.ok || !body.hash) {
+    throw new Error(
+      body?.error || 'Could not secure project editor password on server.'
+    );
+  }
+  return body.hash;
+}
+
+function mapProjectRow(row: Record<string, unknown>): Project {
   const rawPdfs = Array.isArray(row.main_bom_drawing_pdfs)
     ? row.main_bom_drawing_pdfs
         .map((f) => sanitizeStoredFileRefInternal(f, true))
         .filter((f): f is StoredFileRef => f !== null)
     : [];
-  const editorPasswordHash = await normalizeSecretToHash(
-    String(row.editor_password || '')
-  );
   return {
     id: String(row.id || ''),
     teamCode: 'FRC451',
@@ -593,7 +592,6 @@ async function mapProjectRow(row: Record<string, unknown>): Promise<Project> {
     mainBomDescription: String(row.main_bom_description || ''),
     mainBomDrawingPdfs: rawPdfs,
     coverImageUrl: String(row.cover_image_url || ''),
-    editorPasswordHash,
     createdBy: String(row.created_by || ''),
     createdAt: row.created_at ?? null,
     updatedAt: row.updated_at ?? null,
@@ -771,30 +769,6 @@ function mapUserActivityRow(row: Record<string, unknown>): UserActivityEntry {
   };
 }
 
-function safeSessionGet(key: string): string | null {
-  try {
-    return sessionStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function safeSessionSet(key: string, value: string): void {
-  try {
-    sessionStorage.setItem(key, value);
-  } catch {
-    // Ignore storage restriction errors
-  }
-}
-
-function safeSessionRemove(key: string): void {
-  try {
-    sessionStorage.removeItem(key);
-  } catch {
-    // Ignore storage restriction errors
-  }
-}
-
 function safeLocalGet(key: string): string | null {
   try {
     return localStorage.getItem(key);
@@ -926,25 +900,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const [user, setUser] = useState<AppUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
 
-  const [teamUnlocked, setTeamUnlocked] = useState<boolean>(
-    () => safeSessionGet('ca451_team_unlocked') === 'true'
-  );
-  const [adminUnlocked, setAdminUnlocked] = useState<boolean>(
-    () => safeSessionGet('ca451_admin_unlocked') === 'true'
-  );
-  const [spendingUnlocked, setSpendingUnlocked] = useState<boolean>(
-    () => safeSessionGet('ca451_spending_unlocked') === 'true'
-  );
+  const [teamUnlocked, setTeamUnlocked] = useState<boolean>(false);
+  const [adminUnlocked, setAdminUnlocked] = useState<boolean>(false);
+  const [spendingUnlocked, setSpendingUnlocked] = useState<boolean>(false);
+  const [passkeysLoading, setPasskeysLoading] = useState<boolean>(true);
+  const [passkeysNeedBootstrap, setPasskeysNeedBootstrap] =
+    useState<boolean>(false);
+  const [passkeyScopeStatus, setPasskeyScopeStatus] = useState<{
+    teamConfigured: boolean;
+    spendingConfigured: boolean;
+    adminConfigured: boolean;
+  }>({
+    teamConfigured: true,
+    spendingConfigured: true,
+    adminConfigured: true,
+  });
   const [unlockedProjectIds, setUnlockedProjectIds] = useState<
     Record<string, boolean>
-  >(() => {
-    try {
-      const raw = safeSessionGet('ca451_unlocked_projects');
-      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
-    } catch {
-      return {};
-    }
-  });
+  >({});
 
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     const saved = safeLocalGet('ca451_theme');
@@ -960,24 +933,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const [webhookSettings, setWebhookSettings] = useState<WebhookSettings>(
     DEFAULT_WEBHOOK_SETTINGS
   );
-  const [modePasskeys, setModePasskeys] = useState<ModePasskeys>(
-    DEFAULT_MODE_PASSKEYS
-  );
-  const [adminVault, setAdminVault] = useState<AdminPasswordVault | null>(null);
-  const adminVaultRef = useRef<AdminPasswordVault | null>(null);
-  adminVaultRef.current = adminVault;
-  const adminVaultPrivateKeyRef = useRef<CryptoKey | null>(null);
-  const lastTeamPasskeyRef = useRef<string>('');
-  const verifiedTeamHashRef = useRef<string>('');
-  const [adminVaultUnlocked, setAdminVaultUnlocked] = useState(false);
-  const [revealedModePasswords, setRevealedModePasswords] = useState<{
-    teamPasskey?: string;
-    spendingPasskey?: string;
-    adminPasskey?: string;
-  }>({});
-  const [revealedProjectPasswords, setRevealedProjectPasswords] = useState<
-    Record<string, string>
-  >({});
   const [storageUsage, setStorageUsage] = useState<StorageUsage | null>(null);
   const [userPreferences, setUserPreferences] = useState<UserPreferences>(() => {
     const saved = safeLocalGet('ca451_theme');
@@ -1580,11 +1535,68 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, [authReady, user]);
 
+  const refreshPasskeyStatus = useCallback(async () => {
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const accessToken = sessionData.session?.access_token;
+      const res = await backendFetch('/api/passkeys/status', {
+        method: 'GET',
+        headers: accessToken
+          ? { Authorization: `Bearer ${accessToken}` }
+          : undefined,
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        needsBootstrap?: boolean;
+        teamConfigured?: boolean;
+        spendingConfigured?: boolean;
+        adminConfigured?: boolean;
+        unlocked?: {
+          team?: boolean;
+          spending?: boolean;
+          admin?: boolean;
+        };
+      } | null;
+      if (res.ok && data?.ok) {
+        setPasskeysNeedBootstrap(Boolean(data.needsBootstrap));
+        setPasskeyScopeStatus({
+          teamConfigured: Boolean(data.teamConfigured),
+          spendingConfigured: Boolean(data.spendingConfigured),
+          adminConfigured: Boolean(data.adminConfigured),
+        });
+        setTeamUnlocked(Boolean(data.unlocked?.team));
+        setSpendingUnlocked(Boolean(data.unlocked?.spending));
+        setAdminUnlocked(Boolean(data.unlocked?.admin));
+      }
+    } catch {
+      // Leave current lock state closed on network error
+    } finally {
+      setPasskeysLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!authReady) return;
+    void refreshPasskeyStatus();
+  }, [authReady, user?.uid, refreshPasskeyStatus]);
+
+  // Clear legacy sessionStorage keys left over from older versions
+  useEffect(() => {
+    try {
+      sessionStorage.removeItem('ca451_team_unlocked');
+      sessionStorage.removeItem('ca451_admin_unlocked');
+      sessionStorage.removeItem('ca451_spending_unlocked');
+      sessionStorage.removeItem('ca451_unlocked_projects');
+    } catch {
+      // Ignore storage access restrictions
+    }
+  }, []);
+
   const loadProjects = useCallback(async () => {
     if (!user || !user.emailVerified) return;
     const { data, error } = await supabase
       .from('projects')
-      .select('*')
+      .select(PROJECT_PUBLIC_COLUMNS)
       .eq('team_code', 'FRC451')
       .order('name', { ascending: true });
 
@@ -1611,88 +1623,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       return;
     }
 
-    const list = await Promise.all(
-      (data || []).map((row) => mapProjectRow(row as Record<string, unknown>))
+    const list = (data || []).map((row) =>
+      mapProjectRow(row as Record<string, unknown>)
     );
     list.sort((a, b) => a.name.localeCompare(b.name));
     setProjects(list);
     setProjectsLoading(false);
   }, [user, pushToast]);
 
-  const decryptVaultEntries = useCallback(
-    async (vault: AdminPasswordVault | null, privKey: CryptoKey | null) => {
-      if (!vault || !privKey) {
-        setRevealedModePasswords({});
-        setRevealedProjectPasswords({});
-        return;
-      }
-      const [teamPasskey, spendingPasskey, adminPasskey] = await Promise.all([
-        vault.modeSecrets?.teamPasskey
-          ? decryptWithVaultPrivateKey(privKey, vault.modeSecrets.teamPasskey)
-          : Promise.resolve(''),
-        vault.modeSecrets?.spendingPasskey
-          ? decryptWithVaultPrivateKey(privKey, vault.modeSecrets.spendingPasskey)
-          : Promise.resolve(''),
-        vault.modeSecrets?.adminPasskey
-          ? decryptWithVaultPrivateKey(privKey, vault.modeSecrets.adminPasskey)
-          : Promise.resolve(''),
-      ]);
-      const nextModes: {
-        teamPasskey?: string;
-        spendingPasskey?: string;
-        adminPasskey?: string;
-      } = {};
-      if (teamPasskey) nextModes.teamPasskey = teamPasskey;
-      if (spendingPasskey) nextModes.spendingPasskey = spendingPasskey;
-      if (adminPasskey) nextModes.adminPasskey = adminPasskey;
-      setRevealedModePasswords(nextModes);
-
-      const projEntries = Object.entries(vault.projectSecrets || {});
-      const decryptedProjEntries = await Promise.all(
-        projEntries.map(async ([pid, cipher]) => {
-          const plain = cipher
-            ? await decryptWithVaultPrivateKey(privKey, cipher)
-            : '';
-          return [pid, plain] as const;
-        })
-      );
-      const nextProjects: Record<string, string> = {};
-      for (const [pid, plain] of decryptedProjEntries) {
-        if (plain) nextProjects[pid] = plain;
-      }
-      setRevealedProjectPasswords(nextProjects);
-    },
-    []
-  );
-
-  const persistAdminVault = useCallback(
-    async (nextVault: AdminPasswordVault) => {
-      if (!user) return;
-      adminVaultRef.current = nextVault;
-      setAdminVault(nextVault);
-      const { error } = await supabase.from('settings').upsert({
-        id: 'admin_vault',
-        team_code: 'FRC451',
-        data: nextVault,
-        updated_by: user.uid,
-        updated_at: nowIso(),
-      });
-      if (error && !isMissingSchemaError(error)) {
-        console.warn('Could not persist admin vault:', error.message);
-      }
-      if (adminVaultPrivateKeyRef.current) {
-        await decryptVaultEntries(nextVault, adminVaultPrivateKeyRef.current);
-      }
-    },
-    [user, decryptVaultEntries]
-  );
-
   const loadSettings = useCallback(async () => {
     if (!user || !user.emailVerified) return;
     const { data, error } = await supabase
       .from('settings')
       .select('*')
-      .in('id', ['machines', 'catalog', 'passkeys', 'admin_vault', 'webhook']);
+      .in('id', ['machines', 'catalog', 'webhook']);
 
     if (error) {
       if (!isMissingSchemaError(error)) {
@@ -1771,107 +1715,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         });
     }
 
-    const passkeysData = byId.get('passkeys') as
-      | (Partial<ModePasskeys> & {
-          teamPasskey?: string;
-          spendingPasskey?: string;
-          adminPasskey?: string;
-        })
-      | undefined;
-    if (passkeysData) {
-      const rawTeam =
-        typeof passkeysData.teamPasskeyHash === 'string' &&
-        passkeysData.teamPasskeyHash.trim()
-          ? passkeysData.teamPasskeyHash
-          : typeof passkeysData.teamPasskey === 'string' &&
-            passkeysData.teamPasskey.trim()
-          ? passkeysData.teamPasskey
-          : DEFAULT_MODE_PASSKEYS.teamPasskeyHash;
-      const rawSpending =
-        typeof passkeysData.spendingPasskeyHash === 'string' &&
-        passkeysData.spendingPasskeyHash.trim()
-          ? passkeysData.spendingPasskeyHash
-          : typeof passkeysData.spendingPasskey === 'string' &&
-            passkeysData.spendingPasskey.trim()
-          ? passkeysData.spendingPasskey
-          : DEFAULT_MODE_PASSKEYS.spendingPasskeyHash;
-      const rawAdmin =
-        typeof passkeysData.adminPasskeyHash === 'string' &&
-        passkeysData.adminPasskeyHash.trim()
-          ? passkeysData.adminPasskeyHash
-          : typeof passkeysData.adminPasskey === 'string' &&
-            passkeysData.adminPasskey.trim()
-          ? passkeysData.adminPasskey
-          : DEFAULT_MODE_PASSKEYS.adminPasskeyHash;
-
-      const [teamPasskeyHash, spendingPasskeyHash, adminPasskeyHash] =
-        await Promise.all([
-          normalizeSecretToHash(rawTeam),
-          normalizeSecretToHash(rawSpending),
-          normalizeSecretToHash(rawAdmin),
-        ]);
-
-      setModePasskeys({
-        teamPasskeyHash,
-        spendingPasskeyHash,
-        adminPasskeyHash,
-      });
-
-      if (
-        safeSessionGet('ca451_team_unlocked') === 'true' &&
-        verifiedTeamHashRef.current &&
-        verifiedTeamHashRef.current !== teamPasskeyHash
-      ) {
-        const stillMatches = lastTeamPasskeyRef.current
-          ? await verifySecret(lastTeamPasskeyRef.current, teamPasskeyHash)
-          : false;
-        if (!stillMatches) {
-          safeSessionRemove('ca451_team_unlocked');
-          setTeamUnlocked(false);
-          lastTeamPasskeyRef.current = '';
-          verifiedTeamHashRef.current = '';
-          pushToast(
-            'info',
-            'The team passkey has been updated. Please enter the current team passkey.'
-          );
-        } else {
-          verifiedTeamHashRef.current = teamPasskeyHash;
-        }
-      }
-    } else {
-      void supabase
-        .from('settings')
-        .upsert(
-          {
-            id: 'passkeys',
-            team_code: 'FRC451',
-            data: DEFAULT_MODE_PASSKEYS,
-            updated_by: user.uid,
-            updated_at: nowIso(),
-          },
-          { onConflict: 'id', ignoreDuplicates: true }
-        )
-        .then(({ error: seedErr }) => {
-          if (seedErr && !isMissingSchemaError(seedErr)) {
-            console.warn('Could not seed default passkeys:', seedErr.message);
-          }
-        });
-    }
-
-    const rawVault = byId.get('admin_vault');
-    if (isValidAdminVault(rawVault)) {
-      const normalizedVault: AdminPasswordVault = {
-        ...rawVault,
-        modeSecrets: rawVault.modeSecrets || {},
-        projectSecrets: rawVault.projectSecrets || {},
-      };
-      adminVaultRef.current = normalizedVault;
-      setAdminVault(normalizedVault);
-      if (adminVaultPrivateKeyRef.current) {
-        await decryptVaultEntries(normalizedVault, adminVaultPrivateKeyRef.current);
-      }
-    }
-
     const webhookData = byId.get('webhook');
     if (webhookData) {
       setWebhookSettings(sanitizeWebhookSettings(webhookData));
@@ -1894,7 +1737,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           }
         });
     }
-  }, [user, decryptVaultEntries, pushToast]);
+  }, [user]);
 
   const loadStorageUsage = useCallback(async () => {
     if (!user || !user.emailVerified) return;
@@ -2063,24 +1906,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const signOutUser = useCallback(
     async (options?: { keepTeamUnlocked?: boolean }) => {
       await supabase.auth.signOut();
-      if (!options?.keepTeamUnlocked) {
-        safeSessionRemove('ca451_team_unlocked');
-        setTeamUnlocked(false);
-        lastTeamPasskeyRef.current = '';
-        verifiedTeamHashRef.current = '';
+      const keepTeam = Boolean(options?.keepTeamUnlocked);
+      try {
+        const res = await backendFetch('/api/passkeys/logout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ keepTeamUnlocked: keepTeam }),
+        });
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          token?: string;
+          unlocked?: { team?: boolean };
+        } | null;
+        if (keepTeam && data?.token) {
+          setInMemoryPasskeyToken(data.token);
+        } else {
+          clearInMemoryPasskeyToken();
+        }
+      } catch {
+        clearInMemoryPasskeyToken();
       }
-      safeSessionRemove('ca451_admin_unlocked');
-      safeSessionRemove('ca451_spending_unlocked');
-      safeSessionRemove('ca451_unlocked_projects');
+      if (!keepTeam) {
+        setTeamUnlocked(false);
+      }
       setAdminUnlocked(false);
       setSpendingUnlocked(false);
       setUnlockedProjectIds({});
-      adminVaultPrivateKeyRef.current = null;
-      adminVaultRef.current = null;
-      setAdminVault(null);
-      setAdminVaultUnlocked(false);
-      setRevealedModePasswords({});
-      setRevealedProjectPasswords({});
       const cleared = emptyStacks();
       undoStacksRef.current = cleared;
       setUndoStacks(cleared);
@@ -2088,159 +1939,146 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     []
   );
 
-  const unlockAdminVault = useCallback(
-    async (passkey: string): Promise<boolean> => {
+  const bootstrapModePasskeys = useCallback(
+    async (input: {
+      teamPasskey: string;
+      spendingPasskey: string;
+      adminPasskey: string;
+    }) => {
+      const res = await backendFetch('/api/passkeys/bootstrap', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          teamPasskey: clampUtf8(input.teamPasskey.trim(), 64),
+          spendingPasskey: clampUtf8(input.spendingPasskey.trim(), 64),
+          adminPasskey: clampUtf8(input.adminPasskey.trim(), 64),
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        token?: string;
+        error?: string;
+      } | null;
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || 'Failed to save workspace passkeys.');
+      }
+      if (data.token) {
+        setInMemoryPasskeyToken(data.token);
+      }
+      setPasskeysNeedBootstrap(false);
+      setPasskeyScopeStatus({
+        teamConfigured: true,
+        spendingConfigured: true,
+        adminConfigured: true,
+      });
+      setTeamUnlocked(true);
+      pushToast('success', 'Workspace passkeys configured on the server.');
+    },
+    [pushToast]
+  );
+
+  const verifyScopePasskeyOnServer = useCallback(
+    async (
+      scope: 'team' | 'spending' | 'admin',
+      passkey: string
+    ): Promise<boolean> => {
       const clean = clampUtf8(passkey.trim(), 64);
       if (!clean) return false;
-      if (!(await verifySecret(clean, modePasskeys.adminPasskeyHash))) {
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const accessToken = sessionData.session?.access_token;
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+        };
+        if (accessToken) {
+          headers.Authorization = `Bearer ${accessToken}`;
+        }
+        const res = await backendFetch('/api/passkeys/verify', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ scope, passkey: clean }),
+        });
+        const body = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          token?: string;
+          unlocked?: { team?: boolean; spending?: boolean; admin?: boolean };
+          error?: string;
+        } | null;
+        if (res.ok && body?.ok) {
+          if (body.token) {
+            setInMemoryPasskeyToken(body.token);
+          }
+          if (body.unlocked?.team) setTeamUnlocked(true);
+          if (body.unlocked?.spending) setSpendingUnlocked(true);
+          if (body.unlocked?.admin) setAdminUnlocked(true);
+          if (scope === 'team') setTeamUnlocked(true);
+          if (scope === 'spending') setSpendingUnlocked(true);
+          if (scope === 'admin') setAdminUnlocked(true);
+          return true;
+        }
+        if (res.status !== 403 && body?.error) {
+          pushToast('error', body.error);
+        }
+        return false;
+      } catch {
+        pushToast('error', 'Could not reach server to verify passkey.');
         return false;
       }
-
-      const existingVault = adminVaultRef.current;
-      let activeVault: AdminPasswordVault;
-      let privKey: CryptoKey | null = null;
-
-      if (existingVault) {
-        privKey = await unwrapAdminVaultPrivateKey(existingVault, clean);
-        if (privKey) {
-          activeVault = existingVault;
-          if (!existingVault.modeSecrets?.adminPasskey) {
-            const adminCipher = await encryptWithVaultPublicKey(
-              existingVault.publicKeyJwk,
-              clean
-            );
-            activeVault = {
-              ...existingVault,
-              modeSecrets: {
-                ...existingVault.modeSecrets,
-                adminPasskey: adminCipher,
-              },
-            };
-            await persistAdminVault(activeVault);
-          }
-        } else {
-          // Vault was wrapped under an older admin password (e.g. after reset); recreate under current valid admin password.
-          const created = await createAdminVault(clean);
-          activeVault = created.vault;
-          privKey = created.privateKey;
-          await persistAdminVault(activeVault);
-        }
-      } else {
-        const created = await createAdminVault(clean);
-        activeVault = created.vault;
-        privKey = created.privateKey;
-        await persistAdminVault(activeVault);
-      }
-
-      adminVaultPrivateKeyRef.current = privKey;
-      setAdminVaultUnlocked(true);
-      await decryptVaultEntries(activeVault, privKey);
-      return true;
     },
-    [modePasskeys.adminPasskeyHash, persistAdminVault, decryptVaultEntries]
+    [pushToast]
   );
 
   const unlockTeam = useCallback(
-    async (passkey: string) => {
-      const clean = clampUtf8(passkey.trim(), 64);
-      if (!clean) return false;
-      let targetHash = modePasskeys.teamPasskeyHash;
-      try {
-        const { data: rpcHash, error: rpcErr } = await supabase.rpc(
-          'get_team_passkey_hash'
-        );
-        if (
-          !rpcErr &&
-          typeof rpcHash === 'string' &&
-          isHashedSecret(rpcHash.trim())
-        ) {
-          targetHash = rpcHash.trim();
-        }
-      } catch {
-        // Fallback to local/loaded modePasskeys hash if RPC is not deployed
-      }
-      if (await verifySecret(clean, targetHash)) {
-        lastTeamPasskeyRef.current = clean;
-        verifiedTeamHashRef.current = targetHash;
-        safeSessionSet('ca451_team_unlocked', 'true');
-        setTeamUnlocked(true);
-        const vault = adminVaultRef.current;
-        if (vault?.publicKeyJwk && !vault.modeSecrets?.teamPasskey) {
-          void encryptWithVaultPublicKey(vault.publicKeyJwk, clean).then((cipher) =>
-            persistAdminVault({
-              ...vault,
-              modeSecrets: { ...vault.modeSecrets, teamPasskey: cipher },
-            })
-          );
-        }
-        return true;
-      }
-      return false;
-    },
-    [modePasskeys.teamPasskeyHash, persistAdminVault]
+    (passkey: string) => verifyScopePasskeyOnServer('team', passkey),
+    [verifyScopePasskeyOnServer]
   );
 
   const unlockAdmin = useCallback(
-    async (passkey: string) => {
-      const clean = clampUtf8(passkey.trim(), 64);
-      if (await verifySecret(clean, modePasskeys.adminPasskeyHash)) {
-        safeSessionSet('ca451_admin_unlocked', 'true');
-        setAdminUnlocked(true);
-        await unlockAdminVault(clean);
-        return true;
-      }
-      return false;
-    },
-    [modePasskeys.adminPasskeyHash, unlockAdminVault]
+    (passkey: string) => verifyScopePasskeyOnServer('admin', passkey),
+    [verifyScopePasskeyOnServer]
   );
 
   const unlockSpending = useCallback(
-    async (passkey: string) => {
-      const clean = clampUtf8(passkey.trim(), 64);
-      if (await verifySecret(clean, modePasskeys.spendingPasskeyHash)) {
-        safeSessionSet('ca451_spending_unlocked', 'true');
-        setSpendingUnlocked(true);
-        const vault = adminVaultRef.current;
-        if (vault?.publicKeyJwk && !vault.modeSecrets?.spendingPasskey) {
-          void encryptWithVaultPublicKey(vault.publicKeyJwk, clean).then((cipher) =>
-            persistAdminVault({
-              ...vault,
-              modeSecrets: { ...vault.modeSecrets, spendingPasskey: cipher },
-            })
-          );
-        }
-        return true;
-      }
-      return false;
-    },
-    [modePasskeys.spendingPasskeyHash, persistAdminVault]
+    (passkey: string) => verifyScopePasskeyOnServer('spending', passkey),
+    [verifyScopePasskeyOnServer]
   );
 
   const unlockProjectEditor = useCallback(
     async (projectId: string, password: string) => {
-      const target = projects.find((p) => p.id === projectId);
+      const target = projectsRef.current.find((p) => p.id === projectId);
       if (!target) return false;
       const clean = clampUtf8(password.trim(), 64);
-      if (await verifySecret(clean, target.editorPasswordHash)) {
-        setUnlockedProjectIds((prev) => {
-          const next = { ...prev, [projectId]: true };
-          safeSessionSet('ca451_unlocked_projects', JSON.stringify(next));
-          return next;
+      if (!clean) return false;
+      const { data: sessionData } = await supabase.auth.getSession();
+      const accessToken = sessionData.session?.access_token;
+      if (!accessToken) return false;
+      try {
+        const res = await backendFetch('/api/projects/verify-password', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({ projectId, password: clean }),
         });
-        const vault = adminVaultRef.current;
-        if (vault?.publicKeyJwk && !vault.projectSecrets?.[projectId]) {
-          void encryptWithVaultPublicKey(vault.publicKeyJwk, clean).then((cipher) =>
-            persistAdminVault({
-              ...vault,
-              projectSecrets: { ...vault.projectSecrets, [projectId]: cipher },
-            })
-          );
+        const body = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          error?: string;
+        } | null;
+        if (res.ok && body?.ok) {
+          setUnlockedProjectIds((prev) => ({ ...prev, [projectId]: true }));
+          return true;
         }
-        return true;
+        if (!res.ok && body?.error) {
+          pushToast('error', body.error);
+        }
+        return false;
+      } catch {
+        pushToast('error', 'Could not reach server to verify project password.');
+        return false;
       }
-      return false;
     },
-    [projects, persistAdminVault]
+    [pushToast]
   );
 
   const createProject = useCallback(
@@ -2266,7 +2104,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       if (!cleanPlainPassword) {
         throw new Error('Project editor password cannot be empty.');
       }
-      const editorPasswordHash = await hashPassword(cleanPlainPassword);
+      const editorPasswordHash =
+        await hashProjectPasswordOnServer(cleanPlainPassword);
       const projectId = makeId('proj');
       let coverImageUrl = '';
       if (coverImageFile) {
@@ -2295,7 +2134,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           created_at: ts,
           updated_at: ts,
         })
-        .select('*')
+        .select(PROJECT_PUBLIC_COLUMNS)
         .single();
 
       if (error) {
@@ -2307,7 +2146,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       if (data) {
-        const created = await mapProjectRow(data as Record<string, unknown>);
+        const created = mapProjectRow(data as Record<string, unknown>);
         setProjects((prev) => {
           const next = [...prev.filter((p) => p.id !== created.id), created];
           next.sort((a, b) => a.name.localeCompare(b.name));
@@ -2315,23 +2154,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         });
       }
 
-      const vault = adminVaultRef.current;
-      if (vault?.publicKeyJwk) {
-        const cipher = await encryptWithVaultPublicKey(
-          vault.publicKeyJwk,
-          cleanPlainPassword
-        );
-        await persistAdminVault({
-          ...vault,
-          projectSecrets: { ...vault.projectSecrets, [projectId]: cipher },
-        });
-      }
-
-      setUnlockedProjectIds((prev) => {
-        const next = { ...prev, [projectId]: true };
-        safeSessionSet('ca451_unlocked_projects', JSON.stringify(next));
-        return next;
-      });
+      setUnlockedProjectIds((prev) => ({ ...prev, [projectId]: true }));
       pushToast('success', `Project "${name.trim()}" created.`);
       void logUserActivity({
         action: 'created',
@@ -2344,7 +2167,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       });
       return projectId;
     },
-    [user, pushToast, logUserActivity, persistAdminVault]
+    [user, pushToast, logUserActivity]
   );
 
   const updateProject = useCallback(
@@ -2357,7 +2180,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         mainBomNumber,
         mainBomDescription,
         editorPassword,
-        editorPasswordHash: editorPasswordHashOverride,
         coverImageFile,
         removeCoverImage,
         coverImageUrlOverride,
@@ -2370,7 +2192,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         mainBomNumber?: string;
         mainBomDescription?: string;
         editorPassword?: string;
-        editorPasswordHash?: string;
         coverImageFile?: File | null;
         removeCoverImage?: boolean;
         coverImageUrlOverride?: string;
@@ -2402,23 +2223,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         nextCoverImageUrl = '';
       }
 
-      let resolvedPasswordHash = existingProj?.editorPasswordHash || '';
-      let updatedPlainPassword = '';
-      if (editorPasswordHashOverride && isHashedSecret(editorPasswordHashOverride)) {
-        resolvedPasswordHash = editorPasswordHashOverride;
-      } else if (editorPassword !== undefined && editorPassword.trim()) {
-        updatedPlainPassword = clampUtf8(editorPassword.trim(), 64);
-        resolvedPasswordHash = await hashPassword(updatedPlainPassword);
-      }
-
       const updatePayload: Record<string, unknown> = {
         name: name.trim().slice(0, 100),
         description: (description || '').trim().slice(0, 500),
         cover_image_url: nextCoverImageUrl,
         updated_at: nowIso(),
       };
-      if (resolvedPasswordHash) {
-        updatePayload.editor_password = resolvedPasswordHash;
+      if (editorPassword !== undefined && editorPassword.trim()) {
+        const cleanPlain = clampUtf8(editorPassword.trim(), 64);
+        updatePayload.editor_password =
+          await hashProjectPasswordOnServer(cleanPlain);
       }
       if (mainBomName !== undefined) {
         updatePayload.main_bom_name =
@@ -2437,7 +2251,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         .from('projects')
         .update(updatePayload)
         .eq('id', projectId)
-        .select('*')
+        .select(PROJECT_PUBLIC_COLUMNS)
         .single();
 
       if (error) {
@@ -2449,27 +2263,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       if (data) {
-        const updated = await mapProjectRow(data as Record<string, unknown>);
-        resolvedPasswordHash = updated.editorPasswordHash;
+        const updated = mapProjectRow(data as Record<string, unknown>);
         setProjects((prev) => {
           const next = prev.map((p) => (p.id === projectId ? updated : p));
           next.sort((a, b) => a.name.localeCompare(b.name));
           return next;
         });
-      }
-
-      if (updatedPlainPassword) {
-        const vault = adminVaultRef.current;
-        if (vault?.publicKeyJwk) {
-          const cipher = await encryptWithVaultPublicKey(
-            vault.publicKeyJwk,
-            updatedPlainPassword
-          );
-          await persistAdminVault({
-            ...vault,
-            projectSecrets: { ...vault.projectSecrets, [projectId]: cipher },
-          });
-        }
       }
 
       if (!silent) {
@@ -2486,10 +2285,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       }
       return {
         coverImageUrl: nextCoverImageUrl,
-        editorPasswordHash: resolvedPasswordHash,
       };
     },
-    [user, projects, pushToast, logUserActivity, persistAdminVault]
+    [user, projects, pushToast, logUserActivity]
   );
 
   const updateMainBomMeta = useCallback(
@@ -2543,7 +2341,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         .from('projects')
         .update(updatePayload)
         .eq('id', projectId)
-        .select('*')
+        .select(PROJECT_PUBLIC_COLUMNS)
         .single();
 
       if (error) {
@@ -2555,7 +2353,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       if (data) {
-        const updated = await mapProjectRow(data as Record<string, unknown>);
+        const updated = mapProjectRow(data as Record<string, unknown>);
         setProjects((prev) =>
           prev.map((p) => (p.id === projectId ? updated : p))
         );
@@ -2604,11 +2402,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       if (!preserveStorage) {
         const { data: projRow } = await supabase
           .from('projects')
-          .select('*')
+          .select(PROJECT_PUBLIC_COLUMNS)
           .eq('id', projectId)
           .maybeSingle();
         if (projRow) {
-          const projData = await mapProjectRow(projRow as Record<string, unknown>);
+          const projData = mapProjectRow(projRow as Record<string, unknown>);
           if (projData.coverImageUrl) {
             await deleteTeamFileByUrl(projData.coverImageUrl);
           }
@@ -2710,7 +2508,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     async (projectId: string): Promise<ProjectTreeSnapshot | null> => {
       const { data: projRow, error: projErr } = await supabase
         .from('projects')
-        .select('*')
+        .select(PROJECT_PUBLIC_COLUMNS)
         .eq('id', projectId)
         .maybeSingle();
       if (projErr) {
@@ -2718,7 +2516,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       }
       if (!projRow) return null;
 
-      const project = await mapProjectRow(projRow as Record<string, unknown>);
+      const project = mapProjectRow(projRow as Record<string, unknown>);
 
       const { data: subRows, error: subsErr } = await supabase
         .from('subassemblies')
@@ -3008,10 +2806,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       if (!user) throw new Error('Must be signed in.');
       const { project, subassemblies, partsBySub } = snapshot;
       const ts = nowIso();
-      const restoredHash =
-        project.editorPasswordHash && isHashedSecret(project.editorPasswordHash)
-          ? project.editorPasswordHash
-          : await hashPassword('451');
       const { error: projErr } = await supabase.from('projects').upsert({
         id: project.id,
         team_code: 'FRC451',
@@ -3029,7 +2823,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           .map(sanitizeStoredFileRef)
           .filter((f): f is StoredFileRef => f !== null),
         cover_image_url: (project.coverImageUrl || '').slice(0, 2000),
-        editor_password: restoredHash,
         created_by: user.uid,
         created_at: ts,
         updated_at: ts,
@@ -3042,11 +2835,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         );
       }
 
-      setUnlockedProjectIds((prev) => {
-        const next = { ...prev, [project.id]: true };
-        safeSessionSet('ca451_unlocked_projects', JSON.stringify(next));
-        return next;
-      });
+      setUnlockedProjectIds((prev) => ({ ...prev, [project.id]: true }));
 
       const directMainParts = partsBySub[MAIN_BOM_SUBASSEMBLY_ID] || [];
       if (directMainParts.length > 0) {
@@ -4032,169 +3821,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     [user, pushToast, logUserActivity]
   );
 
-  const saveModePasskeys = useCallback(
-    async (
-      nextPasskeys: {
-        teamPasskey?: string;
-        spendingPasskey?: string;
-        adminPasskey?: string;
-        hashesOverride?: ModePasskeys;
-        vaultOverride?: AdminPasswordVault | null;
-      },
-      options?: { silent?: boolean }
-    ) => {
-      if (!user) throw new Error('Must be signed in.');
-      const prevHashes: ModePasskeys = { ...modePasskeys };
-      const prevVault: AdminPasswordVault | null = adminVaultRef.current
-        ? {
-            ...adminVaultRef.current,
-            modeSecrets: { ...adminVaultRef.current.modeSecrets },
-            projectSecrets: { ...adminVaultRef.current.projectSecrets },
-          }
-        : null;
-
-      let cleanPasskeys: ModePasskeys;
-      let nextVault: AdminPasswordVault | null = prevVault;
-
-      if (nextPasskeys.hashesOverride) {
-        cleanPasskeys = { ...nextPasskeys.hashesOverride };
-        if (nextPasskeys.vaultOverride !== undefined) {
-          nextVault = nextPasskeys.vaultOverride;
-        }
-      } else {
-        const teamPlain = clampUtf8((nextPasskeys.teamPasskey || '').trim(), 64);
-        const spendingPlain = clampUtf8(
-          (nextPasskeys.spendingPasskey || '').trim(),
-          64
-        );
-        const adminPlain = clampUtf8(
-          (nextPasskeys.adminPasskey || '').trim(),
-          64
-        );
-        if (!teamPlain && !spendingPlain && !adminPlain) {
-          throw new Error('Enter at least one passkey to update.');
-        }
-        const [teamPasskeyHash, spendingPasskeyHash, adminPasskeyHash] =
-          await Promise.all([
-            teamPlain
-              ? hashPassword(teamPlain)
-              : Promise.resolve(modePasskeys.teamPasskeyHash),
-            spendingPlain
-              ? hashPassword(spendingPlain)
-              : Promise.resolve(modePasskeys.spendingPasskeyHash),
-            adminPlain
-              ? hashPassword(adminPlain)
-              : Promise.resolve(modePasskeys.adminPasskeyHash),
-          ]);
-        cleanPasskeys = {
-          teamPasskeyHash,
-          spendingPasskeyHash,
-          adminPasskeyHash,
-        };
-
-        // Keep encrypted Admin Vault synchronized with updated passkeys
-        if (adminPlain) {
-          if (nextVault && adminVaultPrivateKeyRef.current) {
-            nextVault = await rewrapAdminVaultPrivateKey(
-              nextVault,
-              adminVaultPrivateKeyRef.current,
-              adminPlain
-            );
-          } else {
-            const created = await createAdminVault(adminPlain);
-            adminVaultPrivateKeyRef.current = created.privateKey;
-            setAdminVaultUnlocked(true);
-            nextVault = created.vault;
-          }
-        }
-        if (nextVault?.publicKeyJwk) {
-          const updatedModeSecrets = { ...nextVault.modeSecrets };
-          if (teamPlain) {
-            updatedModeSecrets.teamPasskey = await encryptWithVaultPublicKey(
-              nextVault.publicKeyJwk,
-              teamPlain
-            );
-          }
-          if (spendingPlain) {
-            updatedModeSecrets.spendingPasskey = await encryptWithVaultPublicKey(
-              nextVault.publicKeyJwk,
-              spendingPlain
-            );
-          }
-          nextVault = {
-            ...nextVault,
-            modeSecrets: updatedModeSecrets,
-          };
-        }
-      }
-
-      const { error } = await supabase.from('settings').upsert({
-        id: 'passkeys',
-        team_code: 'FRC451',
-        data: cleanPasskeys,
-        updated_by: user.uid,
-        updated_at: nowIso(),
-      });
-      if (error) {
-        handleSupabaseError(error, OperationType.WRITE, 'settings/passkeys');
-      }
-      setModePasskeys(cleanPasskeys);
-      verifiedTeamHashRef.current = cleanPasskeys.teamPasskeyHash;
-      lastTeamPasskeyRef.current = '';
-
-      if (nextVault) {
-        await persistAdminVault(nextVault);
-      }
-
-      if (!options?.silent) {
-        pushToast('success', 'Workspace mode passkeys updated.');
-        void logUserActivity({
-          action: 'settings',
-          targetType: 'settings',
-          targetId: 'passkeys',
-          targetName: 'Workspace Passkeys',
-          summary: 'Updated team, spending, or admin passkey',
-        });
-      }
-
-      return {
-        prevHashes,
-        nextHashes: cleanPasskeys,
-        prevVault,
-        nextVault,
-      };
-    },
-    [
-      user,
-      modePasskeys,
-      pushToast,
-      logUserActivity,
-      persistAdminVault,
-    ]
-  );
-
   const updateProjectPassword = useCallback(
     async (
       projectId: string,
-      nextPasswordOrHash: string,
-      options?: {
-        silent?: boolean;
-        isPreHashed?: boolean;
-        vaultCipherOverride?: string;
-      }
-    ): Promise<string> => {
+      nextPassword: string,
+      options?: { silent?: boolean }
+    ): Promise<void> => {
       if (!user) throw new Error('Must be signed in.');
-      let nextHash = '';
-      let cleanPlain = '';
-      if (options?.isPreHashed && isHashedSecret(nextPasswordOrHash)) {
-        nextHash = nextPasswordOrHash;
-      } else {
-        cleanPlain = clampUtf8(nextPasswordOrHash.trim(), 64);
-        if (!cleanPlain) {
-          throw new Error('Project editor password cannot be empty.');
-        }
-        nextHash = await hashPassword(cleanPlain);
+      const cleanPlain = clampUtf8(nextPassword.trim(), 64);
+      if (!cleanPlain) {
+        throw new Error('Project editor password cannot be empty.');
       }
+      const nextHash = await hashProjectPasswordOnServer(cleanPlain);
       const projName =
         projectsRef.current.find((p) => p.id === projectId)?.name || projectId;
       const { error } = await supabase
@@ -4213,40 +3851,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         );
       }
 
-      setProjects((prev) =>
-        prev.map((p) =>
-          p.id === projectId ? { ...p, editorPasswordHash: nextHash } : p
-        )
-      );
-
-      const vault = adminVaultRef.current;
-      if (vault) {
-        if (options?.vaultCipherOverride !== undefined) {
-          const nextProjSecrets = { ...vault.projectSecrets };
-          if (options.vaultCipherOverride) {
-            nextProjSecrets[projectId] = options.vaultCipherOverride;
-          } else {
-            delete nextProjSecrets[projectId];
-          }
-          await persistAdminVault({
-            ...vault,
-            projectSecrets: nextProjSecrets,
-          });
-        } else if (cleanPlain && vault.publicKeyJwk) {
-          const cipher = await encryptWithVaultPublicKey(
-            vault.publicKeyJwk,
-            cleanPlain
-          );
-          await persistAdminVault({
-            ...vault,
-            projectSecrets: {
-              ...vault.projectSecrets,
-              [projectId]: cipher,
-            },
-          });
-        }
-      }
-
       if (!options?.silent) {
         pushToast('success', 'Project editor password updated.');
         void logUserActivity({
@@ -4259,9 +3863,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           summary: 'Updated project editor password',
         });
       }
-      return nextHash;
     },
-    [user, pushToast, logUserActivity, persistAdminVault]
+    [user, pushToast, logUserActivity]
   );
 
   const recalculateStorageUsage = useCallback(async () => {
@@ -4387,6 +3990,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         teamUnlocked,
         adminUnlocked,
         spendingUnlocked,
+        passkeysLoading,
+        passkeysNeedBootstrap,
+        passkeyScopeStatus,
         unlockedProjectIds,
         darkMode,
         projects,
@@ -4394,11 +4000,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         machines,
         catalogLists,
         webhookSettings,
-        modePasskeys,
-        adminVault,
-        adminVaultUnlocked,
-        revealedModePasswords,
-        revealedProjectPasswords,
         storageUsage,
         userPreferences,
         preferencesLoading,
@@ -4414,9 +4015,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         sendPasswordReset,
         updatePassword,
         signOutUser,
+        bootstrapModePasskeys,
         unlockTeam,
         unlockAdmin,
-        unlockAdminVault,
         unlockSpending,
         unlockProjectEditor,
         toggleDarkMode,
@@ -4452,7 +4053,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         saveMachinesRoster,
         saveCatalogLists,
         saveWebhookSettings,
-        saveModePasskeys,
         updateProjectPassword,
         recalculateStorageUsage,
       }}

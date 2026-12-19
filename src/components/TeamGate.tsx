@@ -59,6 +59,10 @@ export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
     signOutUser,
     unlockTeam,
     teamUnlocked,
+    passkeysLoading,
+    passkeysNeedBootstrap,
+    passkeyScopeStatus,
+    bootstrapModePasskeys,
   } = useApp();
 
   const [authTab, setAuthTab] = useState<AuthTabMode>('signin');
@@ -74,6 +78,46 @@ export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
   const [passkey, setPasskey] = useState('');
   const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [passkeyError, setPasskeyError] = useState('');
+
+  const [setupTeamPasskey, setSetupTeamPasskey] = useState('');
+  const [setupSpendingPasskey, setSetupSpendingPasskey] = useState('');
+  const [setupAdminPasskey, setSetupAdminPasskey] = useState('');
+  const [setupBusy, setSetupBusy] = useState(false);
+  const [setupError, setSetupError] = useState('');
+
+  const handleBootstrapSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (setupBusy) return;
+    setSetupError('');
+    if (
+      setupTeamPasskey.trim().length < 6 ||
+      setupSpendingPasskey.trim().length < 6 ||
+      setupAdminPasskey.trim().length < 6
+    ) {
+      setSetupError('All three passkeys must be at least 6 characters.');
+      return;
+    }
+    setSetupBusy(true);
+    try {
+      await bootstrapModePasskeys({
+        teamPasskey: setupTeamPasskey,
+        spendingPasskey: setupSpendingPasskey,
+        adminPasskey: setupAdminPasskey,
+      });
+      setSetupTeamPasskey('');
+      setSetupSpendingPasskey('');
+      setSetupAdminPasskey('');
+      if (user && user.emailVerified && !passwordRecoveryMode) {
+        onUnlocked();
+      }
+    } catch (err) {
+      setSetupError(
+        err instanceof Error ? err.message : 'Failed to initialize passkeys.'
+      );
+    } finally {
+      setSetupBusy(false);
+    }
+  };
 
   const handlePasskeySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -256,6 +300,88 @@ export const TeamGate: React.FC<TeamGateProps> = ({ onUnlocked }) => {
             <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/5 text-xs text-emerald-700 dark:text-emerald-300">
               <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
               <span>Team access verified. Sign in or create your account below.</span>
+            </div>
+          ) : passkeysLoading ? (
+            <div className="h-14 rounded-lg bg-zinc-100 dark:bg-zinc-800/60 animate-pulse" />
+          ) : passkeysNeedBootstrap ? (
+            <form onSubmit={handleBootstrapSubmit} className="space-y-2.5">
+              <p className="text-xs text-zinc-600 dark:text-zinc-300">
+                First-time server setup: choose your workspace passkeys below
+                (minimum 6 characters each). They are verified strictly on the
+                server and cannot be viewed later in the UI. For permanent
+                deploys, configure{' '}
+                <code className="font-mono-tabular text-[11px]">
+                  TEAM_PASSKEY
+                </code>
+                ,{' '}
+                <code className="font-mono-tabular text-[11px]">
+                  SPENDING_PASSKEY
+                </code>
+                , and{' '}
+                <code className="font-mono-tabular text-[11px]">
+                  ADMIN_PASSKEY
+                </code>{' '}
+                in Secrets.
+              </p>
+              <input
+                type="password"
+                required
+                minLength={6}
+                autoFocus
+                autoComplete="new-password"
+                value={setupTeamPasskey}
+                onChange={(e) => {
+                  setSetupTeamPasskey(e.target.value);
+                  setSetupError('');
+                }}
+                placeholder="Set Team Gate passkey (min 6 chars)"
+                className="w-full px-3.5 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-[#09090B] text-sm text-zinc-900 dark:text-white placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600 focus:border-transparent"
+              />
+              <input
+                type="password"
+                required
+                minLength={6}
+                autoComplete="new-password"
+                value={setupSpendingPasskey}
+                onChange={(e) => {
+                  setSetupSpendingPasskey(e.target.value);
+                  setSetupError('');
+                }}
+                placeholder="Set Spending Manager passkey (min 6 chars)"
+                className="w-full px-3.5 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-[#09090B] text-sm text-zinc-900 dark:text-white placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600 focus:border-transparent"
+              />
+              <input
+                type="password"
+                required
+                minLength={6}
+                autoComplete="new-password"
+                value={setupAdminPasskey}
+                onChange={(e) => {
+                  setSetupAdminPasskey(e.target.value);
+                  setSetupError('');
+                }}
+                placeholder="Set Admin Console passkey (min 6 chars)"
+                className="w-full px-3.5 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-[#09090B] text-sm text-zinc-900 dark:text-white placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600 focus:border-transparent"
+              />
+              {setupError ? (
+                <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                  {setupError}
+                </p>
+              ) : null}
+              <button
+                type="submit"
+                disabled={setupBusy}
+                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-45 text-white text-sm font-semibold transition-all active:scale-[0.98]"
+              >
+                <span>{setupBusy ? 'Saving...' : 'Save Passkeys & Continue'}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </form>
+          ) : !passkeyScopeStatus.teamConfigured ? (
+            <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-300">
+              Team passkey is not configured on the server yet. Set{' '}
+              <code className="font-mono-tabular">TEAM_PASSKEY</code> in server
+              Secrets and restart.
             </div>
           ) : (
             <form onSubmit={handlePasskeySubmit} className="space-y-3">

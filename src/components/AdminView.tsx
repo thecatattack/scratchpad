@@ -5,18 +5,15 @@ import {
   ArrowUp,
   Bell,
   Check,
-  Copy,
   Eye,
   EyeOff,
   HardDrive,
-  KeyRound,
   Layers,
   Lock,
   Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
-  Save,
   Search,
   ShieldCheck,
   Trash2,
@@ -26,11 +23,9 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
-  AdminPasswordVault,
   CatalogLists,
   DEFAULT_CATALOG_LISTS,
   DEFAULT_MACHINES,
-  DEFAULT_MODE_PASSKEYS,
   DEFAULT_WEBHOOK_SETTINGS,
   MAX_TOTAL_STORAGE_BYTES,
   NO_PING_ROLE_VALUE,
@@ -148,7 +143,7 @@ export const AdminView: React.FC = () => {
   const {
     adminUnlocked,
     unlockAdmin,
-    unlockAdminVault,
+    passkeyScopeStatus,
     projects,
     deleteProject,
     snapshotProjectTree,
@@ -160,11 +155,6 @@ export const AdminView: React.FC = () => {
     saveCatalogLists,
     webhookSettings,
     saveWebhookSettings,
-    adminVault,
-    adminVaultUnlocked,
-    revealedModePasswords,
-    revealedProjectPasswords,
-    saveModePasskeys,
     storageUsage,
     recalculateStorageUsage,
     fetchAllActivity,
@@ -174,39 +164,6 @@ export const AdminView: React.FC = () => {
 
   const [passInput, setPassInput] = useState('');
   const [passError, setPassError] = useState('');
-  const [vaultUnlockInput, setVaultUnlockInput] = useState('');
-  const [vaultUnlockError, setVaultUnlockError] = useState('');
-  const [vaultUnlocking, setVaultUnlocking] = useState(false);
-
-  // Mode Passwords editor & current-password viewer state
-  const [passkeyDrafts, setPasskeyDrafts] = useState<{
-    teamPasskey: string;
-    spendingPasskey: string;
-    adminPasskey: string;
-  }>({
-    teamPasskey: '',
-    spendingPasskey: '',
-    adminPasskey: '',
-  });
-  const [showPasskeyDrafts, setShowPasskeyDrafts] = useState<{
-    teamPasskey: boolean;
-    spendingPasskey: boolean;
-    adminPasskey: boolean;
-  }>({
-    teamPasskey: false,
-    spendingPasskey: false,
-    adminPasskey: false,
-  });
-  const [showSavedModePasswords, setShowSavedModePasswords] = useState<{
-    teamPasskey: boolean;
-    spendingPasskey: boolean;
-    adminPasskey: boolean;
-  }>({
-    teamPasskey: false,
-    spendingPasskey: false,
-    adminPasskey: false,
-  });
-  const [passkeyFormError, setPasskeyFormError] = useState('');
 
   // Machines & Catalog lists editor state
   const [newMachine, setNewMachine] = useState('');
@@ -228,7 +185,6 @@ export const AdminView: React.FC = () => {
   const [editingProjId, setEditingProjId] = useState<string | null>(null);
   const [editingProjPassword, setEditingProjPassword] = useState('');
   const [showProjPasswordDraft, setShowProjPasswordDraft] = useState(false);
-  const [revealedProjRows, setRevealedProjRows] = useState<Record<string, boolean>>({});
   const [confirmProject, setConfirmProject] = useState<Project | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -377,9 +333,16 @@ export const AdminView: React.FC = () => {
             <h1 className="text-xl font-bold">Admin Console Access</h1>
           </div>
           <p className="text-xs text-zinc-500">
-            Enter the Admin passkey to manage workspace passwords, shop
-            machines, materials, vendors, outsourcers, activity logs, or Projects.
+            Enter the Admin passkey to manage shop machines, materials, vendors,
+            outsourcers, activity logs, or Projects.
           </p>
+          {!passkeyScopeStatus.adminConfigured ? (
+            <p className="text-xs text-amber-600 dark:text-amber-400">
+              Admin passkey is not configured on the server yet. Set{' '}
+              <code className="font-mono-tabular">ADMIN_PASSKEY</code> in server
+              environment variables.
+            </p>
+          ) : null}
           <input
             type="password"
             autoFocus
@@ -404,117 +367,6 @@ export const AdminView: React.FC = () => {
       </div>
     );
   }
-
-  const passkeysDirty =
-    passkeyDrafts.teamPasskey.trim() !== '' ||
-    passkeyDrafts.spendingPasskey.trim() !== '' ||
-    passkeyDrafts.adminPasskey.trim() !== '';
-
-  const handleSaveModePasskeys = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setPasskeyFormError('');
-    const teamPlain = passkeyDrafts.teamPasskey.trim().slice(0, 64);
-    const spendingPlain = passkeyDrafts.spendingPasskey.trim().slice(0, 64);
-    const adminPlain = passkeyDrafts.adminPasskey.trim().slice(0, 64);
-    if (!teamPlain && !spendingPlain && !adminPlain) {
-      setPasskeyFormError('Enter at least one new passkey to save.');
-      return;
-    }
-    setBusy(true);
-    try {
-      const { prevHashes, nextHashes, prevVault, nextVault } =
-        await saveModePasskeys({
-          teamPasskey: teamPlain || undefined,
-          spendingPasskey: spendingPlain || undefined,
-          adminPasskey: adminPlain || undefined,
-        });
-      setPasskeyDrafts({
-        teamPasskey: '',
-        spendingPasskey: '',
-        adminPasskey: '',
-      });
-      setShowPasskeyDrafts({
-        teamPasskey: false,
-        spendingPasskey: false,
-        adminPasskey: false,
-      });
-      recordUndo('admin', {
-        label: 'Update workspace mode passkeys',
-        undo: async () => {
-          await saveModePasskeys(
-            { hashesOverride: prevHashes, vaultOverride: prevVault },
-            { silent: true }
-          );
-        },
-        redo: async () => {
-          await saveModePasskeys(
-            { hashesOverride: nextHashes, vaultOverride: nextVault },
-            { silent: true }
-          );
-        },
-      });
-    } catch (err) {
-      setPasskeyFormError(
-        err instanceof Error ? err.message : 'Failed to update passkeys.'
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleResetModePasskeys = async () => {
-    setPasskeyFormError('');
-    const clearedModeVault: AdminPasswordVault | null = adminVault
-      ? {
-          ...adminVault,
-          modeSecrets: {},
-        }
-      : null;
-    setBusy(true);
-    try {
-      const { prevHashes, nextHashes, prevVault, nextVault } =
-        await saveModePasskeys({
-          hashesOverride: { ...DEFAULT_MODE_PASSKEYS },
-          vaultOverride: clearedModeVault,
-        });
-      setPasskeyDrafts({
-        teamPasskey: '',
-        spendingPasskey: '',
-        adminPasskey: '',
-      });
-      setShowPasskeyDrafts({
-        teamPasskey: false,
-        spendingPasskey: false,
-        adminPasskey: false,
-      });
-      setShowSavedModePasswords({
-        teamPasskey: false,
-        spendingPasskey: false,
-        adminPasskey: false,
-      });
-      recordUndo('admin', {
-        label: 'Reset mode passkeys to defaults',
-        undo: async () => {
-          await saveModePasskeys(
-            { hashesOverride: prevHashes, vaultOverride: prevVault },
-            { silent: true }
-          );
-        },
-        redo: async () => {
-          await saveModePasskeys(
-            { hashesOverride: nextHashes, vaultOverride: nextVault },
-            { silent: true }
-          );
-        },
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to reset passkeys.';
-      setPasskeyFormError(msg);
-      pushToast('error', msg);
-    } finally {
-      setBusy(false);
-    }
-  };
 
   // Machine handlers
   const handleAddMachine = async (e: React.FormEvent) => {
@@ -995,67 +847,18 @@ export const AdminView: React.FC = () => {
     }
   };
 
-  const handleCopyPassword = async (label: string, secret: string) => {
-    try {
-      await navigator.clipboard.writeText(secret);
-      pushToast('success', `Copied ${label} to clipboard.`);
-    } catch {
-      pushToast('error', 'Clipboard copy failed in this browser.');
-    }
-  };
-
-  const handleUnlockVaultSession = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!vaultUnlockInput.trim() || vaultUnlocking) return;
-    setVaultUnlocking(true);
-    setVaultUnlockError('');
-    try {
-      const ok = await unlockAdminVault(vaultUnlockInput);
-      if (ok) {
-        setVaultUnlockInput('');
-        pushToast('success', 'Admin password viewer unlocked for this session.');
-      } else {
-        setVaultUnlockError('Incorrect Admin Console password.');
-      }
-    } finally {
-      setVaultUnlocking(false);
-    }
-  };
-
   const handleSaveProjectPassword = async (projectId: string) => {
     const trimmed = editingProjPassword.trim();
     if (!trimmed) {
       pushToast('error', 'Project editor password cannot be empty.');
       return;
     }
-    const targetProj = projects.find((p) => p.id === projectId);
-    const prevHash = targetProj?.editorPasswordHash || '';
-    const prevCipher = adminVault?.projectSecrets?.[projectId] || '';
-    const projName = targetProj?.name || 'project';
     setBusy(true);
     try {
-      const nextHash = await updateProjectPassword(projectId, trimmed);
+      await updateProjectPassword(projectId, trimmed);
       setEditingProjId(null);
       setEditingProjPassword('');
       setShowProjPasswordDraft(false);
-      if (prevHash) {
-        recordUndo('admin', {
-          label: `Change password for "${projName}"`,
-          undo: async () => {
-            await updateProjectPassword(projectId, prevHash, {
-              silent: true,
-              isPreHashed: true,
-              vaultCipherOverride: prevCipher,
-            });
-          },
-          redo: async () => {
-            await updateProjectPassword(projectId, trimmed, {
-              silent: true,
-            });
-          },
-        });
-      }
-      void nextHash;
     } catch (err) {
       pushToast('error', err instanceof Error ? err.message : 'Failed to update password.');
     } finally {
@@ -1071,9 +874,9 @@ export const AdminView: React.FC = () => {
             Team #451 Admin Console
           </h1>
           <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-0.5">
-            Manage mode passkeys, reorder shop machines, customize materials,
-            vendors &amp; outsourcers, update Project passwords, review team
-            activity logs, and monitor Supabase storage limits.
+            Reorder shop machines, customize materials, vendors &amp;
+            outsourcers, update Project editor passwords, review team activity
+            logs, and monitor Supabase storage limits.
           </p>
         </div>
         <UndoRedoButtons scope="admin" />
@@ -1152,243 +955,6 @@ export const AdminView: React.FC = () => {
           </section>
         );
       })()}
-
-      {/* Workspace Mode Passwords */}
-      <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] p-5 space-y-4">
-        {!adminVaultUnlocked ? (
-          <form
-            onSubmit={handleUnlockVaultSession}
-            className="p-3.5 rounded-lg border border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-3"
-          >
-            <div className="min-w-[220px] flex-1">
-              <div className="text-xs font-semibold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
-                <Lock className="w-3.5 h-3.5" />
-                <span>Verify Admin Password to View Current Saved Passwords</span>
-              </div>
-              <p className="text-[11px] text-amber-700/90 dark:text-amber-300/80 mt-0.5">
-                Passwords stay encrypted in the database. Enter your Admin Console password once for this session to decrypt and reveal them.
-              </p>
-              {vaultUnlockError ? (
-                <p className="text-[11px] font-semibold text-red-600 dark:text-red-400 mt-1">
-                  {vaultUnlockError}
-                </p>
-              ) : null}
-            </div>
-            <div className="flex items-center gap-2">
-              <input
-                type="password"
-                value={vaultUnlockInput}
-                onChange={(e) => {
-                  setVaultUnlockInput(e.target.value);
-                  setVaultUnlockError('');
-                }}
-                placeholder="Admin Console password"
-                className="px-3 py-1.5 rounded-lg border border-amber-500/40 bg-white dark:bg-[#09090B] text-xs w-48"
-              />
-              <button
-                type="submit"
-                disabled={vaultUnlocking || !vaultUnlockInput.trim()}
-                className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-semibold"
-              >
-                {vaultUnlocking ? 'Unlocking...' : 'Unlock Viewer'}
-              </button>
-            </div>
-          </form>
-        ) : null}
-
-        <form onSubmit={handleSaveModePasskeys} className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <KeyRound className="w-4 h-4 text-red-500" />
-              <div>
-                <h2 className="text-lg font-bold">Workspace Mode Passwords</h2>
-                <p className="text-xs text-zinc-500">
-                  Authentication uses one-way PBKDF2 hashes while encrypted Admin Vault copies let you inspect or copy saved passkeys when unlocked.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleResetModePasskeys()}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-xs font-semibold hover:border-zinc-400"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Reset Defaults</span>
-              </button>
-              <button
-                type="submit"
-                disabled={busy || !passkeysDirty}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-45 text-white text-xs font-semibold transition-colors"
-              >
-                <Save className="w-3.5 h-3.5" />
-                <span>Save Passwords</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {(
-              [
-                {
-                  key: 'teamPasskey',
-                  label: 'Team Gate Password',
-                  hint: 'Required before signing in or creating an account to enter Scratchpad.',
-                },
-                {
-                  key: 'spendingPasskey',
-                  label: 'Spending Manager Password',
-                  hint: 'Required to open Spending Manager and approve orders.',
-                },
-                {
-                  key: 'adminPasskey',
-                  label: 'Admin Console Password',
-                  hint: 'Required to access this Admin Console.',
-                },
-              ] as const
-            ).map((item) => {
-              const value = passkeyDrafts[item.key];
-              const isDraftVisible = showPasskeyDrafts[item.key];
-              const savedPlain = revealedModePasswords[item.key] || '';
-              const isSavedVisible = showSavedModePasswords[item.key];
-              return (
-                <div
-                  key={item.key}
-                  className="p-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] space-y-2.5"
-                >
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <label
-                        htmlFor={`mode-pass-${item.key}`}
-                        className="block text-xs font-semibold text-zinc-900 dark:text-zinc-100"
-                      >
-                        {item.label}
-                      </label>
-                      <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
-                        Hashed + Vaulted
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-zinc-500 mt-0.5">
-                      {item.hint}
-                    </p>
-                  </div>
-
-                  {/* Current Saved Password Viewer */}
-                  <div className="rounded-md border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-[#131317] px-2.5 py-1.5 flex items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <span className="block text-[10px] uppercase tracking-wider text-zinc-400">
-                        Current Password
-                      </span>
-                      {!adminVaultUnlocked ? (
-                        <span className="text-[11px] text-zinc-500">
-                          Locked — verify above to view
-                        </span>
-                      ) : savedPlain ? (
-                        <span className="block text-xs font-mono-tabular text-zinc-900 dark:text-zinc-100 truncate">
-                          {isSavedVisible
-                            ? savedPlain
-                            : '•'.repeat(Math.min(Math.max(savedPlain.length, 6), 14))}
-                        </span>
-                      ) : (
-                        <span className="text-[11px] text-zinc-500">
-                          Not recorded yet — set or enter once to save
-                        </span>
-                      )}
-                    </div>
-                    {adminVaultUnlocked && savedPlain ? (
-                      <div className="flex items-center gap-0.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setShowSavedModePasswords((prev) => ({
-                              ...prev,
-                              [item.key]: !prev[item.key],
-                            }))
-                          }
-                          aria-label={
-                            isSavedVisible
-                              ? `Hide current ${item.label}`
-                              : `Show current ${item.label}`
-                          }
-                          title={isSavedVisible ? 'Hide current password' : 'View current password'}
-                          className="p-1 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
-                        >
-                          {isSavedVisible ? (
-                            <EyeOff className="w-3.5 h-3.5" />
-                          ) : (
-                            <Eye className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleCopyPassword(item.label, savedPlain)
-                          }
-                          aria-label={`Copy current ${item.label}`}
-                          title="Copy current password"
-                          className="p-1 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    ) : null}
-                  </div>
-
-                  {/* Replacement Draft Input */}
-                  <div className="relative">
-                    <input
-                      id={`mode-pass-${item.key}`}
-                      type={isDraftVisible ? 'text' : 'password'}
-                      maxLength={64}
-                      autoComplete="new-password"
-                      placeholder="New password (blank = keep current)"
-                      value={value}
-                      onChange={(e) => {
-                        setPasskeyDrafts((prev) => ({
-                          ...prev,
-                          [item.key]: e.target.value,
-                        }));
-                        setPasskeyFormError('');
-                      }}
-                      className="w-full pl-3 pr-9 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#131317] text-xs font-mono-tabular"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setShowPasskeyDrafts((prev) => ({
-                          ...prev,
-                          [item.key]: !prev[item.key],
-                        }))
-                      }
-                      aria-label={
-                        isDraftVisible
-                          ? `Hide new ${item.label} draft`
-                          : `Show new ${item.label} draft`
-                      }
-                      title={isDraftVisible ? 'Hide draft' : 'Show draft'}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
-                    >
-                      {isDraftVisible ? (
-                        <EyeOff className="w-3.5 h-3.5" />
-                      ) : (
-                        <Eye className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {passkeyFormError ? (
-            <p className="text-xs font-medium text-red-500">
-              {passkeyFormError}
-            </p>
-          ) : null}
-        </form>
-      </section>
 
       {/* Lists Editors: Machines Roster + Materials / Vendors / Outsourcers */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -1970,11 +1536,12 @@ export const AdminView: React.FC = () => {
       <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] p-5 space-y-4">
         <div>
           <h2 className="text-lg font-bold">
-            Team Projects &amp; Editor Passwords ({projects.length})
+            Team Projects ({projects.length})
           </h2>
           <p className="text-xs text-zinc-500 mt-0.5">
-            Project editor passwords are verified via one-way PBKDF2 hashes and
-            stored encrypted in the Admin Vault so you can view or update them.
+            Project editor passwords are verified on the server and never sent
+            or displayed in the browser. Set a new password below if a project
+            needs to be reset.
           </p>
         </div>
 
@@ -1986,8 +1553,6 @@ export const AdminView: React.FC = () => {
           <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
             {projects.map((proj) => {
               const isEditing = editingProjId === proj.id;
-              const savedProjPassword = revealedProjectPasswords[proj.id] || '';
-              const isProjRevealed = Boolean(revealedProjRows[proj.id]);
               return (
                 <div
                   key={proj.id}
@@ -2062,68 +1627,8 @@ export const AdminView: React.FC = () => {
                         </button>
                       </div>
                     ) : (
-                      <div className="text-xs text-zinc-500 mt-0.5 flex flex-wrap items-center gap-2">
-                        <span>Editor Password:</span>
-                        {!adminVaultUnlocked ? (
-                          <span className="text-zinc-500">
-                            Locked (verify Admin password above to view)
-                          </span>
-                        ) : savedProjPassword ? (
-                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B]">
-                            <span className="font-mono-tabular text-zinc-900 dark:text-zinc-100">
-                              {isProjRevealed
-                                ? savedProjPassword
-                                : '•'.repeat(
-                                    Math.min(
-                                      Math.max(savedProjPassword.length, 6),
-                                      14
-                                    )
-                                  )}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setRevealedProjRows((prev) => ({
-                                  ...prev,
-                                  [proj.id]: !prev[proj.id],
-                                }))
-                              }
-                              aria-label={
-                                isProjRevealed
-                                  ? `Hide password for ${proj.name}`
-                                  : `Show password for ${proj.name}`
-                              }
-                              title={isProjRevealed ? 'Hide password' : 'View password'}
-                              className="p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
-                            >
-                              {isProjRevealed ? (
-                                <EyeOff className="w-3.5 h-3.5" />
-                              ) : (
-                                <Eye className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleCopyPassword(
-                                  `${proj.name} editor password`,
-                                  savedProjPassword
-                                )
-                              }
-                              aria-label={`Copy password for ${proj.name}`}
-                              title="Copy password"
-                              className="p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
-                            >
-                              <Copy className="w-3.5 h-3.5" />
-                            </button>
-                          </span>
-                        ) : proj.editorPasswordHash ? (
-                          <span className="text-zinc-500">
-                            Not in vault yet — edit or unlock project once to record
-                          </span>
-                        ) : (
-                          <span className="text-zinc-500">Not set</span>
-                        )}
+                      <div className="text-xs text-zinc-500 mt-0.5">
+                        Editor password protected on server (write-only)
                       </div>
                     )}
                   </div>

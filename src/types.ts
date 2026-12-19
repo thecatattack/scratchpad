@@ -1,35 +1,6 @@
 export const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB per file (Supabase Free plan limit)
 export const MAX_TOTAL_STORAGE_BYTES = 1024 * 1024 * 1024; // 1 GB total storage cap (Supabase Free plan limit)
 
-export interface ModePasskeys {
-  teamPasskeyHash: string;
-  spendingPasskeyHash: string;
-  adminPasskeyHash: string;
-}
-
-export const DEFAULT_MODE_PASSKEYS: ModePasskeys = {
-  teamPasskeyHash:
-    'pbkdf2_sha256$100000$00561cb57c98af57075a4443f98d6ec3$2947bfc50fcb474c71802ce2e0fcd8b9abb91555b9586310c15271810c10b4ee',
-  spendingPasskeyHash:
-    'pbkdf2_sha256$100000$9417596134714fab13aa6dd6bed46ac3$4f1c16402e6801115fc032f6bc94b87461870ddd71bbbcd27057b49f223c9d82',
-  adminPasskeyHash:
-    'pbkdf2_sha256$100000$49acd932fbca8ef331dd192783d1aabd$6cc4ace0da4703ab6cb25a60ef6c94c42fa19ef0bf891e14e7d8dd9783478051',
-};
-
-export interface AdminPasswordVault {
-  version: 1;
-  publicKeyJwk: JsonWebKey;
-  encryptedPrivateKey: string;
-  privateKeySalt: string;
-  privateKeyIv: string;
-  modeSecrets: {
-    teamPasskey?: string;
-    spendingPasskey?: string;
-    adminPasskey?: string;
-  };
-  projectSecrets: Record<string, string>;
-}
-
 export interface StorageUsage {
   teamCode: 'FRC451';
   totalBytesUsed: number;
@@ -192,7 +163,6 @@ export interface Project {
   mainBomDescription?: string;
   mainBomDrawingPdfs?: StoredFileRef[];
   coverImageUrl: string;
-  editorPasswordHash: string;
   createdBy: string;
   createdAt?: unknown;
   updatedAt?: unknown;

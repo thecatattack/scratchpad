@@ -961,7 +961,6 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       mainBomName: getMainBomName(editingProject),
       mainBomNumber: getMainBomNumber(editingProject),
       mainBomDescription: editingProject.mainBomDescription || '',
-      editorPasswordHash: editingProject.editorPasswordHash,
       coverImageUrl: editingProject.coverImageUrl || '',
     };
     const afterBase = {
@@ -987,7 +986,6 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       const after = {
         ...afterBase,
         coverImageUrl: updatedRes.coverImageUrl,
-        editorPasswordHash: updatedRes.editorPasswordHash,
       };
       recordUndo('parts-manager', {
         label: `Edit project "${after.name}"`,
@@ -998,7 +996,6 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             mainBomName: before.mainBomName,
             mainBomNumber: before.mainBomNumber,
             mainBomDescription: before.mainBomDescription,
-            editorPasswordHash: before.editorPasswordHash,
             coverImageUrlOverride: before.coverImageUrl,
             preserveStorage: true,
             silent: true,
@@ -1011,7 +1008,6 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             mainBomName: after.mainBomName,
             mainBomNumber: after.mainBomNumber,
             mainBomDescription: after.mainBomDescription,
-            editorPasswordHash: after.editorPasswordHash,
             coverImageUrlOverride: after.coverImageUrl,
             preserveStorage: true,
             silent: true,

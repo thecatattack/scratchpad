@@ -3,6 +3,7 @@ import {
   supabase,
   uploadTeamJsonManifest,
 } from '../supabase';
+import { backendFetch } from './backendApi';
 import {
   DEFAULT_WEBHOOK_SETTINGS,
   NO_PING_ROLE_VALUE,
@@ -571,23 +572,6 @@ export function resolveWebhookPingSelection(
   return { pingMode: 'role', pingRoleId: validRoleId };
 }
 
-function getBackendEndpoint(): string {
-  let configuredBase = (import.meta.env.VITE_BACKEND_URL || '')
-    .trim()
-    .replace(/\/+$/, '');
-  if (
-    configuredBase &&
-    !configuredBase.startsWith('http://') &&
-    !configuredBase.startsWith('https://') &&
-    !configuredBase.startsWith('/')
-  ) {
-    configuredBase = `https://${configuredBase}`;
-  }
-  return configuredBase
-    ? `${configuredBase}/api/discord/purchase-request`
-    : '/api/discord/purchase-request';
-}
-
 function buildSpendingUrl(projectId?: string): string {
   if (typeof window === 'undefined') return '';
   const basePath = `${window.location.origin}${window.location.pathname}`;
@@ -618,14 +602,13 @@ export async function notifyDiscordPurchaseRequests(params: {
   }
 
   try {
-    const endpoint = getBackendEndpoint();
     const spendingUrl = buildSpendingUrl(params.projectId);
     const cleanFilesUrl = (params.filesUrl || '').trim();
     const cleanFilesCount =
       typeof params.filesCount === 'number' && params.filesCount > 0
         ? Math.floor(params.filesCount)
         : 0;
-    const response = await fetch(endpoint, {
+    const response = await backendFetch('/api/discord/purchase-request', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

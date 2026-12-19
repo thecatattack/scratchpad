@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import dotenv from 'dotenv';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
@@ -58,6 +59,293 @@ interface AuthenticatedRequest extends Request {
     uid: string;
     email: string;
     name: string;
+  };
+  callerAccessToken?: string;
+}
+
+type PasskeyScope = 'team' | 'spending' | 'admin';
+
+const PASSKEY_SESSION_COOKIE = 'sp_gate_session';
+const PASSKEY_SESSION_TTL_SECONDS = 12 * 60 * 60; // 12 hours
+const PASSKEY_SESSION_SECRET =
+  process.env.PASSKEY_SESSION_SECRET?.trim() ||
+  crypto.randomBytes(32).toString('hex');
+
+// In-memory scrypt hashes used ONLY when the matching process.env.*_PASSKEY var is unset
+// and claimed once via POST /api/passkeys/bootstrap.
+const claimedPasskeyHashes = new Map<PasskeyScope, string>();
+let bootstrapClaimed = false;
+
+interface RateLimitRecord {
+  failures: number;
+  windowStart: number;
+}
+const passkeyAttemptMap = new Map<string, RateLimitRecord>();
+const PASSKEY_RATE_WINDOW_MS = 5 * 60 * 1000;
+const PASSKEY_RATE_MAX_FAILURES = 10;
+
+interface GateSessionClaims {
+  team: boolean;
+  spending: boolean;
+  admin: boolean;
+  uid?: string;
+  iat: number;
+  exp: number;
+}
+
+function hashSecretScrypt(secret: string): string {
+  const saltHex = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(secret, Buffer.from(saltHex, 'hex'), 64);
+  return `scrypt$${saltHex}$${derived.toString('hex')}`;
+}
+
+function constantTimeStringEqual(a: string, b: string): boolean {
+  const aDigest = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const bDigest = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(aDigest, bDigest);
+}
+
+function verifyStoredOrEnvSecret(candidate: string, storedSecret: string): boolean {
+  if (!candidate || !storedSecret) return false;
+  if (storedSecret.startsWith('scrypt$')) {
+    const parts = storedSecret.split('$');
+    if (parts.length !== 3) return false;
+    const [, saltHex, hashHex] = parts;
+    if (!saltHex || !hashHex) return false;
+    try {
+      const salt = Buffer.from(saltHex, 'hex');
+      const expected = Buffer.from(hashHex, 'hex');
+      const derived = crypto.scryptSync(candidate, salt, expected.length);
+      return expected.length === derived.length && crypto.timingSafeEqual(expected, derived);
+    } catch {
+      return false;
+    }
+  }
+  if (storedSecret.startsWith('pbkdf2_sha256$')) {
+    const parts = storedSecret.split('$');
+    if (parts.length !== 4) return false;
+    const iterations = Number(parts[1]);
+    const saltHex = parts[2];
+    const hashHex = parts[3];
+    if (!Number.isFinite(iterations) || iterations < 1000 || !saltHex || !hashHex) {
+      return false;
+    }
+    try {
+      const salt = Buffer.from(saltHex, 'hex');
+      const expected = Buffer.from(hashHex, 'hex');
+      const derived = crypto.pbkdf2Sync(
+        candidate,
+        salt,
+        Math.floor(iterations),
+        expected.length,
+        'sha256'
+      );
+      return expected.length === derived.length && crypto.timingSafeEqual(expected, derived);
+    } catch {
+      return false;
+    }
+  }
+  if (storedSecret.startsWith('sha256_legacy$')) {
+    const expectedHex = storedSecret.slice('sha256_legacy$'.length);
+    const candidateHex = crypto
+      .createHash('sha256')
+      .update(candidate, 'utf8')
+      .digest('hex');
+    return constantTimeStringEqual(candidateHex, expectedHex);
+  }
+  return constantTimeStringEqual(candidate, storedSecret);
+}
+
+function getEnvPasskey(scope: PasskeyScope): string {
+  if (scope === 'team') return (process.env.TEAM_PASSKEY || '').trim();
+  if (scope === 'spending') return (process.env.SPENDING_PASSKEY || '').trim();
+  return (process.env.ADMIN_PASSKEY || '').trim();
+}
+
+function isScopeConfigured(scope: PasskeyScope): boolean {
+  return Boolean(getEnvPasskey(scope) || claimedPasskeyHashes.get(scope));
+}
+
+function needsPasskeyBootstrap(): boolean {
+  return (
+    !bootstrapClaimed &&
+    !getEnvPasskey('team') &&
+    !getEnvPasskey('spending') &&
+    !getEnvPasskey('admin')
+  );
+}
+
+function verifyScopePasskey(scope: PasskeyScope, candidate: string): boolean {
+  const envVal = getEnvPasskey(scope);
+  if (envVal) {
+    return verifyStoredOrEnvSecret(candidate, envVal);
+  }
+  const claimedHash = claimedPasskeyHashes.get(scope);
+  if (claimedHash) {
+    return verifyStoredOrEnvSecret(candidate, claimedHash);
+  }
+  return false;
+}
+
+function getClientIp(req: Request): string {
+  const forwarded = req.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.trim()) {
+    return forwarded.split(',')[0].trim();
+  }
+  return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
+function isRateLimited(ip: string, key: string): boolean {
+  const mapKey = `${ip}:${key}`;
+  const now = Date.now();
+  const rec = passkeyAttemptMap.get(mapKey);
+  if (!rec) return false;
+  if (now - rec.windowStart > PASSKEY_RATE_WINDOW_MS) {
+    passkeyAttemptMap.delete(mapKey);
+    return false;
+  }
+  return rec.failures >= PASSKEY_RATE_MAX_FAILURES;
+}
+
+function recordFailedAttempt(ip: string, key: string): void {
+  const mapKey = `${ip}:${key}`;
+  const now = Date.now();
+  const rec = passkeyAttemptMap.get(mapKey);
+  if (!rec || now - rec.windowStart > PASSKEY_RATE_WINDOW_MS) {
+    passkeyAttemptMap.set(mapKey, { failures: 1, windowStart: now });
+  } else {
+    rec.failures += 1;
+  }
+}
+
+function clearFailedAttempts(ip: string, key: string): void {
+  passkeyAttemptMap.delete(`${ip}:${key}`);
+}
+
+function signGateSession(claims: GateSessionClaims): string {
+  const payloadB64 = Buffer.from(JSON.stringify(claims), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', PASSKEY_SESSION_SECRET)
+    .update(payloadB64)
+    .digest('base64url');
+  return `${payloadB64}.${sig}`;
+}
+
+function verifyGateSessionToken(token: string | undefined): GateSessionClaims | null {
+  if (!token || typeof token !== 'string') return null;
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0 || dotIdx >= token.length - 1) return null;
+  const payloadB64 = token.slice(0, dotIdx);
+  const sigB64 = token.slice(dotIdx + 1);
+  const expectedSig = crypto
+    .createHmac('sha256', PASSKEY_SESSION_SECRET)
+    .update(payloadB64)
+    .digest('base64url');
+  if (!constantTimeStringEqual(sigB64, expectedSig)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(payloadB64, 'base64url').toString('utf8')
+    ) as Partial<GateSessionClaims>;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (typeof parsed.exp !== 'number' || parsed.exp <= nowSec) {
+      return null;
+    }
+    return {
+      team: Boolean(parsed.team),
+      spending: Boolean(parsed.spending),
+      admin: Boolean(parsed.admin),
+      ...(typeof parsed.uid === 'string' && parsed.uid ? { uid: parsed.uid } : {}),
+      iat: typeof parsed.iat === 'number' ? parsed.iat : nowSec,
+      exp: parsed.exp,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const val = part.slice(eqIdx + 1).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function readGateSessionFromRequest(req: Request): GateSessionClaims | null {
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieClaims = verifyGateSessionToken(cookies[PASSKEY_SESSION_COOKIE]);
+  const headerToken =
+    typeof req.headers['x-passkey-session'] === 'string'
+      ? req.headers['x-passkey-session'].trim()
+      : '';
+  const headerClaims = verifyGateSessionToken(headerToken);
+  if (cookieClaims && headerClaims) {
+    return {
+      team: cookieClaims.team || headerClaims.team,
+      spending: cookieClaims.spending || headerClaims.spending,
+      admin: cookieClaims.admin || headerClaims.admin,
+      uid: headerClaims.uid || cookieClaims.uid,
+      iat: Math.max(cookieClaims.iat, headerClaims.iat),
+      exp: Math.max(cookieClaims.exp, headerClaims.exp),
+    };
+  }
+  return headerClaims || cookieClaims;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const proto = req.headers['x-forwarded-proto'];
+  if (typeof proto === 'string' && proto.split(',')[0].trim() === 'https') {
+    return true;
+  }
+  return false;
+}
+
+function writeGateSessionCookie(
+  req: Request,
+  res: Response,
+  token: string,
+  maxAgeSeconds = PASSKEY_SESSION_TTL_SECONDS
+): void {
+  const https = isHttpsRequest(req);
+  const parts = [
+    `${PASSKEY_SESSION_COOKIE}=${encodeURIComponent(token)}`,
+    'Path=/',
+    `Max-Age=${maxAgeSeconds}`,
+    'HttpOnly',
+    https ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (https) {
+    parts.push('Secure', 'Partitioned');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function sanitizeClaimsForCaller(
+  claims: GateSessionClaims | null,
+  callerUid?: string
+): { team: boolean; spending: boolean; admin: boolean } {
+  if (!claims) {
+    return { team: false, spending: false, admin: false };
+  }
+  const team = Boolean(claims.team) && isScopeConfigured('team');
+  const uidMatches = Boolean(callerUid && (!claims.uid || claims.uid === callerUid));
+  return {
+    team,
+    spending: Boolean(claims.spending) && uidMatches && isScopeConfigured('spending'),
+    admin: Boolean(claims.admin) && uidMatches && isScopeConfigured('admin'),
   };
 }
 
@@ -596,6 +884,48 @@ function sanitizeRequestFilesUrl(raw: unknown, req: Request): string {
   return '';
 }
 
+async function resolveSupabaseCaller(
+  req: Request
+): Promise<{
+  uid: string;
+  email: string;
+  name: string;
+  accessToken: string;
+} | null> {
+  if (!supabaseAuthClient) return null;
+  const authHeader = req.headers.authorization || '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!match || !match[1]) return null;
+  const accessToken = match[1].trim();
+  try {
+    const { data, error } = await supabaseAuthClient.auth.getUser(accessToken);
+    if (error || !data?.user) return null;
+    const sbUser = data.user;
+    const meta = (sbUser.user_metadata || {}) as Record<string, unknown>;
+    const emailVerified = Boolean(
+      sbUser.email_confirmed_at ||
+        sbUser.confirmed_at ||
+        meta.email_verified === true ||
+        String(meta.email_verified || '').toLowerCase() === 'true'
+    );
+    if (!sbUser.id || !emailVerified) return null;
+    const displayName =
+      typeof meta.full_name === 'string' && meta.full_name.trim()
+        ? meta.full_name.trim()
+        : typeof meta.name === 'string' && meta.name.trim()
+        ? meta.name.trim()
+        : '';
+    return {
+      uid: sbUser.id,
+      email: typeof sbUser.email === 'string' ? sbUser.email : '',
+      name: displayName,
+      accessToken,
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function verifySupabaseCaller(
   req: AuthenticatedRequest,
   res: Response,
@@ -617,9 +947,8 @@ async function verifySupabaseCaller(
   }
 
   try {
-    const { data, error } = await supabaseAuthClient.auth.getUser(
-      match[1].trim()
-    );
+    const accessToken = match[1].trim();
+    const { data, error } = await supabaseAuthClient.auth.getUser(accessToken);
     if (error || !data?.user) {
       res.status(401).json({ ok: false, error: 'Invalid or expired authentication token.' });
       return;
@@ -654,6 +983,7 @@ async function verifySupabaseCaller(
       email: typeof sbUser.email === 'string' ? sbUser.email : '',
       name: displayName,
     };
+    req.callerAccessToken = accessToken;
     next();
   } catch {
     res.status(401).json({ ok: false, error: 'Invalid or expired authentication token.' });
@@ -662,6 +992,7 @@ async function verifySupabaseCaller(
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use(express.json({ limit: '48kb' }));
 
@@ -674,8 +1005,12 @@ async function startServer() {
         return;
       }
       res.setHeader('Access-Control-Allow-Origin', origin);
-      res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-Passkey-Session'
+      );
     }
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -683,6 +1018,285 @@ async function startServer() {
     }
     next();
   });
+
+  app.get('/api/passkeys/status', async (req: Request, res: Response) => {
+    const caller = await resolveSupabaseCaller(req);
+    const claims = readGateSessionFromRequest(req);
+    res.status(200).json({
+      ok: true,
+      needsBootstrap: needsPasskeyBootstrap(),
+      teamConfigured: isScopeConfigured('team'),
+      spendingConfigured: isScopeConfigured('spending'),
+      adminConfigured: isScopeConfigured('admin'),
+      unlocked: sanitizeClaimsForCaller(claims, caller?.uid),
+    });
+  });
+
+  app.post('/api/passkeys/bootstrap', (req: Request, res: Response) => {
+    if (!needsPasskeyBootstrap()) {
+      res.status(409).json({
+        ok: false,
+        error: 'Workspace passkeys are already configured on the server.',
+      });
+      return;
+    }
+    const body = req.body as Record<string, unknown> | undefined;
+    const teamPasskey =
+      typeof body?.teamPasskey === 'string' ? body.teamPasskey.trim().slice(0, 64) : '';
+    const spendingPasskey =
+      typeof body?.spendingPasskey === 'string'
+        ? body.spendingPasskey.trim().slice(0, 64)
+        : '';
+    const adminPasskey =
+      typeof body?.adminPasskey === 'string' ? body.adminPasskey.trim().slice(0, 64) : '';
+
+    if (
+      teamPasskey.length < 6 ||
+      spendingPasskey.length < 6 ||
+      adminPasskey.length < 6
+    ) {
+      res.status(400).json({
+        ok: false,
+        error: 'Each workspace passkey must be at least 6 characters.',
+      });
+      return;
+    }
+
+    claimedPasskeyHashes.set('team', hashSecretScrypt(teamPasskey));
+    claimedPasskeyHashes.set('spending', hashSecretScrypt(spendingPasskey));
+    claimedPasskeyHashes.set('admin', hashSecretScrypt(adminPasskey));
+    bootstrapClaimed = true;
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const nextClaims: GateSessionClaims = {
+      team: true,
+      spending: false,
+      admin: false,
+      iat: nowSec,
+      exp: nowSec + PASSKEY_SESSION_TTL_SECONDS,
+    };
+    const token = signGateSession(nextClaims);
+    writeGateSessionCookie(req, res, token);
+
+    res.status(200).json({
+      ok: true,
+      token,
+      unlocked: { team: true, spending: false, admin: false },
+    });
+  });
+
+  app.post('/api/passkeys/verify', async (req: AuthenticatedRequest, res: Response) => {
+    const body = req.body as Record<string, unknown> | undefined;
+    const scope = body?.scope;
+    const passkey =
+      typeof body?.passkey === 'string' ? body.passkey.trim().slice(0, 64) : '';
+
+    if (scope !== 'team' && scope !== 'spending' && scope !== 'admin') {
+      res.status(400).json({ ok: false, error: 'Invalid passkey scope.' });
+      return;
+    }
+
+    let callerUid: string | undefined;
+    if (scope !== 'team') {
+      const caller = await resolveSupabaseCaller(req);
+      if (!caller) {
+        res.status(401).json({
+          ok: false,
+          error: 'Verified team account required.',
+        });
+        return;
+      }
+      callerUid = caller.uid;
+    } else {
+      const optionalCaller = await resolveSupabaseCaller(req);
+      callerUid = optionalCaller?.uid;
+    }
+
+    if (!isScopeConfigured(scope)) {
+      const envName =
+        scope === 'team'
+          ? 'TEAM_PASSKEY'
+          : scope === 'spending'
+          ? 'SPENDING_PASSKEY'
+          : 'ADMIN_PASSKEY';
+      res.status(503).json({
+        ok: false,
+        error: `Passkey is not configured in server secrets (${envName}).`,
+      });
+      return;
+    }
+
+    const clientIp = getClientIp(req);
+    if (isRateLimited(clientIp, scope)) {
+      res.status(429).json({
+        ok: false,
+        error: 'Too many failed passkey attempts. Wait a few minutes and try again.',
+      });
+      return;
+    }
+
+    if (!passkey || !verifyScopePasskey(scope, passkey)) {
+      recordFailedAttempt(clientIp, scope);
+      res.status(403).json({ ok: false, error: 'Incorrect passkey.' });
+      return;
+    }
+
+    clearFailedAttempts(clientIp, scope);
+
+    const existing = readGateSessionFromRequest(req);
+    const sameUid = Boolean(
+      callerUid && existing?.uid && existing.uid === callerUid
+    );
+    const nowSec = Math.floor(Date.now() / 1000);
+    const nextClaims: GateSessionClaims = {
+      team: (existing?.team ?? false) || scope === 'team',
+      spending:
+        ((sameUid || !existing?.uid) ? Boolean(existing?.spending) : false) ||
+        scope === 'spending',
+      admin:
+        ((sameUid || !existing?.uid) ? Boolean(existing?.admin) : false) ||
+        scope === 'admin',
+      ...(callerUid ? { uid: callerUid } : existing?.uid ? { uid: existing.uid } : {}),
+      iat: nowSec,
+      exp: nowSec + PASSKEY_SESSION_TTL_SECONDS,
+    };
+
+    const token = signGateSession(nextClaims);
+    writeGateSessionCookie(req, res, token);
+
+    res.status(200).json({
+      ok: true,
+      token,
+      unlocked: sanitizeClaimsForCaller(nextClaims, callerUid),
+    });
+  });
+
+  app.post('/api/passkeys/logout', async (req: Request, res: Response) => {
+    const body = req.body as Record<string, unknown> | undefined;
+    const keepTeamUnlocked = body?.keepTeamUnlocked === true;
+    const existing = readGateSessionFromRequest(req);
+
+    if (keepTeamUnlocked && existing?.team && isScopeConfigured('team')) {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const nextClaims: GateSessionClaims = {
+        team: true,
+        spending: false,
+        admin: false,
+        iat: nowSec,
+        exp: nowSec + PASSKEY_SESSION_TTL_SECONDS,
+      };
+      const token = signGateSession(nextClaims);
+      writeGateSessionCookie(req, res, token);
+      res.status(200).json({
+        ok: true,
+        token,
+        unlocked: { team: true, spending: false, admin: false },
+      });
+      return;
+    }
+
+    writeGateSessionCookie(req, res, '', 0);
+    res.status(200).json({
+      ok: true,
+      token: '',
+      unlocked: { team: false, spending: false, admin: false },
+    });
+  });
+
+  app.post(
+    '/api/projects/hash-password',
+    verifySupabaseCaller,
+    (req: AuthenticatedRequest, res: Response) => {
+      const body = req.body as Record<string, unknown> | undefined;
+      const password =
+        typeof body?.password === 'string' ? body.password.trim().slice(0, 64) : '';
+      if (!password) {
+        res.status(400).json({
+          ok: false,
+          error: 'Project editor password cannot be empty.',
+        });
+        return;
+      }
+      const hash = hashSecretScrypt(password);
+      res.status(200).json({ ok: true, hash });
+    }
+  );
+
+  app.post(
+    '/api/projects/verify-password',
+    verifySupabaseCaller,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const body = req.body as Record<string, unknown> | undefined;
+      const projectId =
+        typeof body?.projectId === 'string' ? body.projectId.trim().slice(0, 128) : '';
+      const password =
+        typeof body?.password === 'string' ? body.password.trim().slice(0, 64) : '';
+
+      if (!projectId || !password) {
+        res.status(400).json({ ok: false, error: 'projectId and password are required.' });
+        return;
+      }
+
+      const clientIp = getClientIp(req);
+      const limitKey = `proj:${projectId}`;
+      if (isRateLimited(clientIp, limitKey)) {
+        res.status(429).json({
+          ok: false,
+          error: 'Too many failed password attempts. Please try again later.',
+        });
+        return;
+      }
+
+      if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY || !req.callerAccessToken) {
+        res.status(503).json({
+          ok: false,
+          error: 'Supabase REST configuration is missing on the server.',
+        });
+        return;
+      }
+
+      try {
+        const restUrl = `${SUPABASE_URL.replace(/\/+$/, '')}/rest/v1/projects?id=eq.${encodeURIComponent(
+          projectId
+        )}&select=editor_password&limit=1`;
+        const dbRes = await fetch(restUrl, {
+          method: 'GET',
+          headers: {
+            apikey: SUPABASE_PUBLISHABLE_KEY,
+            Authorization: `Bearer ${req.callerAccessToken}`,
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!dbRes.ok) {
+          res.status(502).json({
+            ok: false,
+            error: 'Could not verify project password against database.',
+          });
+          return;
+        }
+        const rows = (await dbRes.json()) as Array<{ editor_password?: string }>;
+        const storedSecret =
+          Array.isArray(rows) && rows[0] && typeof rows[0].editor_password === 'string'
+            ? rows[0].editor_password.trim()
+            : '';
+
+        if (!storedSecret || !verifyStoredOrEnvSecret(password, storedSecret)) {
+          recordFailedAttempt(clientIp, limitKey);
+          res.status(200).json({ ok: false });
+          return;
+        }
+
+        clearFailedAttempts(clientIp, limitKey);
+        res.status(200).json({ ok: true });
+      } catch {
+        res.status(502).json({
+          ok: false,
+          error: 'Failed to reach database for password verification.',
+        });
+      }
+    }
+  );
 
   app.post(
     '/api/discord/purchase-request',
