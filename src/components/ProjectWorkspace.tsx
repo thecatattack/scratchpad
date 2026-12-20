@@ -2495,10 +2495,23 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                                     canEdit: editable,
                                   })
                                 }
-                                title="Files"
-                                className="p-1.5 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                                title={
+                                  p.attachedFiles.length > 0
+                                    ? `Files (${p.attachedFiles.length})`
+                                    : 'Files'
+                                }
+                                className={`inline-flex items-center gap-0.5 p-1.5 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 ${
+                                  p.attachedFiles.length > 0
+                                    ? 'text-red-500'
+                                    : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white'
+                                }`}
                               >
                                 <Paperclip className="w-3.5 h-3.5" />
+                                {p.attachedFiles.length > 0 ? (
+                                  <span className="text-[10px] font-mono-tabular font-bold">
+                                    {p.attachedFiles.length}
+                                  </span>
+                                ) : null}
                               </button>
                             </>
                           ) : null}
@@ -4717,7 +4730,11 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                       canEdit: editable,
                     })
                   }
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-zinc-200 dark:border-zinc-700 hover:border-red-500 text-xs font-medium whitespace-nowrap"
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs font-medium whitespace-nowrap transition-colors ${
+                    p.attachedFiles.length > 0
+                      ? 'border-red-500/40 bg-red-600/10 text-red-600 dark:text-red-400 hover:border-red-500'
+                      : 'border-zinc-200 dark:border-zinc-700 hover:border-red-500'
+                  }`}
                 >
                   <Paperclip className="w-3 h-3" />
                   <span>Files ({p.attachedFiles.length})</span>
@@ -4923,10 +4940,21 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                         canEdit: editable,
                       })
                     }
-                    title="Files"
-                    className="p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
+                    title={
+                      p.attachedFiles.length > 0
+                        ? `Files (${p.attachedFiles.length})`
+                        : 'Files'
+                    }
+                    className={`inline-flex items-center gap-0.5 p-1.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 ${
+                      p.attachedFiles.length > 0 ? 'text-red-500' : 'text-zinc-500'
+                    }`}
                   >
                     <Paperclip className="w-4 h-4" />
+                    {p.attachedFiles.length > 0 ? (
+                      <span className="text-[10px] font-mono-tabular font-bold">
+                        {p.attachedFiles.length}
+                      </span>
+                    ) : null}
                   </button>
                   {(() => {
                     const pdfCount = getPartDrawingPdfs(p).length;
@@ -5113,7 +5141,11 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                       canEdit: editable,
                     })
                   }
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-zinc-200 dark:border-zinc-700 hover:border-red-500 text-xs font-medium"
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs font-medium whitespace-nowrap transition-colors ${
+                    p.attachedFiles.length > 0
+                      ? 'border-red-500/40 bg-red-600/10 text-red-600 dark:text-red-400 hover:border-red-500'
+                      : 'border-zinc-200 dark:border-zinc-700 hover:border-red-500'
+                  }`}
                 >
                   <Paperclip className="w-3 h-3" />
                   <span>Files ({p.attachedFiles.length})</span>
@@ -5277,7 +5309,11 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                       canEdit: editable,
                     })
                   }
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-zinc-200 dark:border-zinc-700 hover:border-red-500 text-xs font-medium"
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs font-medium whitespace-nowrap transition-colors ${
+                    p.attachedFiles.length > 0
+                      ? 'border-red-500/40 bg-red-600/10 text-red-600 dark:text-red-400 hover:border-red-500'
+                      : 'border-zinc-200 dark:border-zinc-700 hover:border-red-500'
+                  }`}
                 >
                   <Paperclip className="w-3 h-3" />
                   <span>Files ({p.attachedFiles.length})</span>
