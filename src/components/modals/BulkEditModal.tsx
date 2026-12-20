@@ -16,6 +16,7 @@ import { useApp } from '../../context/AppContext';
 import { computeNextPartSnapshot } from '../../utils/undoHelpers';
 import {
   DiscordPurchaseRequestItem,
+  formatWebhookMaterialSummary,
   notifyDiscordPurchaseRequests,
   resolveDefaultWebhookSelection,
   resolveWebhookPingSelection,
@@ -554,6 +555,9 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
             vendorLink: itemCostsMoney ? afterSample.vendorLink : '',
             pictureUrl: afterSample.pictureUrl || '',
             notes: afterSample.notes,
+            ...(isOutsourcedPart
+              ? { materialSummary: formatWebhookMaterialSummary(afterSample) }
+              : {}),
           });
         }
         if (purchaseItems.length > 0 && sendWebhook) {

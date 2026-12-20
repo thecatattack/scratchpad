@@ -68,6 +68,7 @@ import {
   PartFileAttachmentSelection,
   createAndUploadRequestFilesBundle,
   createDefaultPartFileSelection,
+  formatWebhookMaterialSummary,
   notifyDiscordPurchaseRequests,
   resolveDefaultWebhookSelection,
   resolveWebhookPingSelection,
@@ -2114,6 +2115,9 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                 vendorLink: isFreeOutsourced ? '' : p.vendorLink,
                 pictureUrl: p.pictureUrl || '',
                 notes: p.notes,
+                ...(source === 'Outsourced'
+                  ? { materialSummary: formatWebhookMaterialSummary(p) }
+                  : {}),
               },
             ],
           });

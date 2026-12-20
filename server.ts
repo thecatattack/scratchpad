@@ -50,6 +50,7 @@ interface PurchaseRequestItemInput {
   vendorLink: string;
   pictureUrl: string;
   notes: string;
+  materialSummary: string;
 }
 
 type RequestKind = 'purchase' | 'outsourced' | 'spares' | 'split' | 'bulk';
@@ -486,6 +487,10 @@ function sanitizeItem(raw: unknown): PurchaseRequestItemInput | null {
   const costsMoney = obj.costsMoney === false ? false : true;
   const notes =
     typeof obj.notes === 'string' ? escapeDiscordText(obj.notes, 800) : '';
+  const materialSummary =
+    typeof obj.materialSummary === 'string'
+      ? escapeDiscordText(obj.materialSummary, 160)
+      : '';
 
   return {
     partName,
@@ -504,6 +509,7 @@ function sanitizeItem(raw: unknown): PurchaseRequestItemInput | null {
     vendorLink: costsMoney ? vendorLink : '',
     pictureUrl,
     notes,
+    materialSummary,
   };
 }
 
@@ -518,6 +524,22 @@ function getOrderQty(item: PurchaseRequestItemInput): number {
   return item.source === 'Inventory'
     ? item.sparesRequested
     : item.quantity + item.sparesRequested;
+}
+
+function getSharedNonEmptyAttr(
+  values: string[],
+  caseInsensitive = false
+): string | null {
+  if (values.length === 0) return null;
+  const firstRaw = values[0].trim();
+  if (!firstRaw) return null;
+  const firstNorm = caseInsensitive ? firstRaw.toLowerCase() : firstRaw;
+  for (let i = 1; i < values.length; i++) {
+    const val = values[i].trim();
+    const norm = caseInsensitive ? val.toLowerCase() : val;
+    if (norm !== firstNorm) return null;
+  }
+  return firstRaw;
 }
 
 function buildDiscordPayload(params: {
@@ -645,6 +667,9 @@ function buildDiscordPayload(params: {
     const lines = [
       `**Project:** ${projectName} • **Sub:** ${item.subassemblyLabel || '—'} • **Status:** ${item.status}`,
       `**Part #:** \`${partLabel}\` • **${supplierTitle}:** ${supplierDisplay}`,
+      ...(item.source === 'Outsourced'
+        ? [`**Material:** ${item.materialSummary || '—'}`]
+        : []),
       `**${qtyFieldName}:** ${qtyFieldValue} • **Priority:** ${item.priority}`,
       isFreeOutsourced
         ? `**Cost:** No Cost (Sponsor / Free)${
@@ -705,13 +730,83 @@ function buildDiscordPayload(params: {
     : '—';
 
   const allOutsourced = items.every((item) => item.source === 'Outsourced');
+  const allFreeOutsourced = items.every(
+    (item) => item.source === 'Outsourced' && !item.costsMoney
+  );
   const bulkTitle = allOutsourced
     ? `Bulk Outsourced Request (${items.length} parts)`
     : `Bulk Purchase Request (${items.length} parts)`;
 
+  const sharedSupplier = getSharedNonEmptyAttr(
+    items.map((item) => item.vendorOrManufacturer),
+    true
+  );
+  const allSameLink = items.every(
+    (item) => (item.vendorLink || '') === (items[0].vendorLink || '')
+  );
+  const sharedSubassembly = getSharedNonEmptyAttr(
+    items.map((item) => item.subassemblyLabel)
+  );
+  const allEmptySubassembly = items.every(
+    (item) => !item.subassemblyLabel.trim()
+  );
+  const sharedStatus = getSharedNonEmptyAttr(
+    items.map((item) => item.status)
+  );
+  const sharedPriority = getSharedNonEmptyAttr(
+    items.map((item) => item.priority)
+  );
+  const sharedMaterial = getSharedNonEmptyAttr(
+    items.map((item) => item.materialSummary),
+    true
+  );
+  const allEmptyMaterial = items.every(
+    (item) => !item.materialSummary.trim()
+  );
+  const allSamePartType = items.every(
+    (item) => item.partType === items[0].partType
+  );
+  const sharedSupplierTitle = allSamePartType
+    ? items[0].partType === 'COTS'
+      ? 'Vendor'
+      : 'Manufacturer'
+    : 'Vendor / Mfr';
+
   const headerLine = `**Project:** ${projectName} • **Parts:** ${items.length} • **Est. Total:** ${combinedEstimateStr}${spendingLinkBit}${filesLinkBit}`;
+  const sharedGroupOne: string[] = [];
+  if (sharedSupplier) {
+    const sharedSupplierDisplay =
+      !allFreeOutsourced && allSameLink && items[0].vendorLink
+        ? `[${sharedSupplier}](${items[0].vendorLink})`
+        : sharedSupplier;
+    sharedGroupOne.push(`**${sharedSupplierTitle}:** ${sharedSupplierDisplay}`);
+  }
+  if (sharedSubassembly) {
+    sharedGroupOne.push(`**Sub:** ${sharedSubassembly}`);
+  }
+  if (sharedMaterial) {
+    sharedGroupOne.push(`**Material:** ${sharedMaterial}`);
+  } else if (allOutsourced && allEmptyMaterial) {
+    sharedGroupOne.push('**Material:** —');
+  }
+
+  const sharedGroupTwo: string[] = [];
+  if (sharedStatus) {
+    sharedGroupTwo.push(`**Status:** ${sharedStatus}`);
+  }
+  if (sharedPriority) {
+    sharedGroupTwo.push(`**Priority:** ${sharedPriority}`);
+  }
+
   const itemBlocks: string[] = [headerLine];
-  let charCount = headerLine.length + 2;
+  if (sharedGroupOne.length > 0) {
+    itemBlocks.push(sharedGroupOne.join(' • '));
+  }
+  if (sharedGroupTwo.length > 0) {
+    itemBlocks.push(sharedGroupTwo.join(' • '));
+  }
+
+  let charCount = itemBlocks.join('\n').length + 2;
   let includedCount = 0;
 
   for (let idx = 0; idx < items.length; idx++) {
@@ -738,17 +833,47 @@ function buildDiscordPayload(params: {
       item.unitPrice !== null
         ? `$${(orderQty * item.unitPrice).toFixed(2)}`
         : '—';
-    const costSummary = isFreeOutsourced
+    const costSummary = allFreeOutsourced
+      ? `${orderQty} ea`
+      : isFreeOutsourced
       ? `No Cost (${orderQty} ea)`
       : `${unitPriceLabel} / **${estTotalLabel}** (${orderQty} ea)`;
-    const picBit = item.pictureUrl ? ` • [Pic](${item.pictureUrl})` : '';
-    const notesBit = item.notes
-      ? ` • Notes: ${item.notes.slice(0, 90)}${item.notes.length > 90 ? '…' : ''}`
-      : '';
+
+    const titleTags: string[] = [];
+    if (!sharedStatus) titleTags.push(`**${item.status}**`);
+    if (!sharedPriority) titleTags.push(item.priority);
+    const titleSuffix =
+      titleTags.length > 0 ? ` — ${titleTags.join(' • ')}` : '';
+
+    const detailBits: string[] = [];
+    if (!sharedSubassembly && !allEmptySubassembly) {
+      detailBits.push(item.subassemblyLabel || '—');
+    }
+    if (!sharedSupplier) {
+      detailBits.push(`${supplierTitle}: ${supplierDisplay}`);
+    } else if (!isFreeOutsourced && !allSameLink && item.vendorLink) {
+      detailBits.push(`[Link](${item.vendorLink})`);
+    }
+    if (
+      item.source === 'Outsourced' &&
+      !sharedMaterial &&
+      !(allOutsourced && allEmptyMaterial)
+    ) {
+      detailBits.push(`Mat: ${item.materialSummary || '—'}`);
+    }
+    detailBits.push(qtyLabel, costSummary);
+    if (item.pictureUrl) {
+      detailBits.push(`[Pic](${item.pictureUrl})`);
+    }
+    if (item.notes) {
+      detailBits.push(
+        `Notes: ${item.notes.slice(0, 90)}${item.notes.length > 90 ? '…' : ''}`
+      );
+    }
 
     const block =
-      `**${idx + 1}. ${item.partName}** (\`${partLabel}\`) — **${item.status}** • ${item.priority}\n` +
-      `  ${item.subassemblyLabel || '—'} • ${supplierTitle}: ${supplierDisplay} • ${qtyLabel} • ${costSummary}${picBit}${notesBit}`;
+      `**${idx + 1}. ${item.partName}** (\`${partLabel}\`)${titleSuffix}\n` +
+      `  ${detailBits.join(' • ')}`;
 
     if (charCount + block.length + 60 > 3950) {
       break;

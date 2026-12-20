@@ -18,6 +18,7 @@ import {
   collectWebhookAttachmentsForEntries,
   createAndUploadRequestFilesBundle,
   createDefaultPartFileSelection,
+  formatWebhookMaterialSummary,
   notifyDiscordPurchaseRequests,
   resolveDefaultWebhookSelection,
   resolveWebhookPingSelection,
@@ -505,6 +506,9 @@ export const BulkRequestModal: React.FC<BulkRequestModalProps> = ({
           vendorLink: nextLink,
           pictureUrl: agg.pictureUrl || '',
           notes: nextNotes,
+          ...(mode === 'outsourced'
+            ? { materialSummary: formatWebhookMaterialSummary(agg) }
+            : {}),
         });
       }
 

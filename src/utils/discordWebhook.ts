@@ -46,6 +46,7 @@ export interface DiscordPurchaseRequestItem {
   vendorLink?: string;
   pictureUrl?: string;
   notes?: string;
+  materialSummary?: string;
 }
 
 export type DiscordPurchaseRequestKind =
@@ -114,6 +115,41 @@ export interface RequestFilesBundle {
 
 export function getStoredFileKey(file: StoredFileRef): string {
   return (file.storagePath || file.url || file.name || '').trim();
+}
+
+export function formatWebhookMaterialSummary(part: {
+  materialCategory?: string;
+  materialName?: string;
+  stockShape?: string;
+  dimensions?: StockDimensions;
+}): string {
+  const category = (part.materialCategory || '').trim();
+  const name = (part.materialName || '').trim();
+  const shape = (part.stockShape || '').trim();
+
+  if (category === 'Stock Material') {
+    const tokens: string[] = [];
+    if (name) tokens.push(name);
+    if (shape) tokens.push(shape);
+    const dims = part.dimensions || {};
+    const dimEntries = [
+      dims.length?.trim() ? `L:${dims.length.trim()}` : '',
+      dims.width?.trim() ? `W:${dims.width.trim()}` : '',
+      dims.height?.trim() ? `H:${dims.height.trim()}` : '',
+      dims.thickness?.trim() ? `T:${dims.thickness.trim()}` : '',
+      dims.innerDiameter?.trim() ? `ID:${dims.innerDiameter.trim()}` : '',
+      dims.outerDiameter?.trim() ? `OD:${dims.outerDiameter.trim()}` : '',
+    ].filter(Boolean);
+    if (dimEntries.length > 0) {
+      tokens.push(`(${dimEntries.join(' × ')})`);
+    }
+    return (tokens.join(' ') || 'Stock Material').slice(0, 160);
+  }
+
+  if (name && category) {
+    return `${name} (${category})`.slice(0, 160);
+  }
+  return (name || category).slice(0, 160);
 }
 
 export function classifyPartAttachedFiles(

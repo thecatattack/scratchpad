@@ -37,6 +37,7 @@ import {
   PartFileAttachmentSelection,
   createAndUploadRequestFilesBundle,
   createDefaultPartFileSelection,
+  formatWebhookMaterialSummary,
   notifyDiscordPurchaseRequests,
   resolveDefaultWebhookSelection,
   resolveWebhookPingSelection,
@@ -1792,6 +1793,7 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                           vendorLink: nextLink,
                           pictureUrl: part.pictureUrl || '',
                           notes: nextNotes,
+                          materialSummary: formatWebhookMaterialSummary(part),
                         },
                       ],
                     });
@@ -2249,6 +2251,12 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                             vendorLink: nextLink,
                             pictureUrl: part.pictureUrl || '',
                             notes: nextNotes,
+                            ...(spareSource === 'Outsourced'
+                              ? {
+                                  materialSummary:
+                                    formatWebhookMaterialSummary(part),
+                                }
+                              : {}),
                           },
                         ],
                       });
