@@ -774,15 +774,116 @@ export async function deleteTeamFile(
   }
 }
 
+export function extractTeamStoragePath(urlOrPath: string): string | null {
+  const raw = (urlOrPath || '').trim();
+  if (!raw || raw.startsWith('blob:') || raw.startsWith('data:')) {
+    return null;
+  }
+
+  let candidate = '';
+  if (!raw.startsWith('http://') && !raw.startsWith('https://')) {
+    candidate = raw.replace(/^\/+/, '').split('?')[0];
+  } else {
+    const markers = [
+      `/storage/v1/object/public/${TEAM_STORAGE_BUCKET}/`,
+      `/storage/v1/object/sign/${TEAM_STORAGE_BUCKET}/`,
+      `/storage/v1/object/authenticated/${TEAM_STORAGE_BUCKET}/`,
+      `/storage/v1/object/${TEAM_STORAGE_BUCKET}/`,
+    ];
+    for (const marker of markers) {
+      const idx = raw.indexOf(marker);
+      if (idx !== -1) {
+        try {
+          candidate = decodeURIComponent(
+            raw.slice(idx + marker.length).split('?')[0]
+          );
+        } catch {
+          candidate = raw.slice(idx + marker.length).split('?')[0];
+        }
+        break;
+      }
+    }
+  }
+
+  const cleaned = candidate.replace(/^\/+/, '').trim();
+  if (!cleaned || cleaned.includes('..')) {
+    return null;
+  }
+  return cleaned;
+}
+
+interface SignedUrlCacheEntry {
+  signedUrl: string;
+  expiresAtMs: number;
+}
+
+const signedUrlCache = new Map<string, SignedUrlCacheEntry>();
+const inflightSignedUrlRequests = new Map<string, Promise<string>>();
+
+export async function resolveTeamFileUrl(
+  urlOrPath: string,
+  options?: { storagePath?: string; expiresInSeconds?: number }
+): Promise<string> {
+  const rawUrl = (urlOrPath || '').trim();
+  if (rawUrl.startsWith('blob:') || rawUrl.startsWith('data:')) {
+    return rawUrl;
+  }
+
+  const storagePath =
+    extractTeamStoragePath(options?.storagePath || '') ||
+    extractTeamStoragePath(rawUrl);
+
+  if (!storagePath) {
+    return rawUrl;
+  }
+
+  const ttlSeconds = Math.max(
+    60,
+    Math.min(60 * 60 * 24 * 7, Math.floor(options?.expiresInSeconds ?? 3600))
+  );
+  const cacheKey = `${storagePath}::${ttlSeconds}`;
+  const minRemainingMs = Math.min(120_000, ttlSeconds * 250);
+  const cached = signedUrlCache.get(cacheKey);
+  if (cached && cached.expiresAtMs - Date.now() > minRemainingMs) {
+    return cached.signedUrl;
+  }
+
+  const existingInflight = inflightSignedUrlRequests.get(cacheKey);
+  if (existingInflight) {
+    return existingInflight;
+  }
+
+  const promise = (async () => {
+    try {
+      const { data, error } = await supabase.storage
+        .from(TEAM_STORAGE_BUCKET)
+        .createSignedUrl(storagePath, ttlSeconds);
+
+      if (error || !data?.signedUrl) {
+        return '';
+      }
+
+      signedUrlCache.set(cacheKey, {
+        signedUrl: data.signedUrl,
+        expiresAtMs: Date.now() + ttlSeconds * 1000,
+      });
+      return data.signedUrl;
+    } catch {
+      return '';
+    } finally {
+      inflightSignedUrlRequests.delete(cacheKey);
+    }
+  })();
+
+  inflightSignedUrlRequests.set(cacheKey, promise);
+  return promise;
+}
+
 export async function deleteTeamFileByUrl(url: string): Promise<void> {
   if (!url) return;
-  const marker = `/storage/v1/object/public/${TEAM_STORAGE_BUCKET}/`;
-  const idx = url.indexOf(marker);
-  if (idx === -1) return;
+  const storagePath = extractTeamStoragePath(url);
+  if (!storagePath) return;
   try {
-    const rawPath = url.slice(idx + marker.length).split('?')[0];
-    const storagePath = decodeURIComponent(rawPath);
-    if (!storagePath) return;
     await supabase.storage.from(TEAM_STORAGE_BUCKET).remove([storagePath]);
   } catch {
     // Ignore if already deleted or external URL
@@ -828,8 +929,10 @@ export async function downloadStoredFileWithFilename(params: {
   downloadName: string;
 }): Promise<void> {
   let blob: Blob | null = null;
-  const cleanPath = (params.storagePath || '').trim().replace(/^\/+/, '');
-  if (cleanPath && !cleanPath.includes('..')) {
+  const cleanPath =
+    extractTeamStoragePath(params.storagePath || '') ||
+    extractTeamStoragePath(params.url || '');
+  if (cleanPath) {
     const { data, error } = await supabase.storage
       .from(TEAM_STORAGE_BUCKET)
       .download(cleanPath);
@@ -839,11 +942,16 @@ export async function downloadStoredFileWithFilename(params: {
   }
 
   if (!blob && params.url) {
-    const response = await fetch(params.url);
-    if (!response.ok) {
-      throw new Error(`Download failed (${response.status}).`);
+    const resolved = await resolveTeamFileUrl(params.url, {
+      storagePath: params.storagePath,
+    });
+    if (resolved) {
+      const response = await fetch(resolved);
+      if (!response.ok) {
+        throw new Error(`Download failed (${response.status}).`);
+      }
+      blob = await response.blob();
     }
-    blob = await response.blob();
   }
 
   if (!blob) {

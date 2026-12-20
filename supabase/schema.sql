@@ -277,40 +277,48 @@ create policy "admins_select_self"
   on public.admins for select
   using (auth.uid() = uid);
 
--- Settings policies
+-- Settings policies (verified team members, scoped to valid settings keys)
 drop policy if exists "settings_verified_all" on public.settings;
 create policy "settings_verified_all"
   on public.settings for all
-  using (public.is_verified_user())
-  with check (public.is_verified_user());
+  using (
+    public.is_verified_user()
+    and team_code = 'FRC451'
+    and id in ('machines', 'catalog', 'webhook')
+  )
+  with check (
+    public.is_verified_user()
+    and team_code = 'FRC451'
+    and id in ('machines', 'catalog', 'webhook')
+  );
 
--- Storage meta policies
+-- Storage meta policies (verified team members, scoped to 'usage' ledger)
 drop policy if exists "storage_meta_verified_all" on public.storage_meta;
 create policy "storage_meta_verified_all"
   on public.storage_meta for all
-  using (public.is_verified_user())
-  with check (public.is_verified_user());
+  using (public.is_verified_user() and team_code = 'FRC451' and id = 'usage')
+  with check (public.is_verified_user() and team_code = 'FRC451' and id = 'usage');
 
--- Projects policies
+-- Projects policies (verified team members)
 drop policy if exists "projects_verified_all" on public.projects;
 create policy "projects_verified_all"
   on public.projects for all
-  using (public.is_verified_user())
-  with check (public.is_verified_user());
+  using (public.is_verified_user() and team_code = 'FRC451')
+  with check (public.is_verified_user() and team_code = 'FRC451');
 
--- Subassemblies policies
+-- Subassemblies policies (verified team members)
 drop policy if exists "subassemblies_verified_all" on public.subassemblies;
 create policy "subassemblies_verified_all"
   on public.subassemblies for all
-  using (public.is_verified_user())
-  with check (public.is_verified_user());
+  using (public.is_verified_user() and team_code = 'FRC451')
+  with check (public.is_verified_user() and team_code = 'FRC451');
 
--- Parts policies
+-- Parts policies (verified team members)
 drop policy if exists "parts_verified_all" on public.parts;
 create policy "parts_verified_all"
   on public.parts for all
-  using (public.is_verified_user())
-  with check (public.is_verified_user());
+  using (public.is_verified_user() and team_code = 'FRC451')
+  with check (public.is_verified_user() and team_code = 'FRC451');
 
 -- User preferences policies (strictly per-user)
 drop policy if exists "user_preferences_owner_all" on public.user_preferences;
@@ -319,7 +327,7 @@ create policy "user_preferences_owner_all"
   using (auth.uid() = uid and public.is_verified_user())
   with check (auth.uid() = uid and public.is_verified_user());
 
--- User activity policies (readable by verified team for Admin Console; write/delete strictly per-user)
+-- User activity policies (readable by verified team for Admin Console; insert/delete strictly per-user; no UPDATE policy so logs are immutable)
 drop policy if exists "user_activity_owner_all" on public.user_activity;
 drop policy if exists "user_activity_verified_select" on public.user_activity;
 drop policy if exists "user_activity_owner_insert" on public.user_activity;
@@ -371,15 +379,16 @@ begin
 exception when duplicate_object then null;
 end $$;
 
--- 13. Storage bucket and policies for team CAD files, drawings, and images
+-- 13. Private storage bucket and verified-only policies for team CAD files, drawings, and images
 insert into storage.buckets (id, name, public)
-values ('team-files', 'team-files', true)
-on conflict (id) do update set public = true;
+values ('team-files', 'team-files', false)
+on conflict (id) do update set public = false;
 
 drop policy if exists "team_files_public_read" on storage.objects;
-create policy "team_files_public_read"
+drop policy if exists "team_files_verified_read" on storage.objects;
+create policy "team_files_verified_read"
   on storage.objects for select
-  using (bucket_id = 'team-files');
+  using (bucket_id = 'team-files' and public.is_verified_user());
 
 drop policy if exists "team_files_verified_insert" on storage.objects;
 create policy "team_files_verified_insert"
@@ -397,7 +406,22 @@ create policy "team_files_verified_delete"
   on storage.objects for delete
   using (bucket_id = 'team-files' and public.is_verified_user());
 
--- 14. Explicit schema, table, and function grants for authenticated users
+-- 14. Explicit privilege lockdown: revoke anon/public access, grant only to authenticated
+revoke all on table
+  public.admins,
+  public.settings,
+  public.storage_meta,
+  public.projects,
+  public.subassemblies,
+  public.parts,
+  public.user_preferences,
+  public.user_activity
+  from public, anon;
+
+revoke all on function public.is_verified_user() from public, anon;
+revoke all on function public.record_team_storage_upload(bigint, text, bigint) from public, anon;
+revoke all on function public.record_team_storage_deletion(bigint, text) from public, anon;
+
 grant usage on schema public to authenticated;
 grant select on public.admins to authenticated;
 grant select, insert, update, delete on

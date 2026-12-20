@@ -21,6 +21,8 @@ const SUPABASE_PUBLISHABLE_KEY =
   process.env.SUPABASE_PUBLISHABLE_KEY?.trim() ||
   process.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim() ||
   'sb_publishable_uWX2nOMbEQLMgcx8ZGMrWw_gQjMZ4Rd';
+const SUPABASE_SERVICE_ROLE_KEY =
+  process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || '';
 
 const supabaseAuthClient =
   SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY
@@ -1115,6 +1117,25 @@ async function verifySupabaseCaller(
   }
 }
 
+function verifyTeamGateSession(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): void {
+  if (isScopeConfigured('team')) {
+    const claims = readGateSessionFromRequest(req);
+    if (!claims?.team) {
+      res.status(403).json({
+        ok: false,
+        code: 'TEAM_GATE_REQUIRED',
+        error: 'Team passkey session expired or missing. Re-enter the team passkey and try again.',
+      });
+      return;
+    }
+  }
+  next();
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
@@ -1122,6 +1143,9 @@ async function startServer() {
   app.use(express.json({ limit: '48kb' }));
 
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
     const origin = req.headers.origin;
     res.setHeader('Vary', 'Origin');
     if (origin) {
@@ -1331,6 +1355,7 @@ async function startServer() {
   app.post(
     '/api/projects/hash-password',
     verifySupabaseCaller,
+    verifyTeamGateSession,
     (req: AuthenticatedRequest, res: Response) => {
       const body = req.body as Record<string, unknown> | undefined;
       const password =
@@ -1350,6 +1375,7 @@ async function startServer() {
   app.post(
     '/api/projects/verify-password',
     verifySupabaseCaller,
+    verifyTeamGateSession,
     async (req: AuthenticatedRequest, res: Response) => {
       const body = req.body as Record<string, unknown> | undefined;
       const projectId =
@@ -1384,13 +1410,20 @@ async function startServer() {
         const restUrl = `${SUPABASE_URL.replace(/\/+$/, '')}/rest/v1/projects?id=eq.${encodeURIComponent(
           projectId
         )}&select=editor_password&limit=1`;
+        const dbHeaders: Record<string, string> = SUPABASE_SERVICE_ROLE_KEY
+          ? {
+              apikey: SUPABASE_SERVICE_ROLE_KEY,
+              Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+              Accept: 'application/json',
+            }
+          : {
+              apikey: SUPABASE_PUBLISHABLE_KEY,
+              Authorization: `Bearer ${req.callerAccessToken}`,
+              Accept: 'application/json',
+            };
         const dbRes = await fetch(restUrl, {
           method: 'GET',
-          headers: {
-            apikey: SUPABASE_PUBLISHABLE_KEY,
-            Authorization: `Bearer ${req.callerAccessToken}`,
-            Accept: 'application/json',
-          },
+          headers: dbHeaders,
           signal: AbortSignal.timeout(8000),
         });
         if (!dbRes.ok) {
@@ -1426,6 +1459,7 @@ async function startServer() {
   app.post(
     '/api/discord/purchase-request',
     verifySupabaseCaller,
+    verifyTeamGateSession,
     async (req: AuthenticatedRequest, res: Response) => {
       const webhookUrl = validateDiscordWebhookUrl(
         process.env.DISCORD_WEBHOOK_URL

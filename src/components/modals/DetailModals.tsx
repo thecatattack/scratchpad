@@ -23,6 +23,7 @@ import {
 } from '../../types';
 import { UndoScope, useApp } from '../../context/AppContext';
 import {
+  downloadStoredFileWithFilename,
   formatFileSize,
   uploadTeamFile,
   validateFileSize,
@@ -44,6 +45,7 @@ import {
 } from '../../utils/discordWebhook';
 import { CustomSelect } from '../ui/CustomSelect';
 import { Modal } from '../ui/Modal';
+import { useSignedTeamFileUrl } from '../ui/SignedStorageMedia';
 import { SubassemblyLabels } from '../ui/SubassemblyLabels';
 import { WebhookFileAttachments } from '../ui/WebhookFileAttachments';
 import { WebhookNotifyControls } from '../ui/WebhookNotifyControls';
@@ -247,6 +249,22 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
     }
   }, [modal]);
 
+  const modalDrawingPdfs =
+    modal?.type === 'drawing' ? getPartDrawingPdfs(modal.part) : [];
+  const clampedDrawingIdx =
+    modalDrawingPdfs.length > 0
+      ? Math.min(selectedDrawingIndex, modalDrawingPdfs.length - 1)
+      : 0;
+  const activeModalPdf =
+    modal?.type === 'drawing' ? modalDrawingPdfs[clampedDrawingIdx] || null : null;
+  const { resolvedUrl: signedModalPdfUrl } = useSignedTeamFileUrl(
+    activeModalPdf?.url,
+    activeModalPdf?.storagePath
+  );
+  const { resolvedUrl: signedModalPictureUrl } = useSignedTeamFileUrl(
+    modal?.type === 'picture' ? modal.part.pictureUrl : ''
+  );
+
   if (!modal) return null;
 
   const part = modal.part;
@@ -325,14 +343,16 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
   };
 
   const triggerDownload = (file: StoredFileRef) => {
-    const a = document.createElement('a');
-    a.href = file.url;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    a.download = file.name;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    void downloadStoredFileWithFilename({
+      url: file.url,
+      storagePath: file.storagePath,
+      downloadName: file.name,
+    }).catch((err) => {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : `Failed to download ${file.name}.`
+      );
+    });
   };
 
   // 1. Assigned Machines Pop-up
@@ -613,15 +633,14 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                       </button>
 
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <a
-                          href={file.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
+                        <button
+                          type="button"
+                          onClick={() => triggerDownload(file)}
                           className="p-2 rounded-lg hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-300"
-                          title="Open / Download"
+                          title="Download"
                         >
                           <Download className="w-4 h-4" />
-                        </a>
+                        </button>
                         {modal.canEdit ? (
                           <button
                             type="button"
@@ -949,29 +968,37 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
                     </span>
                     <div className="flex items-center gap-2">
                       <a
-                        href={activePdf.url}
+                        href={signedModalPdfUrl || undefined}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white font-semibold"
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white font-semibold ${
+                          signedModalPdfUrl ? '' : 'opacity-50 pointer-events-none'
+                        }`}
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
                         <span>Open / Download PDF</span>
                       </a>
-                      <a
-                        href={activePdf.url}
-                        download={activePdf.name}
+                      <button
+                        type="button"
+                        onClick={() => triggerDownload(activePdf)}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-red-500 font-semibold text-zinc-700 dark:text-zinc-200"
                       >
                         <Download className="w-3.5 h-3.5" />
                         <span>Download</span>
-                      </a>
+                      </button>
                     </div>
                   </div>
-                  <iframe
-                    src={activePdf.url}
-                    title={`Drawing ${part.partNumber} — ${activePdf.name}`}
-                    className="w-full h-[55vh] rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white"
-                  />
+                  {signedModalPdfUrl ? (
+                    <iframe
+                      src={signedModalPdfUrl}
+                      title={`Drawing ${part.partNumber} — ${activePdf.name}`}
+                      className="w-full h-[55vh] rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white"
+                    />
+                  ) : (
+                    <div className="w-full h-[55vh] rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] flex items-center justify-center text-xs text-zinc-500">
+                      Loading PDF preview...
+                    </div>
+                  )}
                 </div>
               ) : null}
             </div>
@@ -1070,20 +1097,26 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
         <div className="space-y-4">
           {part.pictureUrl ? (
             <div className="space-y-3">
-              <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] overflow-hidden flex items-center justify-center max-h-[60vh]">
-                <img
-                  src={part.pictureUrl}
-                  alt={part.name}
-                  referrerPolicy="no-referrer"
-                  className="max-h-[60vh] w-auto object-contain"
-                />
+              <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] overflow-hidden flex items-center justify-center max-h-[60vh] min-h-[12rem]">
+                {signedModalPictureUrl ? (
+                  <img
+                    src={signedModalPictureUrl}
+                    alt={part.name}
+                    referrerPolicy="no-referrer"
+                    className="max-h-[60vh] w-auto object-contain"
+                  />
+                ) : (
+                  <span className="text-xs text-zinc-500">Loading image...</span>
+                )}
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <a
-                  href={part.pictureUrl}
+                  href={signedModalPictureUrl || undefined}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-semibold hover:border-zinc-400"
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-semibold hover:border-zinc-400 ${
+                    signedModalPictureUrl ? '' : 'opacity-50 pointer-events-none'
+                  }`}
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                   <span>Open Full Image</span>

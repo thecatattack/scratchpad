@@ -27,6 +27,7 @@ import {
   loadRequestFilesBundle,
 } from '../utils/discordWebhook';
 import { Modal } from './ui/Modal';
+import { TeamStorageImage, useSignedTeamFileUrl } from './ui/SignedStorageMedia';
 import { PriorityLabel, StatusLabel } from './ui/StatusText';
 
 interface RequestFilesViewProps {
@@ -66,6 +67,27 @@ function formatRequestKindLabel(
       return 'Purchase Request Files';
   }
 }
+
+const SignedStorageAnchor: React.FC<{
+  url?: string;
+  storagePath?: string;
+  className?: string;
+  children: React.ReactNode;
+}> = ({ url, storagePath, className, children }) => {
+  const { resolvedUrl } = useSignedTeamFileUrl(url, storagePath);
+  return (
+    <a
+      href={resolvedUrl || undefined}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={`${className || ''} ${
+        resolvedUrl ? '' : 'opacity-50 pointer-events-none'
+      }`}
+    >
+      {children}
+    </a>
+  );
+};
 
 export const RequestFilesView: React.FC<RequestFilesViewProps> = ({
   projectId,
@@ -612,18 +634,16 @@ export const RequestFilesView: React.FC<RequestFilesViewProps> = ({
               </div>
 
               {modalData.pictureUrl ? (
-                <a
-                  href={modalData.pictureUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                <SignedStorageAnchor
+                  url={modalData.pictureUrl}
                   className="block w-24 h-24 rounded-xl overflow-hidden border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] shrink-0"
                 >
-                  <img
+                  <TeamStorageImage
                     src={modalData.pictureUrl}
                     alt={modalData.item.partName}
                     className="w-full h-full object-cover"
                   />
-                </a>
+                </SignedStorageAnchor>
               ) : null}
             </div>
 
@@ -823,15 +843,14 @@ export const RequestFilesView: React.FC<RequestFilesViewProps> = ({
                         <FileText className="w-3.5 h-3.5 text-red-500 shrink-0" />
                         <span className="truncate font-medium">{pdf.name}</span>
                       </span>
-                      <a
-                        href={pdf.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
+                      <SignedStorageAnchor
+                        url={pdf.url}
+                        storagePath={pdf.storagePath}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-zinc-300 dark:border-zinc-700 hover:border-red-500 text-[11px] font-semibold shrink-0"
                       >
                         <ExternalLink className="w-3 h-3" />
                         <span>Open</span>
-                      </a>
+                      </SignedStorageAnchor>
                     </div>
                   ))}
                 </div>

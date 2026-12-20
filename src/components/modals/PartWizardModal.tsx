@@ -38,6 +38,7 @@ import {
 } from '../../utils/discordWebhook';
 import { CustomSelect } from '../ui/CustomSelect';
 import { Modal } from '../ui/Modal';
+import { TeamStorageImage } from '../ui/SignedStorageMedia';
 import { WebhookNotifyControls } from '../ui/WebhookNotifyControls';
 
 interface PartWizardModalProps {
@@ -1272,11 +1273,11 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
         <div className="flex items-center gap-4 p-3.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B]">
           <div className="w-16 h-16 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] overflow-hidden flex items-center justify-center shrink-0">
             {picturePreview ? (
-              <img
+              <TeamStorageImage
                 src={picturePreview}
                 alt={name || 'Part preview'}
-                referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
+                fallback={<ImagePlus className="w-6 h-6 text-zinc-400" />}
               />
             ) : (
               <ImagePlus className="w-6 h-6 text-zinc-400" />

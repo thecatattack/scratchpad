@@ -82,6 +82,7 @@ import {
 } from './ui/ResizableAssemblySidebar';
 import { CustomSelect } from './ui/CustomSelect';
 import { Modal } from './ui/Modal';
+import { TeamStorageImage } from './ui/SignedStorageMedia';
 import { StatusProgressBar } from './ui/StatusProgressBar';
 import { PriorityLabel, StatusLabel } from './ui/StatusText';
 import { SubassemblyLabels } from './ui/SubassemblyLabels';
@@ -1397,10 +1398,9 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           </label>
           {editProjCoverPreview ? (
             <div className="relative h-32 rounded-lg border border-zinc-200 dark:border-zinc-800 overflow-hidden bg-zinc-100 dark:bg-[#09090B]">
-              <img
+              <TeamStorageImage
                 src={editProjCoverPreview}
                 alt={editProjName || 'Project cover'}
-                referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
               />
               <button
@@ -1604,11 +1604,16 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               >
                 <div className="h-36 bg-zinc-100 dark:bg-[#09090B] border-b border-zinc-200 dark:border-zinc-800 overflow-hidden flex items-center justify-center">
                   {proj.coverImageUrl ? (
-                    <img
+                    <TeamStorageImage
                       src={proj.coverImageUrl}
                       alt={proj.name}
-                      referrerPolicy="no-referrer"
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      fallback={
+                        <div className="flex flex-col items-center gap-1.5 text-zinc-400 dark:text-zinc-600">
+                          <Layers className="w-8 h-8 text-red-600/70" />
+                          <span className="text-xs font-medium">FRC #451 Project</span>
+                        </div>
+                      }
                     />
                   ) : (
                     <div className="flex flex-col items-center gap-1.5 text-zinc-400 dark:text-zinc-600">

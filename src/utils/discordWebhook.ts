@@ -1,5 +1,6 @@
 import {
   downloadTeamJsonManifest,
+  resolveTeamFileUrl,
   supabase,
   uploadTeamJsonManifest,
 } from '../supabase';
@@ -644,6 +645,20 @@ export async function notifyDiscordPurchaseRequests(params: {
       typeof params.filesCount === 'number' && params.filesCount > 0
         ? Math.floor(params.filesCount)
         : 0;
+    const resolvedItems = await Promise.all(
+      params.items.slice(0, 25).map(async (item) => {
+        const rawPic = (item.pictureUrl || '').trim();
+        if (!rawPic) return item;
+        const signedPic = await resolveTeamFileUrl(rawPic, {
+          expiresInSeconds: 60 * 60 * 24 * 7,
+        });
+        return {
+          ...item,
+          pictureUrl: signedPic || '',
+        };
+      })
+    );
+
     const response = await backendFetch('/api/discord/purchase-request', {
       method: 'POST',
       headers: {
@@ -661,7 +676,7 @@ export async function notifyDiscordPurchaseRequests(params: {
         ...(params.pingMode === 'role' && params.pingRoleId
           ? { pingRoleId: params.pingRoleId }
           : {}),
-        items: params.items.slice(0, 25),
+        items: resolvedItems,
       }),
     });
 

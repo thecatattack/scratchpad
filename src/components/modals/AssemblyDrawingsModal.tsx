@@ -9,12 +9,14 @@ import {
 import { Project, StoredFileRef, Subassembly } from '../../types';
 import { useApp } from '../../context/AppContext';
 import {
+  downloadStoredFileWithFilename,
   formatFileSize,
   uploadTeamFile,
   validateFileSize,
 } from '../../supabase';
 import { formatMainBomLabel } from '../../utils/bomAggregator';
 import { Modal } from '../ui/Modal';
+import { useSignedTeamFileUrl } from '../ui/SignedStorageMedia';
 
 export type AssemblyDrawingsTarget =
   | { kind: 'main'; project: Project }
@@ -57,6 +59,12 @@ export const AssemblyDrawingsModal: React.FC<AssemblyDrawingsModalProps> = ({
     }
   }, [pdfs.length, selectedIndex]);
 
+  const activePdf = pdfs[selectedIndex] || pdfs[0] || null;
+  const { resolvedUrl: signedPdfUrl } = useSignedTeamFileUrl(
+    activePdf?.url,
+    activePdf?.storagePath
+  );
+
   if (!target) return null;
 
   const projectId =
@@ -71,8 +79,6 @@ export const AssemblyDrawingsModal: React.FC<AssemblyDrawingsModalProps> = ({
     target.kind === 'main'
       ? target.project.mainBomDescription?.trim() || ''
       : target.subassembly.description?.trim() || '';
-
-  const activePdf = pdfs[selectedIndex] || pdfs[0] || null;
 
   const applyPdfListUpdate = async (
     nextList: StoredFileRef[],
@@ -287,29 +293,50 @@ export const AssemblyDrawingsModal: React.FC<AssemblyDrawingsModalProps> = ({
                   </span>
                   <div className="flex items-center gap-2">
                     <a
-                      href={activePdf.url}
+                      href={signedPdfUrl || undefined}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white font-semibold"
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white font-semibold ${
+                        signedPdfUrl ? '' : 'opacity-50 pointer-events-none'
+                      }`}
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                       <span>Open / Download PDF</span>
                     </a>
-                    <a
-                      href={activePdf.url}
-                      download={activePdf.name}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void downloadStoredFileWithFilename({
+                          url: activePdf.url,
+                          storagePath: activePdf.storagePath,
+                          downloadName: activePdf.name,
+                        }).catch((err) => {
+                          pushToast(
+                            'error',
+                            err instanceof Error
+                              ? err.message
+                              : 'Failed to download PDF.'
+                          );
+                        })
+                      }
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-red-500 font-semibold text-zinc-700 dark:text-zinc-200"
                     >
                       <Download className="w-3.5 h-3.5" />
                       <span>Download</span>
-                    </a>
+                    </button>
                   </div>
                 </div>
-                <iframe
-                  src={activePdf.url}
-                  title={`${titleLabel} — ${activePdf.name}`}
-                  className="w-full h-[55vh] rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white"
-                />
+                {signedPdfUrl ? (
+                  <iframe
+                    src={signedPdfUrl}
+                    title={`${titleLabel} — ${activePdf.name}`}
+                    className="w-full h-[55vh] rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white"
+                  />
+                ) : (
+                  <div className="w-full h-[55vh] rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] flex items-center justify-center text-xs text-zinc-500">
+                    Loading PDF preview...
+                  </div>
+                )}
               </div>
             ) : null}
           </div>
