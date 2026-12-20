@@ -3,7 +3,6 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronRight,
-  ChevronUp,
   Copy,
   Download,
   FileSpreadsheet,
@@ -271,14 +270,10 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   const [confirmBulkDeleteOpen, setConfirmBulkDeleteOpen] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
 
-  // Table / Sidebar Drag-and-Drop Reorder & Move state (Parts Manager only)
+  // Table / Sidebar Drag-and-Drop Move to Subassembly state (Parts Manager only)
   const [dragPartIds, setDragPartIds] = useState<string[] | null>(null);
   const dragPartIdsRef = useRef<string[] | null>(null);
   const dragRafRef = useRef<number | null>(null);
-  const [dragOverRow, setDragOverRow] = useState<{
-    key: string;
-    position: 'before' | 'after';
-  } | null>(null);
   const [dragOverSubId, setDragOverSubId] = useState<string | null>(null);
 
   // Export dropdown menu state
@@ -780,25 +775,6 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
     return matchesSearch(p);
   };
-
-  const structuredDirectMatchesMap = useMemo(() => {
-    const map = new Map<string, AggregatedPart[]>();
-    if (!structuredRoot) return map;
-    const walk = (node: StructuredBomNode) => {
-      map.set(node.id, node.directParts.filter(partMatchesActiveTab));
-      node.children.forEach(walk);
-    };
-    walk(structuredRoot);
-    return map;
-  }, [
-    structuredRoot,
-    activeTab,
-    typeFilter,
-    sourceFilter,
-    attributeFilter,
-    statusFilter,
-    searchQuery,
-  ]);
 
   const allVisibleSelected =
     currentTabParts.length > 0 &&
@@ -2685,7 +2661,6 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     }
     dragPartIdsRef.current = null;
     setDragPartIds(null);
-    setDragOverRow(null);
     setDragOverSubId(null);
     setDraggedKanbanPart(null);
   };
@@ -2812,233 +2787,6 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
         err instanceof Error ? err.message : 'Failed to move parts.'
       );
     }
-  };
-
-  const executeDropOnPartRow = async (
-    rawIds: string[],
-    targetPart: AggregatedPart,
-    position: 'before' | 'after'
-  ) => {
-    if (!editable || !selectedProject) return;
-    const orderedDragged = resolveOrderedRawDraggedParts(rawIds);
-    if (orderedDragged.length === 0) return;
-    const dragIdSet = new Set(orderedDragged.map((p) => p.id));
-    const projId = selectedProject.id;
-
-    if (bomMode === 'structured') {
-      const targetSubId = targetPart.subassemblyId || MAIN_BOM_SUBASSEMBLY_ID;
-      const targetAnchorRawId = targetPart.sourceParts[0]?.part.id || targetPart.id;
-      if (dragIdSet.has(targetAnchorRawId)) return;
-
-      const currentTargetList = [...(partsBySub[targetSubId] || [])].sort(
-        (a, b) =>
-          (a.sortOrder ?? 0) - (b.sortOrder ?? 0) ||
-          a.partNumber.localeCompare(b.partNumber)
-      );
-      const remainingTarget = currentTargetList.filter(
-        (item) => !dragIdSet.has(item.id)
-      );
-      const anchorIdx = remainingTarget.findIndex(
-        (item) => item.id === targetAnchorRawId
-      );
-      if (anchorIdx === -1) return;
-
-      const insertIdx = position === 'before' ? anchorIdx : anchorIdx + 1;
-      const nextList = [
-        ...remainingTarget.slice(0, insertIdx),
-        ...orderedDragged,
-        ...remainingTarget.slice(insertIdx),
-      ];
-
-      const updates: Array<{
-        partId: string;
-        subassemblyId: string;
-        sortOrder: number;
-      }> = [];
-      const beforeSnapshots: Array<{
-        partId: string;
-        subassemblyId: string;
-        sortOrder: number;
-      }> = [];
-      let crossSubMovedCount = 0;
-
-      nextList.forEach((part, idx) => {
-        const desiredOrder = idx * 10;
-        const changedSub = part.subassemblyId !== targetSubId;
-        const changedOrder = (part.sortOrder ?? -1) !== desiredOrder;
-        if (changedSub) crossSubMovedCount += 1;
-        if (changedSub || changedOrder) {
-          beforeSnapshots.push({
-            partId: part.id,
-            subassemblyId: part.subassemblyId,
-            sortOrder: part.sortOrder ?? 0,
-          });
-          updates.push({
-            partId: part.id,
-            subassemblyId: targetSubId,
-            sortOrder: desiredOrder,
-          });
-        }
-      });
-
-      if (updates.length === 0) return;
-
-      const targetLabel = getSubassemblyDisplayLabel(targetSubId);
-      const actionDesc =
-        crossSubMovedCount > 0
-          ? `Moved ${crossSubMovedCount} part${
-              crossSubMovedCount === 1 ? '' : 's'
-            } to ${targetLabel}`
-          : `Reordered parts in ${targetLabel}`;
-
-      try {
-        await moveAndReorderParts(projId, updates, {
-          targetName:
-            orderedDragged.length === 1
-              ? `${orderedDragged[0].partNumber} · ${orderedDragged[0].name}`
-              : `${orderedDragged.length} parts`,
-          activitySummary: actionDesc,
-        });
-
-        recordUndo('parts-manager', {
-          label: actionDesc,
-          undo: async () => {
-            await moveAndReorderParts(projId, beforeSnapshots, { silent: true });
-          },
-          redo: async () => {
-            await moveAndReorderParts(projId, updates, { silent: true });
-          },
-        });
-
-        pushToast('success', `${actionDesc}.`);
-      } catch (err) {
-        pushToast(
-          'error',
-          err instanceof Error ? err.message : 'Failed to reorder parts.'
-        );
-      }
-      return;
-    }
-
-    // Flattened mode reorder within current scope
-    const isDraggedGroup = (agg: AggregatedPart) =>
-      agg.sourceParts.some((sp) => dragIdSet.has(sp.part.id));
-    if (isDraggedGroup(targetPart)) return;
-
-    const draggedGroups = displayParts.filter(isDraggedGroup);
-    const remainingGroups = displayParts.filter((agg) => !isDraggedGroup(agg));
-    const anchorIdx = remainingGroups.findIndex(
-      (agg) =>
-        agg.id === targetPart.id && agg.subassemblyId === targetPart.subassemblyId
-    );
-    if (anchorIdx === -1) return;
-
-    const insertIdx = position === 'before' ? anchorIdx : anchorIdx + 1;
-    const nextGroups = [
-      ...remainingGroups.slice(0, insertIdx),
-      ...draggedGroups,
-      ...remainingGroups.slice(insertIdx),
-    ];
-
-    const updatesMap = new Map<
-      string,
-      { partId: string; sortOrder: number }
-    >();
-    const beforeMap = new Map<
-      string,
-      { partId: string; subassemblyId: string; sortOrder: number }
-    >();
-
-    nextGroups.forEach((group, groupIdx) => {
-      const desiredOrder = groupIdx * 10;
-      group.sourceParts.forEach((ref) => {
-        if ((ref.part.sortOrder ?? -1) !== desiredOrder && !updatesMap.has(ref.part.id)) {
-          beforeMap.set(ref.part.id, {
-            partId: ref.part.id,
-            subassemblyId: ref.part.subassemblyId,
-            sortOrder: ref.part.sortOrder ?? 0,
-          });
-          updatesMap.set(ref.part.id, {
-            partId: ref.part.id,
-            sortOrder: desiredOrder,
-          });
-        }
-      });
-    });
-
-    const updates = Array.from(updatesMap.values());
-    const beforeSnapshots = Array.from(beforeMap.values());
-    if (updates.length === 0) return;
-
-    const scopeLabel = getSubassemblyDisplayLabel(
-      selectedSubId === 'main' ? MAIN_BOM_SUBASSEMBLY_ID : selectedSubId
-    );
-    const actionDesc = `Reordered parts in ${scopeLabel}`;
-
-    try {
-      await moveAndReorderParts(projId, updates, {
-        targetName:
-          orderedDragged.length === 1
-            ? `${orderedDragged[0].partNumber} · ${orderedDragged[0].name}`
-            : `${orderedDragged.length} parts`,
-        activitySummary: actionDesc,
-      });
-
-      recordUndo('parts-manager', {
-        label: actionDesc,
-        undo: async () => {
-          await moveAndReorderParts(projId, beforeSnapshots, { silent: true });
-        },
-        redo: async () => {
-          await moveAndReorderParts(projId, updates, { silent: true });
-        },
-      });
-
-      pushToast('success', 'Updated part order.');
-    } catch (err) {
-      pushToast(
-        'error',
-        err instanceof Error ? err.message : 'Failed to reorder parts.'
-      );
-    }
-  };
-
-  const executeStepReorderPart = async (
-    p: AggregatedPart,
-    direction: 'up' | 'down'
-  ) => {
-    if (!editable || !selectedProject) return;
-    if (bomMode === 'structured') {
-      const subKey = p.subassemblyId || MAIN_BOM_SUBASSEMBLY_ID;
-      const list = structuredDirectMatchesMap.get(subKey) || [];
-      const rawId = p.sourceParts[0]?.part.id || p.id;
-      const idx = list.findIndex(
-        (item) => (item.sourceParts[0]?.part.id || item.id) === rawId
-      );
-      if (idx === -1) return;
-      const neighborIdx = direction === 'up' ? idx - 1 : idx + 1;
-      if (neighborIdx < 0 || neighborIdx >= list.length) return;
-      const neighbor = list[neighborIdx];
-      await executeDropOnPartRow(
-        [rawId],
-        neighbor,
-        direction === 'up' ? 'before' : 'after'
-      );
-      return;
-    }
-
-    const idx = currentTabParts.findIndex(
-      (item) => item.id === p.id && item.subassemblyId === p.subassemblyId
-    );
-    if (idx === -1) return;
-    const neighborIdx = direction === 'up' ? idx - 1 : idx + 1;
-    if (neighborIdx < 0 || neighborIdx >= currentTabParts.length) return;
-    const neighbor = currentTabParts[neighborIdx];
-    await executeDropOnPartRow(
-      p.sourceParts.map((sp) => sp.part.id),
-      neighbor,
-      direction === 'up' ? 'before' : 'after'
-    );
   };
 
   const handleExportBom = async (
@@ -4314,7 +4062,6 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                       if (!ids || ids.length === 0) return;
                       e.preventDefault();
                       e.dataTransfer.dropEffect = 'move';
-                      if (dragOverRow !== null) setDragOverRow(null);
                       if (dragOverSubId !== headerTargetSubId) {
                         setDragOverSubId(headerTargetSubId);
                       }
@@ -4504,25 +4251,15 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             const isDragging =
               dragPartIds !== null &&
               p.sourceParts.some((sp) => dragPartIds.includes(sp.part.id));
-            const dropPos =
-              dragOverRow?.key === rowKey ? dragOverRow.position : null;
 
             return {
               rowKey,
               rowClassName: `group/row transition-colors ${
                 isDragging
                   ? 'opacity-45'
-                  : dropPos
-                    ? 'bg-red-500/5 dark:bg-red-500/10'
-                    : isSelected
-                      ? 'bg-red-500/5 dark:bg-red-500/10 hover:bg-red-500/10'
-                      : 'hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
-              } ${
-                dropPos === 'before'
-                  ? 'shadow-[inset_0_2px_0_0_#dc2626]'
-                  : dropPos === 'after'
-                    ? 'shadow-[inset_0_-2px_0_0_#dc2626]'
-                    : ''
+                  : isSelected
+                    ? 'bg-red-500/5 dark:bg-red-500/10 hover:bg-red-500/10'
+                    : 'hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
               }`,
               rowHandlers: {
                 draggable: true,
@@ -4561,44 +4298,6 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                     }
                   });
                 },
-                onDragOver: (e: React.DragEvent<HTMLTableRowElement>) => {
-                  const ids = getDraggedPartIds(e);
-                  if (!ids || ids.length === 0) return;
-                  if (p.sourceParts.some((sp) => ids.includes(sp.part.id))) {
-                    return;
-                  }
-                  e.preventDefault();
-                  e.stopPropagation();
-                  e.dataTransfer.dropEffect = 'move';
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const position: 'before' | 'after' =
-                    e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
-                  if (dragOverSubId !== null) setDragOverSubId(null);
-                  if (
-                    dragOverRow?.key !== rowKey ||
-                    dragOverRow.position !== position
-                  ) {
-                    setDragOverRow({ key: rowKey, position });
-                  }
-                },
-                onDragLeave: (e: React.DragEvent<HTMLTableRowElement>) => {
-                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                    setDragOverRow((prev) =>
-                      prev?.key === rowKey ? null : prev
-                    );
-                  }
-                },
-                onDrop: (e: React.DragEvent<HTMLTableRowElement>) => {
-                  const ids = getDraggedPartIds(e);
-                  if (!ids || ids.length === 0) return;
-                  e.preventDefault();
-                  e.stopPropagation();
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const position: 'before' | 'after' =
-                    e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
-                  clearPartDragState();
-                  void executeDropOnPartRow(ids, p, position);
-                },
                 onDragEnd: () => {
                   clearPartDragState();
                 },
@@ -4606,75 +4305,17 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             };
           };
 
-          const getReorderBounds = (p: AggregatedPart) => {
-            if (!editable) return { canMoveUp: false, canMoveDown: false };
-            if (bomMode === 'structured') {
-              const subKey = p.subassemblyId || MAIN_BOM_SUBASSEMBLY_ID;
-              const list = structuredDirectMatchesMap.get(subKey) || [];
-              const rawId = p.sourceParts[0]?.part.id || p.id;
-              const idx = list.findIndex(
-                (item) => (item.sourceParts[0]?.part.id || item.id) === rawId
-              );
-              return {
-                canMoveUp: idx > 0,
-                canMoveDown: idx !== -1 && idx < list.length - 1,
-              };
-            }
-            const idx = currentTabParts.findIndex(
-              (item) =>
-                item.id === p.id && item.subassemblyId === p.subassemblyId
-            );
-            return {
-              canMoveUp: idx > 0,
-              canMoveDown: idx !== -1 && idx < currentTabParts.length - 1,
-            };
-          };
-
           const renderPartNameCellContent = (p: AggregatedPart) => {
-            const { canMoveUp, canMoveDown } = getReorderBounds(p);
-            const showArrows = canMoveUp || canMoveDown;
             return (
               <div className="flex items-center gap-1.5 min-w-0">
                 {editable ? (
-                  <div className="flex items-center gap-0.5 shrink-0 select-none">
-                    <span
-                      data-drag-handle="true"
-                      title="Drag to reorder or drop onto a subassembly"
-                      className="text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 cursor-grab active:cursor-grabbing p-0.5 rounded"
-                    >
-                      <GripVertical className="w-3.5 h-3.5" />
-                    </span>
-                    {showArrows ? (
-                      <div className="flex flex-col -my-1 opacity-60 group-hover/row:opacity-100 focus-within:opacity-100 transition-opacity">
-                        <button
-                          type="button"
-                          disabled={!canMoveUp}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void executeStepReorderPart(p, 'up');
-                          }}
-                          title="Move part up"
-                          aria-label={`Move ${p.name} up`}
-                          className="p-0 leading-none text-zinc-400 hover:text-red-500 disabled:opacity-25 disabled:hover:text-zinc-400 cursor-pointer disabled:cursor-default"
-                        >
-                          <ChevronUp className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!canMoveDown}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void executeStepReorderPart(p, 'down');
-                          }}
-                          title="Move part down"
-                          aria-label={`Move ${p.name} down`}
-                          className="p-0 leading-none text-zinc-400 hover:text-red-500 disabled:opacity-25 disabled:hover:text-zinc-400 cursor-pointer disabled:cursor-default"
-                        >
-                          <ChevronDown className="w-3 h-3" />
-                        </button>
-                      </div>
-                    ) : null}
-                  </div>
+                  <span
+                    data-drag-handle="true"
+                    title="Drag onto a subassembly to move"
+                    className="text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 cursor-grab active:cursor-grabbing p-0.5 rounded shrink-0 select-none"
+                  >
+                    <GripVertical className="w-3.5 h-3.5" />
+                  </span>
                 ) : null}
                 <span className="min-w-0">{p.name}</span>
               </div>
