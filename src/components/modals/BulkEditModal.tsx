@@ -1053,6 +1053,23 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
                               className="px-2.5 py-1.5 rounded border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-xs"
                             />
                           </div>
+                        ) : stockShape === 'Hex Shaft' ||
+                          stockShape === '8020 Extrusion' ||
+                          stockShape === 'Churro' ? (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <input
+                              type="text"
+                              placeholder="Length"
+                              value={dimensions.length || ''}
+                              onChange={(e) =>
+                                setDimensions((d) => ({
+                                  ...d,
+                                  length: e.target.value,
+                                }))
+                              }
+                              className="px-2.5 py-1.5 rounded border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-xs"
+                            />
+                          </div>
                         ) : null}
                       </div>
                     ) : null}

@@ -1961,6 +1961,27 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
                     ))}
                   </div>
                 ) : null}
+
+                {stockShape === 'Hex Shaft' ||
+                stockShape === '8020 Extrusion' ||
+                stockShape === 'Churro' ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-medium text-zinc-500">
+                        Length
+                      </label>
+                      <input
+                        type="text"
+                        value={dimensions.length || ''}
+                        onChange={(e) =>
+                          setDimensions((d) => ({ ...d, length: e.target.value }))
+                        }
+                        placeholder='e.g. 12"'
+                        className="w-full px-2.5 py-1.5 rounded border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#131317] text-xs font-mono-tabular"
+                      />
+                    </div>
+                  </div>
+                ) : null}
               </div>
             ) : null}
 

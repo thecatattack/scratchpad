@@ -104,7 +104,14 @@ export const DEFAULT_WEBHOOK_SETTINGS: WebhookSettings = {
   freeDefaultSelection: NO_PING_ROLE_VALUE,
 };
 
-export const STOCK_SHAPES: StockShape[] = ['Box Tube', 'Plate', 'Tube'];
+export const STOCK_SHAPES: StockShape[] = [
+  'Box Tube',
+  'Plate',
+  'Tube',
+  'Hex Shaft',
+  '8020 Extrusion',
+  'Churro',
+];
 
 export const PRIORITIES: PartPriority[] = [
   'Low Priority',
@@ -116,7 +123,14 @@ export const PRIORITIES: PartPriority[] = [
 export type PartType = 'Custom' | 'COTS';
 export type PartSource = 'In-House' | 'Outsourced' | 'Purchased' | 'Inventory';
 export type MaterialCategory = '' | '3D Printer Filaments' | 'Resin' | 'Stock Material';
-export type StockShape = '' | 'Box Tube' | 'Plate' | 'Tube';
+export type StockShape =
+  | ''
+  | 'Box Tube'
+  | 'Plate'
+  | 'Tube'
+  | 'Hex Shaft'
+  | '8020 Extrusion'
+  | 'Churro';
 export type PartStatus =
   | 'Not Started'
   | 'Requested'
