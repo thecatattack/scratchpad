@@ -22,7 +22,27 @@ const SUPABASE_PUBLISHABLE_KEY =
   process.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim() ||
   'sb_publishable_uWX2nOMbEQLMgcx8ZGMrWw_gQjMZ4Rd';
 const SUPABASE_SERVICE_ROLE_KEY =
-  process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || '';
+  process.env.SUPABASE_SERVICE_ROLE_KEY?.trim().replace(/^["']|["']$/g, '') || '';
+
+function isNewFormatSupabaseKey(key: string): boolean {
+  return key.startsWith('sb_secret_') || key.startsWith('sb_publishable_');
+}
+
+function buildSupabaseRestHeaders(
+  apiKey: string,
+  bearerJwt?: string
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    apikey: apiKey,
+    Accept: 'application/json',
+  };
+  if (bearerJwt) {
+    headers.Authorization = `Bearer ${bearerJwt}`;
+  } else if (!isNewFormatSupabaseKey(apiKey)) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+  return headers;
+}
 
 const supabaseAuthClient =
   SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY
@@ -71,7 +91,7 @@ type PasskeyScope = 'team' | 'spending' | 'admin';
 const PASSKEY_SESSION_COOKIE = 'sp_gate_session';
 const PASSKEY_SESSION_TTL_SECONDS = 12 * 60 * 60; // 12 hours
 const PASSKEY_SESSION_SECRET =
-  process.env.PASSKEY_SESSION_SECRET?.trim() ||
+  process.env.PASSKEY_SESSION_SECRET?.trim().replace(/^["']|["']$/g, '') ||
   crypto.randomBytes(32).toString('hex');
 
 // In-memory scrypt hashes used ONLY when the matching process.env.*_PASSKEY var is unset
@@ -1409,24 +1429,34 @@ async function startServer() {
       try {
         const restUrl = `${SUPABASE_URL.replace(/\/+$/, '')}/rest/v1/projects?id=eq.${encodeURIComponent(
           projectId
-        )}&select=editor_password&limit=1`;
-        const dbHeaders: Record<string, string> = SUPABASE_SERVICE_ROLE_KEY
-          ? {
-              apikey: SUPABASE_SERVICE_ROLE_KEY,
-              Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
-              Accept: 'application/json',
-            }
-          : {
-              apikey: SUPABASE_PUBLISHABLE_KEY,
-              Authorization: `Bearer ${req.callerAccessToken}`,
-              Accept: 'application/json',
-            };
-        const dbRes = await fetch(restUrl, {
+        )}&team_code=eq.FRC451&select=editor_password&limit=1`;
+        let dbRes = await fetch(restUrl, {
           method: 'GET',
-          headers: dbHeaders,
+          headers: SUPABASE_SERVICE_ROLE_KEY
+            ? buildSupabaseRestHeaders(SUPABASE_SERVICE_ROLE_KEY)
+            : buildSupabaseRestHeaders(SUPABASE_PUBLISHABLE_KEY, req.callerAccessToken),
           signal: AbortSignal.timeout(8000),
         });
+        if (
+          SUPABASE_SERVICE_ROLE_KEY &&
+          (dbRes.status === 401 || dbRes.status === 403)
+        ) {
+          console.warn(
+            `[verify-password] Service key lookup returned ${dbRes.status}; retrying with verified caller session.`
+          );
+          dbRes = await fetch(restUrl, {
+            method: 'GET',
+            headers: buildSupabaseRestHeaders(
+              SUPABASE_PUBLISHABLE_KEY,
+              req.callerAccessToken
+            ),
+            signal: AbortSignal.timeout(8000),
+          });
+        }
         if (!dbRes.ok) {
+          console.error(
+            `[verify-password] Supabase REST lookup failed with status ${dbRes.status}.`
+          );
           res.status(502).json({
             ok: false,
             error: 'Could not verify project password against database.',

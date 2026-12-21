@@ -1688,12 +1688,20 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             onSubmit={async (e) => {
               e.preventDefault();
               if (!pwdTargetProject) return;
-              if (await unlockProjectEditor(pwdTargetProject.id, pwdInput)) {
-                const id = pwdTargetProject.id;
-                setPwdTargetProject(null);
-                onSelectProject(id);
-              } else {
-                setPwdError('Incorrect Editor password for this Project.');
+              try {
+                if (await unlockProjectEditor(pwdTargetProject.id, pwdInput)) {
+                  const id = pwdTargetProject.id;
+                  setPwdTargetProject(null);
+                  onSelectProject(id);
+                } else {
+                  setPwdError('Incorrect Editor password for this Project.');
+                }
+              } catch (err) {
+                setPwdError(
+                  err instanceof Error
+                    ? err.message
+                    : 'Could not verify Editor password for this Project.'
+                );
               }
             }}
             className="space-y-4"

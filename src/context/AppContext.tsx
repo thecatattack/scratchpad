@@ -2051,9 +2051,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       if (!clean) return false;
       const { data: sessionData } = await supabase.auth.getSession();
       const accessToken = sessionData.session?.access_token;
-      if (!accessToken) return false;
+      if (!accessToken) {
+        throw new Error('Your login session expired. Please sign in again.');
+      }
+      let res: Response;
       try {
-        const res = await backendFetch('/api/projects/verify-password', {
+        res = await backendFetch('/api/projects/verify-password', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -2061,24 +2064,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           },
           body: JSON.stringify({ projectId, password: clean }),
         });
-        const body = (await res.json().catch(() => null)) as {
-          ok?: boolean;
-          error?: string;
-        } | null;
-        if (res.ok && body?.ok) {
-          setUnlockedProjectIds((prev) => ({ ...prev, [projectId]: true }));
-          return true;
-        }
-        if (!res.ok && body?.error) {
-          pushToast('error', body.error);
-        }
-        return false;
       } catch {
-        pushToast('error', 'Could not reach server to verify project password.');
-        return false;
+        const msg = 'Could not reach server to verify project password.';
+        pushToast('error', msg);
+        throw new Error(msg);
       }
+      const body = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        code?: string;
+        error?: string;
+      } | null;
+      if (res.ok && body?.ok) {
+        setUnlockedProjectIds((prev) => ({ ...prev, [projectId]: true }));
+        return true;
+      }
+      if (!res.ok) {
+        if (res.status === 403 && body?.code === 'TEAM_GATE_REQUIRED') {
+          void refreshPasskeyStatus();
+        }
+        const msg =
+          body?.error || 'Could not verify project password on server.';
+        pushToast('error', msg);
+        throw new Error(msg);
+      }
+      return false;
     },
-    [pushToast]
+    [pushToast, refreshPasskeyStatus]
   );
 
   const createProject = useCallback(
@@ -3835,19 +3846,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       const nextHash = await hashProjectPasswordOnServer(cleanPlain);
       const projName =
         projectsRef.current.find((p) => p.id === projectId)?.name || projectId;
-      const { error } = await supabase
+      const { data: updatedRow, error } = await supabase
         .from('projects')
         .update({
           editor_password: nextHash,
           updated_at: nowIso(),
         })
-        .eq('id', projectId);
+        .eq('id', projectId)
+        .select('id')
+        .maybeSingle();
 
       if (error) {
         handleSupabaseError(
           error,
           OperationType.UPDATE,
           `projects/${projectId}`
+        );
+      }
+      if (!updatedRow) {
+        throw new Error(
+          'Project could not be updated. Check your connection or permissions and try again.'
         );
       }
 
