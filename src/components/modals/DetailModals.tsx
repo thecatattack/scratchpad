@@ -508,9 +508,6 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
             <VendorLinkInput
               value={linkDraft}
               onChange={setLinkDraft}
-              partName={part.name}
-              partNumber={part.partNumber}
-              vendor={part.vendor || part.manufacturer}
               label="Vendor Website Link (Optional)"
               placeholder="https://www.andymark.com/..."
               disabled={busy}
@@ -1382,9 +1379,6 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
           <VendorLinkInput
             value={linkDraft}
             onChange={setLinkDraft}
-            partName={part.name}
-            partNumber={part.partNumber}
-            vendor={part.vendor}
             label="Vendor Website Link (Optional)"
             placeholder="https://www.andymark.com/..."
             disabled={busy}
@@ -1733,9 +1727,6 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
             <VendorLinkInput
               value={linkDraft}
               onChange={setLinkDraft}
-              partName={part.name}
-              partNumber={part.partNumber}
-              vendor={part.manufacturer}
               label="Manufacturer Website Link (Optional)"
               placeholder="https://www.sendcutsend.com/..."
               disabled={busy}
@@ -2112,9 +2103,6 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
             <VendorLinkInput
               value={linkDraft}
               onChange={setLinkDraft}
-              partName={part.name}
-              partNumber={part.partNumber}
-              vendor={isPurchased ? part.vendor : part.manufacturer}
               label={
                 isPurchased
                   ? 'Vendor Website Link (Optional)'

@@ -1525,9 +1525,6 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
                   <VendorLinkInput
                     value={cotsVendorLink}
                     onChange={setCotsVendorLink}
-                    partName={name}
-                    partNumber={partNumber}
-                    vendor={vendorSelect === 'Other' ? customVendor.trim() : vendorSelect}
                     label="Vendor Website Link (Optional)"
                     placeholder="https://www.andymark.com/..."
                     disabled={saving}
@@ -1655,13 +1652,6 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
                           <VendorLinkInput
                             value={cotsVendorLink}
                             onChange={setCotsVendorLink}
-                            partName={name}
-                            partNumber={partNumber}
-                            vendor={
-                              vendorSelect === 'Other'
-                                ? customVendor.trim()
-                                : vendorSelect
-                            }
                             label="Vendor Website Link (Optional)"
                             placeholder="https://www.andymark.com/..."
                             disabled={saving}
