@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Copy,
   Download,
+  ExternalLink,
   FileSpreadsheet,
   FileText,
   FolderInput,
@@ -2372,13 +2373,18 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                         <span className="truncate">
                           {p.source === 'In-House'
                             ? p.machines.join(', ') || 'In-House'
-                            : p.type === 'COTS'
-                            ? `${p.vendor} · ${p.source}${
-                                p.sparesRequested > 0
-                                  ? ` (${p.sparesRequested} spares req)`
-                                  : ''
-                              }`
-                            : p.manufacturer}
+                            : p.type === 'COTS' ? (
+                              <>
+                                {renderVendorTrigger(p)}
+                                {` · ${p.source}${
+                                  p.sparesRequested > 0
+                                    ? ` (${p.sparesRequested} spares req)`
+                                    : ''
+                                }`}
+                              </>
+                            ) : (
+                              p.manufacturer
+                            )}
                         </span>
                         {renderPriorityCell(p, true)}
                       </div>
@@ -2518,9 +2524,42 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     </div>
   );
 
+  const renderVendorTrigger = (p: AggregatedPart) => {
+    const label = p.vendor || '—';
+    if (!editable && !p.vendorLink) {
+      return <span>{label}</span>;
+    }
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setDetailModal({
+            type: 'vendor-link',
+            part: p,
+            canEdit: editable,
+          });
+        }}
+        title={
+          editable
+            ? p.vendorLink
+              ? `Edit vendor link (${p.vendorLink})`
+              : 'Add vendor link'
+            : 'View vendor link'
+        }
+        className="inline-flex items-center gap-1 text-left underline decoration-dotted underline-offset-4 hover:text-red-500 transition-colors"
+      >
+        <span>{label}</span>
+        {p.vendorLink ? (
+          <ExternalLink className="w-3 h-3 text-red-500 shrink-0" />
+        ) : null}
+      </button>
+    );
+  };
+
   const renderMaterialOrVendorCell = (p: AggregatedPart) => {
     if (p.type === 'COTS') {
-      return <span>{p.vendor || '—'}</span>;
+      return renderVendorTrigger(p);
     }
     return (
       <button
@@ -4686,7 +4725,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                 )}
               </td>
               <td className="py-2.5 px-3">{p.source}</td>
-              <td className="py-2.5 px-3">{p.vendor || '—'}</td>
+              <td className="py-2.5 px-3">{renderVendorTrigger(p)}</td>
               <td className="py-2.5 px-3">{renderPriorityCell(p)}</td>
               <td className="py-2.5 px-3">
                 <StatusLabel status={p.status} />

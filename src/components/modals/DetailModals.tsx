@@ -47,6 +47,7 @@ import { CustomSelect } from '../ui/CustomSelect';
 import { Modal } from '../ui/Modal';
 import { useSignedTeamFileUrl } from '../ui/SignedStorageMedia';
 import { SubassemblyLabels } from '../ui/SubassemblyLabels';
+import { VendorLinkInput } from '../ui/VendorLinkInput';
 import { WebhookFileAttachments } from '../ui/WebhookFileAttachments';
 import { WebhookNotifyControls } from '../ui/WebhookNotifyControls';
 
@@ -54,7 +55,7 @@ export type ActiveDetailModal =
   | { type: 'machines'; part: AggregatedPart }
   | { type: 'manufacturer'; part: AggregatedPart }
   | { type: 'material'; part: AggregatedPart }
-  | { type: 'vendor-link'; part: AggregatedPart }
+  | { type: 'vendor-link'; part: AggregatedPart; canEdit?: boolean }
   | { type: 'files'; part: AggregatedPart; canEdit: boolean }
   | { type: 'notes'; part: AggregatedPart; canEdit: boolean }
   | { type: 'drawing'; part: AggregatedPart; canEdit: boolean }
@@ -465,15 +466,96 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
 
   // 4. Vendor / Manufacturer Website Link Pop-up
   if (modal.type === 'vendor-link') {
+    const canEdit = Boolean(modal.canEdit);
+    const saveVendorLink = async (rawNextLink: string) => {
+      const nextLink = rawNextLink.trim().slice(0, 1000);
+      try {
+        await updateAllContributingParts(
+          { vendorLink: nextLink },
+          nextLink
+            ? `Update vendor link for "${part.name}"`
+            : `Clear vendor link for "${part.name}"`
+        );
+        pushToast(
+          'success',
+          nextLink ? 'Vendor link updated.' : 'Vendor link cleared.'
+        );
+        onClose();
+      } catch (err) {
+        setActionError(
+          extractReadableError(err, 'Failed to update vendor link.')
+        );
+      }
+    };
+
     return (
       <Modal
         open
         onClose={onClose}
-        title="Vendor / Manufacturer Link"
-        subtitle={`${part.vendor || part.manufacturer || 'Supplier'} · ${part.partNumber}`}
-        maxWidth="sm"
+        preventClose={busy}
+        title={canEdit ? 'Edit Vendor Link' : 'Vendor / Manufacturer Link'}
+        subtitle={`${part.vendor || part.manufacturer || 'Supplier'} · ${part.partNumber} · ${part.name}`}
+        maxWidth={canEdit ? 'md' : 'sm'}
       >
-        {part.vendorLink ? (
+        {canEdit ? (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await saveVendorLink(linkDraft);
+            }}
+            className="space-y-4"
+          >
+            <VendorLinkInput
+              value={linkDraft}
+              onChange={setLinkDraft}
+              partName={part.name}
+              partNumber={part.partNumber}
+              vendor={part.vendor || part.manufacturer}
+              label="Vendor Website Link (Optional)"
+              placeholder="https://www.andymark.com/..."
+              disabled={busy}
+              autoFocus
+            />
+
+            {actionError ? (
+              <div className="p-2.5 rounded-lg border border-red-500/40 bg-red-500/10 text-xs text-red-600 dark:text-red-400">
+                {actionError}
+              </div>
+            ) : null}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div>
+                {part.vendorLink || linkDraft.trim() ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void saveVendorLink('')}
+                    className="px-3 py-2 text-xs font-semibold rounded-lg border border-red-500/40 text-red-600 dark:text-red-400 hover:bg-red-500/10 disabled:opacity-40"
+                  >
+                    Clear Link
+                  </button>
+                ) : null}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={onClose}
+                  className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-zinc-300 dark:border-zinc-700 disabled:opacity-40"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white"
+                >
+                  {busy ? 'Saving...' : 'Save Link'}
+                </button>
+              </div>
+            </div>
+          </form>
+        ) : part.vendorLink ? (
           <div className="space-y-3">
             <div className="p-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] text-xs font-mono break-all">
               {part.vendorLink}
@@ -1297,18 +1379,16 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
         maxWidth="md"
       >
         <div className="space-y-4">
-          <div className="space-y-1.5">
-            <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-              Vendor Website Link (Optional)
-            </label>
-            <input
-              type="url"
-              value={linkDraft}
-              onChange={(e) => setLinkDraft(e.target.value)}
-              placeholder="https://www.andymark.com/..."
-              className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
-            />
-          </div>
+          <VendorLinkInput
+            value={linkDraft}
+            onChange={setLinkDraft}
+            partName={part.name}
+            partNumber={part.partNumber}
+            vendor={part.vendor}
+            label="Vendor Website Link (Optional)"
+            placeholder="https://www.andymark.com/..."
+            disabled={busy}
+          />
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="space-y-1.5">
@@ -1650,18 +1730,16 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
           ) : null}
 
           {!isFreeOutsourced ? (
-            <div className="space-y-1.5">
-              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-                Manufacturer Website Link (Optional)
-              </label>
-              <input
-                type="url"
-                value={linkDraft}
-                onChange={(e) => setLinkDraft(e.target.value)}
-                placeholder="https://www.sendcutsend.com/..."
-                className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
-              />
-            </div>
+            <VendorLinkInput
+              value={linkDraft}
+              onChange={setLinkDraft}
+              partName={part.name}
+              partNumber={part.partNumber}
+              vendor={part.manufacturer}
+              label="Manufacturer Website Link (Optional)"
+              placeholder="https://www.sendcutsend.com/..."
+              disabled={busy}
+            />
           ) : null}
 
           <div className="space-y-1.5">
@@ -2031,19 +2109,24 @@ export const DetailModals: React.FC<DetailModalsProps> = ({
           ) : null}
 
           {isPurchased || isOutsourcedPaid ? (
-            <div className="space-y-1.5">
-              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-                {isPurchased
+            <VendorLinkInput
+              value={linkDraft}
+              onChange={setLinkDraft}
+              partName={part.name}
+              partNumber={part.partNumber}
+              vendor={isPurchased ? part.vendor : part.manufacturer}
+              label={
+                isPurchased
                   ? 'Vendor Website Link (Optional)'
-                  : 'Manufacturer Website Link (Optional)'}
-              </label>
-              <input
-                type="url"
-                value={linkDraft}
-                onChange={(e) => setLinkDraft(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm"
-              />
-            </div>
+                  : 'Manufacturer Website Link (Optional)'
+              }
+              placeholder={
+                isPurchased
+                  ? 'https://www.andymark.com/...'
+                  : 'https://www.sendcutsend.com/...'
+              }
+              disabled={busy}
+            />
           ) : null}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

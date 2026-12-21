@@ -6,6 +6,7 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createClient } from '@supabase/supabase-js';
+import { GoogleGenAI } from '@google/genai';
 
 dotenv.config({ path: '.env.local' });
 dotenv.config();
@@ -54,6 +55,15 @@ const supabaseAuthClient =
         },
       })
     : null;
+
+const GEMINI_API_KEY =
+  process.env.GEMINI_API_KEY?.trim().replace(/^["']|["']$/g, '') || '';
+const geminiClient = GEMINI_API_KEY
+  ? new GoogleGenAI({
+      apiKey: GEMINI_API_KEY,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    })
+  : null;
 
 interface PurchaseRequestItemInput {
   partName: string;
@@ -399,6 +409,139 @@ function sanitizeHttpUrl(raw: unknown): string {
   } catch {
     return '';
   }
+}
+
+function isPublicHostname(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return false;
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.startsWith('fe80:') ||
+    host.startsWith('fc') ||
+    host.startsWith('fd')
+  ) {
+    return false;
+  }
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    if (a === 10 || a === 127 || a === 0) return false;
+    if (a === 169 && b === 254) return false;
+    if (a === 192 && b === 168) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 100 && b >= 64 && b <= 127) return false;
+  }
+  return host.includes('.');
+}
+
+function isRejectedSearchEngineUrl(parsed: URL): boolean {
+  const host = parsed.hostname.toLowerCase();
+  if (host === 'vertexaisearch.cloud.google.com') return true;
+  if (
+    (host === 'google.com' || host.endsWith('.google.com')) &&
+    (parsed.pathname.startsWith('/search') || parsed.pathname === '/url')
+  ) {
+    return true;
+  }
+  if (host === 'bing.com' || host.endsWith('.bing.com')) return true;
+  return false;
+}
+
+async function resolveSafePublicVendorUrl(rawUrl: string): Promise<string> {
+  const clean = sanitizeHttpUrl(rawUrl);
+  if (!clean) return '';
+  try {
+    let parsed = new URL(clean);
+    if (!isPublicHostname(parsed.hostname)) return '';
+    if (
+      parsed.protocol === 'https:' &&
+      parsed.hostname === 'vertexaisearch.cloud.google.com' &&
+      parsed.pathname.startsWith('/grounding-api-redirect/')
+    ) {
+      let location = '';
+      try {
+        const headRes = await fetch(parsed.toString(), {
+          method: 'HEAD',
+          redirect: 'manual',
+          signal: AbortSignal.timeout(3500),
+        });
+        location = headRes.headers.get('location') || '';
+        if (!location && (headRes.status === 405 || headRes.status === 400)) {
+          const getRes = await fetch(parsed.toString(), {
+            method: 'GET',
+            redirect: 'manual',
+            signal: AbortSignal.timeout(3500),
+          });
+          location = getRes.headers.get('location') || '';
+          try {
+            await getRes.body?.cancel();
+          } catch {
+            // ignore
+          }
+        }
+      } catch {
+        return '';
+      }
+      const resolvedClean = sanitizeHttpUrl(location);
+      if (!resolvedClean) return '';
+      parsed = new URL(resolvedClean);
+      if (!isPublicHostname(parsed.hostname)) return '';
+    }
+    if (isRejectedSearchEngineUrl(parsed)) return '';
+    return parsed.toString().slice(0, 1000);
+  } catch {
+    return '';
+  }
+}
+
+const vendorSearchRateMap = new Map<string, { count: number; windowStart: number }>();
+const VENDOR_SEARCH_WINDOW_MS = 5 * 60 * 1000;
+const VENDOR_SEARCH_MAX_PER_WINDOW = 25;
+
+function consumeVendorSearchQuota(uid: string): boolean {
+  const now = Date.now();
+  const rec = vendorSearchRateMap.get(uid);
+  if (!rec || now - rec.windowStart > VENDOR_SEARCH_WINDOW_MS) {
+    vendorSearchRateMap.set(uid, { count: 1, windowStart: now });
+    return true;
+  }
+  if (rec.count >= VENDOR_SEARCH_MAX_PER_WINDOW) {
+    return false;
+  }
+  rec.count += 1;
+  return true;
+}
+
+function getKnownVendorDomains(vendor: string): string[] {
+  const v = vendor.trim().toLowerCase();
+  if (!v) return [];
+  if (v.includes('rev')) return ['revrobotics.com'];
+  if (v.includes('andymark')) return ['andymark.com'];
+  if (v.includes('wcp') || v.includes('westcoast') || v.includes('west coast')) {
+    return ['wcproducts.com'];
+  }
+  if (v.includes('vex')) return ['vexrobotics.com'];
+  if (v.includes('mcmaster')) return ['mcmaster.com'];
+  if (v.includes('thrifty')) return ['thethriftybot.com'];
+  if (v.includes('sds') || v.includes('swerve drive specialties')) {
+    return ['swervedrivespecialties.com'];
+  }
+  if (v.includes('ctre') || v.includes('cross the road')) {
+    return ['ctr-electronics.com', 'store.ctr-electronics.com'];
+  }
+  if (v.includes('redux')) return ['reduxrobotics.com'];
+  if (v.includes('studica')) return ['studica.com'];
+  if (v.includes('amazon')) return ['amazon.com'];
+  if (v.includes('sendcutsend')) return ['sendcutsend.com'];
+  if (v.includes('osh cut') || v.includes('oshcut')) return ['oshcut.com'];
+  if (v.includes('fabworks')) return ['fabworks.com'];
+  if (v.includes('last anvil')) return ['lastanvil.com'];
+  return [];
 }
 
 function validateDiscordRoleId(raw: string | undefined): string | null {
@@ -1481,6 +1624,169 @@ async function startServer() {
         res.status(502).json({
           ok: false,
           error: 'Failed to reach database for password verification.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/parts/find-vendor-link',
+    verifySupabaseCaller,
+    verifyTeamGateSession,
+    async (req: AuthenticatedRequest, res: Response) => {
+      if (!geminiClient) {
+        res.status(503).json({
+          ok: false,
+          configured: false,
+          error:
+            'Web link search requires GEMINI_API_KEY in server environment variables.',
+        });
+        return;
+      }
+
+      const body = req.body as Record<string, unknown> | undefined;
+      const partName =
+        typeof body?.partName === 'string'
+          ? body.partName.trim().slice(0, 120)
+          : '';
+      const partNumber =
+        typeof body?.partNumber === 'string'
+          ? body.partNumber.trim().slice(0, 60)
+          : '';
+      const vendor =
+        typeof body?.vendor === 'string' ? body.vendor.trim().slice(0, 80) : '';
+
+      if (!partName && !partNumber) {
+        res.status(400).json({
+          ok: false,
+          error: 'Enter a Part Name or Part Number before searching for a link.',
+        });
+        return;
+      }
+
+      const uid = req.verifiedUser?.uid || getClientIp(req);
+      if (!consumeVendorSearchQuota(uid)) {
+        res.status(429).json({
+          ok: false,
+          error: 'Too many link searches in a short period. Wait a few minutes and try again.',
+        });
+        return;
+      }
+
+      const knownDomains = getKnownVendorDomains(vendor);
+      const queryLines = [
+        partName ? `Part Name: ${partName}` : '',
+        partNumber ? `Part Number / SKU: ${partNumber}` : '',
+        vendor && vendor.toLowerCase() !== 'other' ? `Preferred Vendor: ${vendor}` : '',
+        knownDomains.length > 0
+          ? `Preferred Vendor Domains: ${knownDomains.join(', ')}`
+          : '',
+      ].filter(Boolean);
+
+      try {
+        const interaction = await geminiClient.interactions.create({
+          model: 'gemini-helium',
+          system_instruction:
+            'You are an FRC robotics parts purchasing assistant. Use Google Search to find the exact direct product store page URL for the requested part. Strongly prioritize the preferred vendor official product store page when specified, or reputable FRC/industrial suppliers (REV Robotics, AndyMark, WestCoast Products, VEX Robotics, McMaster-Carr, The Thrifty Bot, Swerve Drive Specialties, CTRE, Redux Robotics, Studica, Amazon). Avoid Chief Delphi forum threads, social media, search result URLs, or raw PDFs unless no store page exists. Return ONLY up to 3 candidate product URLs (most exact match first), one URL per line, with no markdown or extra commentary, or respond NOT_FOUND if no reliable match is found.',
+          input: `Find the direct store product page URL for this part:\n${queryLines.join('\n')}`,
+          tools: [{ type: 'google_search' }],
+          store: false,
+        });
+
+        const rawCandidates: Array<{ url: string; title?: string; priority: number }> = [];
+        const outputText = (interaction.output_text || '').trim();
+        const urlMatches = outputText.match(/https?:\/\/[^\s<>"'`)\]]+/gi) || [];
+        for (const raw of urlMatches) {
+          const cleaned = raw.replace(/[.,;:!?]+$/, '');
+          rawCandidates.push({ url: cleaned, priority: 0 });
+        }
+
+        for (const step of interaction.steps ?? []) {
+          if (step.type === 'model_output') {
+            for (const block of step.content ?? []) {
+              if (block.type === 'text') {
+                for (const ann of block.annotations ?? []) {
+                  if (ann.type === 'url_citation' && ann.url) {
+                    rawCandidates.push({
+                      url: ann.url,
+                      title: typeof ann.title === 'string' ? ann.title.trim().slice(0, 140) : undefined,
+                      priority: 1,
+                    });
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        const resolvedList: Array<{ url: string; title?: string; score: number }> = [];
+        const seen = new Set<string>();
+        const limitedRaw = rawCandidates.slice(0, 8);
+        const resolvedUrls = await Promise.all(
+          limitedRaw.map((entry) => resolveSafePublicVendorUrl(entry.url))
+        );
+
+        for (let i = 0; i < limitedRaw.length; i++) {
+          const resolved = resolvedUrls[i];
+          if (!resolved) continue;
+          const dedupeKey = resolved.replace(/\/+$/, '').toLowerCase();
+          if (seen.has(dedupeKey)) continue;
+          seen.add(dedupeKey);
+
+          let score = limitedRaw[i].priority === 0 ? 10 : 5;
+          try {
+            const host = new URL(resolved).hostname.toLowerCase();
+            if (
+              knownDomains.some(
+                (dom) => host === dom || host.endsWith(`.${dom}`)
+              )
+            ) {
+              score += 20;
+            }
+            const cleanPn = partNumber.toLowerCase().replace(/[^a-z0-9]/g, '');
+            if (
+              cleanPn.length >= 3 &&
+              resolved.toLowerCase().replace(/[^a-z0-9]/g, '').includes(cleanPn)
+            ) {
+              score += 15;
+            }
+          } catch {
+            // ignore
+          }
+          resolvedList.push({
+            url: resolved,
+            ...(limitedRaw[i].title ? { title: limitedRaw[i].title } : {}),
+            score,
+          });
+        }
+
+        resolvedList.sort((a, b) => b.score - a.score);
+        const candidates = resolvedList.slice(0, 4).map(({ url, title }) => ({
+          url,
+          ...(title ? { title } : {}),
+        }));
+
+        res.status(200).json({
+          ok: true,
+          url: candidates[0]?.url || '',
+          candidates,
+        });
+      } catch (err) {
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Web link lookup failed.';
+        const status =
+          message.includes('429') || message.includes('RESOURCE_EXHAUSTED')
+            ? 429
+            : 502;
+        console.error('[find-vendor-link] Gemini search failed:', message);
+        res.status(status).json({
+          ok: false,
+          error:
+            status === 429
+              ? 'Web link search quota was temporarily exceeded. Try again shortly.'
+              : 'Could not complete web search for vendor link right now.',
         });
       }
     }

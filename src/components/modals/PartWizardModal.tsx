@@ -39,6 +39,7 @@ import {
 import { CustomSelect } from '../ui/CustomSelect';
 import { Modal } from '../ui/Modal';
 import { TeamStorageImage } from '../ui/SignedStorageMedia';
+import { VendorLinkInput } from '../ui/VendorLinkInput';
 import { WebhookNotifyControls } from '../ui/WebhookNotifyControls';
 
 interface PartWizardModalProps {
@@ -114,7 +115,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
   const [inventorySparesInput, setInventorySparesInput] = useState('');
   const [inventoryQty, setInventoryQty] = useState(1);
   const [sparesToPurchase, setSparesToPurchase] = useState(0);
-  const [splitVendorLink, setSplitVendorLink] = useState('');
+  const [cotsVendorLink, setCotsVendorLink] = useState('');
   const [splitUnitPrice, setSplitUnitPrice] = useState('');
   const [sendSplitRequestNow, setSendSplitRequestNow] = useState(true);
   const [sendWebhook, setSendWebhook] = useState(true);
@@ -164,7 +165,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
     setInventorySparesInput('');
     setInventoryQty(1);
     setSparesToPurchase(0);
-    setSplitVendorLink('');
+    setCotsVendorLink('');
     setSplitUnitPrice('');
     setSendSplitRequestNow(true);
     setSendWebhook(true);
@@ -216,7 +217,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
           setInventorySparesInput('');
           setInventoryQty(editingPart.quantity);
           setSparesToPurchase(editingPart.sparesRequested);
-          setSplitVendorLink(editingPart.vendorLink || '');
+          setCotsVendorLink(editingPart.vendorLink || '');
           setSplitUnitPrice(
             typeof editingPart.price === 'number' && Number.isFinite(editingPart.price)
               ? editingPart.price.toFixed(2)
@@ -234,7 +235,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
           );
           setInventoryQty(Math.max(1, editingPart.quantity > 1 ? editingPart.quantity - 1 : 1));
           setSparesToPurchase(editingPart.sparesRequested || 0);
-          setSplitVendorLink(editingPart.vendorLink || '');
+          setCotsVendorLink(editingPart.vendorLink || '');
           setSplitUnitPrice(
             typeof editingPart.price === 'number' && Number.isFinite(editingPart.price)
               ? editingPart.price.toFixed(2)
@@ -708,7 +709,12 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
             : ('Not Started' as const),
         priority,
         assignedMachinist: '',
-        vendorLink: '',
+        vendorLink:
+          pathway === 'COTS' && cotsPathway === 'Purchased'
+            ? cotsVendorLink.trim().slice(0, 1000)
+            : pathway === 'Outsourced' && costsMoney
+            ? editingPart?.vendorLink || ''
+            : '',
         price:
           typeof editingPart?.price === 'number' && Number.isFinite(editingPart.price)
             ? editingPart.price
@@ -791,7 +797,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
           source: 'Inventory' as PartSource,
           costsMoney: true,
           status: 'Obtained' as const,
-          vendorLink: splitVendorLink.trim().slice(0, 1000),
+          vendorLink: cotsVendorLink.trim().slice(0, 1000),
           price: parsedSplitPrice,
           sparesRequested: cleanSparesToBuy,
         };
@@ -974,7 +980,7 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
           status: sendSplitRequestNow
             ? ('Requested' as const)
             : ('Not Started' as const),
-          vendorLink: splitVendorLink.trim().slice(0, 1000),
+          vendorLink: cotsVendorLink.trim().slice(0, 1000),
           price: parsedSplitPrice,
           sparesRequested: cleanSparesToBuy,
         };
@@ -1515,6 +1521,19 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
                   </div>
                 </div>
 
+                {cotsPathway === 'Purchased' ? (
+                  <VendorLinkInput
+                    value={cotsVendorLink}
+                    onChange={setCotsVendorLink}
+                    partName={name}
+                    partNumber={partNumber}
+                    vendor={vendorSelect === 'Other' ? customVendor.trim() : vendorSelect}
+                    label="Vendor Website Link (Optional)"
+                    placeholder="https://www.andymark.com/..."
+                    disabled={saving}
+                  />
+                ) : null}
+
                 {cotsPathway === 'Inventory' ? (
                   <div className="p-3.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] space-y-2">
                     <div className="space-y-1">
@@ -1631,17 +1650,23 @@ export const PartWizardModal: React.FC<PartWizardModalProps> = ({
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div className="space-y-1">
-                          <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-                            Vendor Website Link (Optional)
-                          </label>
-                          <input
-                            type="url"
-                            value={splitVendorLink}
-                            onChange={(e) => setSplitVendorLink(e.target.value)}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div className="sm:col-span-2">
+                          <VendorLinkInput
+                            value={cotsVendorLink}
+                            onChange={setCotsVendorLink}
+                            partName={name}
+                            partNumber={partNumber}
+                            vendor={
+                              vendorSelect === 'Other'
+                                ? customVendor.trim()
+                                : vendorSelect
+                            }
+                            label="Vendor Website Link (Optional)"
                             placeholder="https://www.andymark.com/..."
-                            className="w-full px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#131317] text-xs"
+                            disabled={saving}
+                            compact
+                            surface="card"
                           />
                         </div>
 
