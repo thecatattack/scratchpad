@@ -71,6 +71,30 @@ function isSpendingQueuePart(p: AggregatedPart): boolean {
   return isActiveStatus || isInventorySparesPurchase;
 }
 
+type SpendingSortOption =
+  | 'default'
+  | 'total-desc'
+  | 'total-asc'
+  | 'unit-desc'
+  | 'unit-asc';
+
+function getOrderQtyForEstimate(p: AggregatedPart): number {
+  if (p.totalOrdered > 0) return p.totalOrdered;
+  if (p.source === 'Inventory') return p.sparesRequested || 0;
+  return p.quantity + (p.sparesRequested || 0);
+}
+
+function getEstimatedLineCost(p: AggregatedPart): number | null {
+  if (typeof p.price !== 'number' || !Number.isFinite(p.price)) return null;
+  return Math.round(p.price * getOrderQtyForEstimate(p) * 100) / 100;
+}
+
+function getUnitPrice(p: AggregatedPart): number | null {
+  return typeof p.price === 'number' && Number.isFinite(p.price)
+    ? p.price
+    : null;
+}
+
 interface SpendingManagerViewProps {
   selectedProjectId: string | null;
   onSelectProject: (projectId: string | null) => void;
@@ -108,6 +132,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<'ALL' | PartStatus>('ALL');
   const [priorityFilter, setPriorityFilter] = useState<'ALL' | PartPriority>('ALL');
   const [supplierFilter, setSupplierFilter] = useState<'ALL' | string>('ALL');
+  const [sortBy, setSortBy] = useState<SpendingSortOption>('default');
   const [detailModal, setDetailModal] = useState<ActiveDetailModal>(null);
   const [draggedPartId, setDraggedPartId] = useState<string | null>(null);
   const [dragOverStatus, setDragOverStatus] = useState<PartStatus | null>(null);
@@ -388,24 +413,37 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
     ]
   );
 
-  const purchaseRequests: AggregatedPart[] = useMemo(
-    () =>
-      basePurchaseRequests.filter((p) => {
-        if (!matchesSearchAndNonStatus(p)) return false;
-        if (statusFilter !== 'ALL' && getEffectiveStatus(p) !== statusFilter) {
-          return false;
-        }
-        return true;
-      }),
-    [
-      basePurchaseRequests,
-      searchQuery,
-      sourceFilter,
-      priorityFilter,
-      supplierFilter,
-      statusFilter,
-    ]
-  );
+  const purchaseRequests: AggregatedPart[] = useMemo(() => {
+    const filtered = basePurchaseRequests.filter((p) => {
+      if (!matchesSearchAndNonStatus(p)) return false;
+      if (statusFilter !== 'ALL' && getEffectiveStatus(p) !== statusFilter) {
+        return false;
+      }
+      return true;
+    });
+
+    if (sortBy === 'default') return filtered;
+
+    const direction = sortBy.endsWith('-asc') ? 1 : -1;
+    const useUnitPrice = sortBy.startsWith('unit-');
+
+    return [...filtered].sort((a, b) => {
+      const aVal = useUnitPrice ? getUnitPrice(a) : getEstimatedLineCost(a);
+      const bVal = useUnitPrice ? getUnitPrice(b) : getEstimatedLineCost(b);
+      if (aVal === null && bVal === null) return 0;
+      if (aVal === null) return 1;
+      if (bVal === null) return -1;
+      return (aVal - bVal) * direction;
+    });
+  }, [
+    basePurchaseRequests,
+    searchQuery,
+    sourceFilter,
+    priorityFilter,
+    supplierFilter,
+    statusFilter,
+    sortBy,
+  ]);
 
   const hasActiveFilters =
     searchQuery.trim() !== '' ||
@@ -537,17 +575,6 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     }).format(amount);
-
-  const getOrderQtyForEstimate = (p: AggregatedPart): number => {
-    if (p.totalOrdered > 0) return p.totalOrdered;
-    if (p.source === 'Inventory') return p.sparesRequested || 0;
-    return p.quantity + (p.sparesRequested || 0);
-  };
-
-  const getEstimatedLineCost = (p: AggregatedPart): number | null => {
-    if (typeof p.price !== 'number' || !Number.isFinite(p.price)) return null;
-    return Math.round(p.price * getOrderQtyForEstimate(p) * 100) / 100;
-  };
 
   const queueEstimatedTotal = purchaseRequests.reduce((sum, p) => {
     if (getEffectiveStatus(p) === 'Denied') return sum;
@@ -1220,6 +1247,21 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
                 options={[
                   { value: 'ALL', label: 'All Priorities' },
                   ...PRIORITIES.map((pr) => ({ value: pr, label: pr })),
+                ]}
+              />
+
+              <CustomSelect
+                ariaLabel="Sort by price"
+                value={sortBy}
+                onChange={(val) => setSortBy(val as SpendingSortOption)}
+                surface="card"
+                size="sm"
+                options={[
+                  { value: 'default', label: 'Default Order' },
+                  { value: 'total-desc', label: 'Est. Total: High → Low' },
+                  { value: 'total-asc', label: 'Est. Total: Low → High' },
+                  { value: 'unit-desc', label: 'Unit Price: High → Low' },
+                  { value: 'unit-asc', label: 'Unit Price: Low → High' },
                 ]}
               />
 
