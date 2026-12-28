@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CheckCircle2,
   CheckSquare,
   ChevronDown,
   ChevronRight,
@@ -1937,6 +1938,10 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       ).filter((s) => s !== p.status);
     }
 
+    if (p.source === 'Purchased' && p.status === 'Shipping') {
+      return ['Obtained'];
+    }
+
     // In-House, Purchased, and Paid Outsourced can only be requested or unsent in Parts Manager
     if (p.status === 'Not Started' || p.status === 'Denied') {
       return ['Requested'];
@@ -2174,7 +2179,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       } else {
         pushToast(
           'info',
-          'In Parts Manager, paid parts can only be moved between Not Started and Requested. Use Spending Manager for Shipping, Obtained, or Denied.'
+          'In Parts Manager, purchased parts in Shipping can be marked Obtained; otherwise use Spending Manager for Shipping, Obtained, or Denied.'
         );
       }
       return;
@@ -2628,6 +2633,23 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             </span>
           ) : null}
         </button>
+      );
+    }
+    if (editable && p.source === 'Purchased' && p.status === 'Shipping') {
+      return (
+        <CustomSelect
+          ariaLabel={`Status for ${p.name}`}
+          value={p.status}
+          onChange={(val) =>
+            void handleOutsourcedStatusChange(p, val as PartStatus)
+          }
+          size="xs"
+          className="bg-white dark:bg-[#09090B]"
+          options={[
+            { value: 'Shipping', label: 'Shipping' },
+            { value: 'Obtained', label: 'Obtained' },
+          ]}
+        />
       );
     }
     return <StatusLabel status={p.status} />;
@@ -3099,6 +3121,22 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
         <span className="inline-flex items-center px-2 py-1 text-[11px] font-medium text-zinc-400 dark:text-zinc-500 whitespace-nowrap">
           {p.status}
         </span>
+      );
+    }
+
+    if (p.source === 'Purchased' && p.status === 'Shipping') {
+      return (
+        <button
+          type="button"
+          onClick={() => void handleOutsourcedStatusChange(p, 'Obtained')}
+          title="Mark this shipping purchased part as Obtained"
+          className={`inline-flex items-center gap-1 rounded-lg border border-emerald-500/60 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 font-semibold whitespace-nowrap transition-all active:scale-[0.98] ${
+            compact ? 'px-2.5 py-1 text-[11px]' : 'px-2.5 py-1.5 text-xs'
+          }`}
+        >
+          <CheckCircle2 className="w-3 h-3" />
+          <span>Mark Obtained</span>
+        </button>
       );
     }
 
@@ -4728,7 +4766,23 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               <td className="py-2.5 px-3">{renderVendorTrigger(p)}</td>
               <td className="py-2.5 px-3">{renderPriorityCell(p)}</td>
               <td className="py-2.5 px-3">
-                <StatusLabel status={p.status} />
+                {editable && p.source === 'Purchased' && p.status === 'Shipping' ? (
+                  <CustomSelect
+                    ariaLabel={`Status for ${p.name}`}
+                    value={p.status}
+                    onChange={(val) =>
+                      void handleOutsourcedStatusChange(p, val as PartStatus)
+                    }
+                    size="xs"
+                    className="bg-white dark:bg-[#09090B]"
+                    options={[
+                      { value: 'Shipping', label: 'Shipping' },
+                      { value: 'Obtained', label: 'Obtained' },
+                    ]}
+                  />
+                ) : (
+                  <StatusLabel status={p.status} />
+                )}
               </td>
               <td className="py-2.5 px-4">
                 <div className="flex items-center justify-end gap-1.5">
