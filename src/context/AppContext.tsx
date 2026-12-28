@@ -10,6 +10,7 @@ import {
   CatalogLists,
   DEFAULT_CATALOG_LISTS,
   DEFAULT_MACHINES,
+  DEFAULT_SPENDING_SETTINGS,
   DEFAULT_USER_PREFERENCES,
   DEFAULT_WEBHOOK_SETTINGS,
   MAIN_BOM_SUBASSEMBLY_ID,
@@ -17,6 +18,8 @@ import {
   MAX_TOTAL_STORAGE_BYTES,
   Part,
   Project,
+  SpendingSettings,
+  SpendingSortOption,
   StorageUsage,
   StoredFileRef,
   Subassembly,
@@ -126,6 +129,7 @@ interface AppContextValue {
   machines: string[];
   catalogLists: CatalogLists;
   webhookSettings: WebhookSettings;
+  spendingSettings: SpendingSettings;
   storageUsage: StorageUsage | null;
   userPreferences: UserPreferences;
   preferencesLoading: boolean;
@@ -311,6 +315,10 @@ interface AppContextValue {
   ) => Promise<void>;
   saveWebhookSettings: (
     nextWebhook: WebhookSettings,
+    options?: { silent?: boolean }
+  ) => Promise<void>;
+  saveSpendingSettings: (
+    nextSpending: SpendingSettings,
     options?: { silent?: boolean }
   ) => Promise<void>;
   updateProjectPassword: (
@@ -894,6 +902,48 @@ function normalizeUserPreferences(
   };
 }
 
+const VALID_SPENDING_SORTS = new Set<SpendingSortOption>([
+  'default',
+  'total-desc',
+  'total-asc',
+  'unit-desc',
+  'unit-asc',
+]);
+
+function sanitizeSpendingSettings(raw: unknown): SpendingSettings {
+  const obj =
+    raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const rawThreshold =
+    typeof obj.highCostThreshold === 'number'
+      ? obj.highCostThreshold
+      : typeof obj.highCostThreshold === 'string' &&
+        obj.highCostThreshold.trim() !== ''
+      ? Number(obj.highCostThreshold)
+      : DEFAULT_SPENDING_SETTINGS.highCostThreshold;
+  const highCostThreshold =
+    Number.isFinite(rawThreshold) && rawThreshold >= 0
+      ? Math.min(1_000_000, Math.round(rawThreshold * 100) / 100)
+      : DEFAULT_SPENDING_SETTINGS.highCostThreshold;
+
+  const defaultHighlightHighCost =
+    typeof obj.defaultHighlightHighCost === 'boolean'
+      ? obj.defaultHighlightHighCost
+      : DEFAULT_SPENDING_SETTINGS.defaultHighlightHighCost;
+
+  const rawSort = obj.defaultPriceSort;
+  const defaultPriceSort: SpendingSortOption =
+    typeof rawSort === 'string' &&
+    VALID_SPENDING_SORTS.has(rawSort as SpendingSortOption)
+      ? (rawSort as SpendingSortOption)
+      : DEFAULT_SPENDING_SETTINGS.defaultPriceSort;
+
+  return {
+    highCostThreshold,
+    defaultHighlightHighCost,
+    defaultPriceSort,
+  };
+}
+
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
@@ -930,9 +980,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const [catalogLists, setCatalogLists] = useState<CatalogLists>(
     DEFAULT_CATALOG_LISTS
   );
+  const catalogListsRef = useRef<CatalogLists>(catalogLists);
+  catalogListsRef.current = catalogLists;
   const [webhookSettings, setWebhookSettings] = useState<WebhookSettings>(
     DEFAULT_WEBHOOK_SETTINGS
   );
+  const [spendingSettings, setSpendingSettings] = useState<SpendingSettings>(
+    DEFAULT_SPENDING_SETTINGS
+  );
+  const spendingSettingsRef = useRef<SpendingSettings>(spendingSettings);
+  spendingSettingsRef.current = spendingSettings;
   const [storageUsage, setStorageUsage] = useState<StorageUsage | null>(null);
   const [userPreferences, setUserPreferences] = useState<UserPreferences>(() => {
     const saved = safeLocalGet('ca451_theme');
@@ -1676,7 +1733,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         });
     }
 
-    const catalogData = byId.get('catalog') as Partial<CatalogLists> | undefined;
+    const catalogData = byId.get('catalog') as
+      | (Partial<CatalogLists> & { spendingSettings?: unknown })
+      | undefined;
     if (catalogData) {
       setCatalogLists({
         vendors: Array.isArray(catalogData.vendors)
@@ -1695,6 +1754,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           ? catalogData.stockMaterials
           : DEFAULT_CATALOG_LISTS.stockMaterials,
       });
+      setSpendingSettings(sanitizeSpendingSettings(catalogData.spendingSettings));
     } else {
       void supabase
         .from('settings')
@@ -1702,7 +1762,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           {
             id: 'catalog',
             team_code: 'FRC451',
-            data: DEFAULT_CATALOG_LISTS,
+            data: {
+              ...DEFAULT_CATALOG_LISTS,
+              spendingSettings: DEFAULT_SPENDING_SETTINGS,
+            },
             updated_by: user.uid,
             updated_at: nowIso(),
           },
@@ -3781,7 +3844,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       const { error } = await supabase.from('settings').upsert({
         id: 'catalog',
         team_code: 'FRC451',
-        data: cleanCatalog,
+        data: {
+          ...cleanCatalog,
+          spendingSettings: spendingSettingsRef.current,
+        },
         updated_by: user.uid,
         updated_at: nowIso(),
       });
@@ -3826,6 +3892,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
           targetId: 'webhook',
           targetName: 'Discord Webhook Settings',
           summary: `Updated webhook ping roles (${cleanWebhook.roles.length})`,
+        });
+      }
+    },
+    [user, pushToast, logUserActivity]
+  );
+
+  const saveSpendingSettings = useCallback(
+    async (nextSpending: SpendingSettings, options?: { silent?: boolean }) => {
+      if (!user) throw new Error('Must be signed in.');
+      const cleanSpending = sanitizeSpendingSettings(nextSpending);
+      const { error } = await supabase.from('settings').upsert({
+        id: 'catalog',
+        team_code: 'FRC451',
+        data: {
+          ...catalogListsRef.current,
+          spendingSettings: cleanSpending,
+        },
+        updated_by: user.uid,
+        updated_at: nowIso(),
+      });
+      if (error) {
+        handleSupabaseError(error, OperationType.WRITE, 'settings/catalog');
+      }
+      setSpendingSettings(cleanSpending);
+      if (!options?.silent) {
+        pushToast('success', 'Spending Manager settings updated.');
+        void logUserActivity({
+          action: 'settings',
+          targetType: 'settings',
+          targetId: 'spending',
+          targetName: 'Spending Manager Settings',
+          summary: `Threshold $${cleanSpending.highCostThreshold} · Highlight ${cleanSpending.defaultHighlightHighCost ? 'on' : 'off'} by default · Sort: ${cleanSpending.defaultPriceSort}`,
         });
       }
     },
@@ -4018,6 +4116,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         machines,
         catalogLists,
         webhookSettings,
+        spendingSettings,
         storageUsage,
         userPreferences,
         preferencesLoading,
@@ -4071,6 +4170,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         saveMachinesRoster,
         saveCatalogLists,
         saveWebhookSettings,
+        saveSpendingSettings,
         updateProjectPassword,
         recalculateStorageUsage,
       }}

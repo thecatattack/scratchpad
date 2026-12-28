@@ -5,6 +5,7 @@ import {
   ArrowUp,
   Bell,
   Check,
+  DollarSign,
   Eye,
   EyeOff,
   HardDrive,
@@ -26,10 +27,14 @@ import {
   CatalogLists,
   DEFAULT_CATALOG_LISTS,
   DEFAULT_MACHINES,
+  DEFAULT_SPENDING_SETTINGS,
   DEFAULT_WEBHOOK_SETTINGS,
   MAX_TOTAL_STORAGE_BYTES,
   NO_PING_ROLE_VALUE,
   Project,
+  SPENDING_SORT_OPTIONS,
+  SpendingSettings,
+  SpendingSortOption,
   UserActivityAction,
   UserActivityEntry,
   UserActivityTargetType,
@@ -155,6 +160,8 @@ export const AdminView: React.FC = () => {
     saveCatalogLists,
     webhookSettings,
     saveWebhookSettings,
+    spendingSettings,
+    saveSpendingSettings,
     storageUsage,
     recalculateStorageUsage,
     fetchAllActivity,
@@ -180,6 +187,16 @@ export const AdminView: React.FC = () => {
   );
   const [editWebhookRoleName, setEditWebhookRoleName] = useState('');
   const [editWebhookRoleIdInput, setEditWebhookRoleIdInput] = useState('');
+
+  // Spending Manager settings state
+  const [spendingThresholdInput, setSpendingThresholdInput] = useState(
+    String(spendingSettings.highCostThreshold)
+  );
+  const [spendingFormError, setSpendingFormError] = useState('');
+
+  useEffect(() => {
+    setSpendingThresholdInput(String(spendingSettings.highCostThreshold));
+  }, [spendingSettings.highCostThreshold]);
 
   // Project editor passwords state
   const [editingProjId, setEditingProjId] = useState<string | null>(null);
@@ -841,6 +858,120 @@ export const AdminView: React.FC = () => {
       pushToast(
         'error',
         err instanceof Error ? err.message : 'Failed to reset webhook settings.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveSpendingThreshold = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = spendingThresholdInput.trim().replace(/[$,\s]/g, '');
+    const parsed = Number(raw);
+    if (!raw || !Number.isFinite(parsed) || parsed < 0 || parsed > 1_000_000) {
+      setSpendingFormError('Enter a valid amount between $0 and $1,000,000.');
+      return;
+    }
+    const cleanAmount = Math.round(parsed * 100) / 100;
+    const prevSettings: SpendingSettings = { ...spendingSettings };
+    const nextSettings: SpendingSettings = {
+      ...spendingSettings,
+      highCostThreshold: cleanAmount,
+    };
+    setBusy(true);
+    setSpendingFormError('');
+    try {
+      await saveSpendingSettings(nextSettings);
+      recordUndo('admin', {
+        label: `Set high-cost threshold to $${cleanAmount}`,
+        undo: () => saveSpendingSettings(prevSettings, { silent: true }),
+        redo: () => saveSpendingSettings(nextSettings, { silent: true }),
+      });
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : 'Failed to update high-cost threshold.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleDefaultHighlightHighCost = async (checked: boolean) => {
+    const prevSettings: SpendingSettings = { ...spendingSettings };
+    const nextSettings: SpendingSettings = {
+      ...spendingSettings,
+      defaultHighlightHighCost: checked,
+    };
+    setBusy(true);
+    try {
+      await saveSpendingSettings(nextSettings);
+      recordUndo('admin', {
+        label: `Default high-cost highlight ${checked ? 'on' : 'off'}`,
+        undo: () => saveSpendingSettings(prevSettings, { silent: true }),
+        redo: () => saveSpendingSettings(nextSettings, { silent: true }),
+      });
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : 'Failed to update default highlight setting.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleChangeDefaultPriceSort = async (nextSort: SpendingSortOption) => {
+    const prevSettings: SpendingSettings = { ...spendingSettings };
+    const nextSettings: SpendingSettings = {
+      ...spendingSettings,
+      defaultPriceSort: nextSort,
+    };
+    setBusy(true);
+    try {
+      await saveSpendingSettings(nextSettings);
+      const sortLabel =
+        SPENDING_SORT_OPTIONS.find((o) => o.value === nextSort)?.label ||
+        nextSort;
+      recordUndo('admin', {
+        label: `Set default price sort to ${sortLabel}`,
+        undo: () => saveSpendingSettings(prevSettings, { silent: true }),
+        redo: () => saveSpendingSettings(nextSettings, { silent: true }),
+      });
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : 'Failed to update default price sort.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResetSpendingSettings = async () => {
+    const prevSettings: SpendingSettings = { ...spendingSettings };
+    const nextSettings: SpendingSettings = { ...DEFAULT_SPENDING_SETTINGS };
+    setBusy(true);
+    setSpendingFormError('');
+    try {
+      await saveSpendingSettings(nextSettings);
+      recordUndo('admin', {
+        label: 'Reset Spending Manager settings',
+        undo: () => saveSpendingSettings(prevSettings, { silent: true }),
+        redo: () => saveSpendingSettings(nextSettings, { silent: true }),
+      });
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : 'Failed to reset Spending Manager settings.'
       );
     } finally {
       setBusy(false);
@@ -1529,6 +1660,133 @@ export const AdminView: React.FC = () => {
               );
             })
           )}
+        </div>
+      </section>
+
+      {/* Spending Manager Settings */}
+      <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <DollarSign className="w-4 h-4 text-red-500" />
+            <div>
+              <h2 className="text-lg font-bold">Spending Manager Defaults</h2>
+              <p className="text-xs text-zinc-500">
+                Configure the high-cost highlight threshold, whether it starts
+                enabled, and the default price sort order.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleResetSpendingSettings()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-xs font-semibold hover:border-zinc-400 disabled:opacity-50"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Reset Defaults</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <form
+            onSubmit={(e) => void handleSaveSpendingThreshold(e)}
+            className="p-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] space-y-2"
+          >
+            <label className="block text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+              High-Cost Highlight Threshold ($ USD)
+            </label>
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 min-w-0">
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-zinc-500 pointer-events-none">
+                  $
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  max={1000000}
+                  step="any"
+                  value={spendingThresholdInput}
+                  onChange={(e) => {
+                    setSpendingThresholdInput(e.target.value);
+                    setSpendingFormError('');
+                  }}
+                  placeholder="200"
+                  className="w-full pl-6 pr-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#131317] text-xs font-mono-tabular"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={busy}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-semibold shrink-0"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>Save</span>
+              </button>
+            </div>
+            {spendingFormError ? (
+              <p className="text-[11px] font-medium text-red-500">
+                {spendingFormError}
+              </p>
+            ) : (
+              <p className="text-[11px] text-zinc-500">
+                Highlights parts whose estimated order total is strictly over
+                this amount.
+              </p>
+            )}
+          </form>
+
+          <div className="p-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] space-y-2 flex flex-col justify-between">
+            <div className="space-y-1.5">
+              <span className="block text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                Highlight Checkbox Default
+              </span>
+              <label className="inline-flex items-center gap-2.5 text-xs text-zinc-700 dark:text-zinc-200 cursor-pointer select-none pt-1">
+                <input
+                  type="checkbox"
+                  disabled={busy}
+                  checked={spendingSettings.defaultHighlightHighCost}
+                  onChange={(e) =>
+                    void handleToggleDefaultHighlightHighCost(e.target.checked)
+                  }
+                  className="w-4 h-4 rounded accent-amber-500 cursor-pointer"
+                />
+                <span>
+                  On by default (highlight over $
+                  {spendingSettings.highCostThreshold.toLocaleString('en-US', {
+                    maximumFractionDigits: 2,
+                  })}
+                  )
+                </span>
+              </label>
+            </div>
+            <p className="text-[11px] text-zinc-500">
+              Members can still toggle the checkbox on or off temporarily while
+              reviewing requests.
+            </p>
+          </div>
+
+          <div className="p-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-[#09090B] space-y-2 flex flex-col justify-between">
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                Default Price Sort Order
+              </label>
+              <CustomSelect
+                ariaLabel="Default Spending Manager price sort order"
+                value={spendingSettings.defaultPriceSort}
+                onChange={(val) =>
+                  void handleChangeDefaultPriceSort(val as SpendingSortOption)
+                }
+                disabled={busy}
+                size="sm"
+                surface="card"
+                className="w-full"
+                options={SPENDING_SORT_OPTIONS}
+              />
+            </div>
+            <p className="text-[11px] text-zinc-500">
+              Pre-selects the sort order when opening Spending Manager.
+            </p>
+          </div>
         </div>
       </section>
 

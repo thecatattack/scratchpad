@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -16,7 +17,14 @@ import {
   StickyNote,
 } from 'lucide-react';
 import { useApp, useProjectDetails } from '../context/AppContext';
-import { AggregatedPart, PRIORITIES, PartPriority, PartStatus } from '../types';
+import {
+  AggregatedPart,
+  PRIORITIES,
+  PartPriority,
+  PartStatus,
+  SPENDING_SORT_OPTIONS,
+  SpendingSortOption,
+} from '../types';
 import {
   buildFlattenedScopeParts,
   buildSubassemblyTreeList,
@@ -71,13 +79,6 @@ function isSpendingQueuePart(p: AggregatedPart): boolean {
   return isActiveStatus || isInventorySparesPurchase;
 }
 
-type SpendingSortOption =
-  | 'default'
-  | 'total-desc'
-  | 'total-asc'
-  | 'unit-desc'
-  | 'unit-asc';
-
 function getOrderQtyForEstimate(p: AggregatedPart): number {
   if (p.totalOrdered > 0) return p.totalOrdered;
   if (p.source === 'Inventory') return p.sparesRequested || 0;
@@ -110,6 +111,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
     spendingUnlocked,
     unlockSpending,
     userPreferences,
+    spendingSettings,
     updatePart,
     restorePartSnapshot,
     recordUndo,
@@ -132,7 +134,12 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<'ALL' | PartStatus>('ALL');
   const [priorityFilter, setPriorityFilter] = useState<'ALL' | PartPriority>('ALL');
   const [supplierFilter, setSupplierFilter] = useState<'ALL' | string>('ALL');
-  const [sortBy, setSortBy] = useState<SpendingSortOption>('default');
+  const [sortBy, setSortBy] = useState<SpendingSortOption>(
+    spendingSettings.defaultPriceSort
+  );
+  const [highlightHighCost, setHighlightHighCost] = useState<boolean>(
+    spendingSettings.defaultHighlightHighCost
+  );
   const [detailModal, setDetailModal] = useState<ActiveDetailModal>(null);
   const [draggedPartId, setDraggedPartId] = useState<string | null>(null);
   const [dragOverStatus, setDragOverStatus] = useState<PartStatus | null>(null);
@@ -141,6 +148,14 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
   useEffect(() => {
     setViewMode(userPreferences.defaultQueueView);
   }, [userPreferences.defaultQueueView]);
+
+  useEffect(() => {
+    setSortBy(spendingSettings.defaultPriceSort);
+  }, [spendingSettings.defaultPriceSort]);
+
+  useEffect(() => {
+    setHighlightHighCost(spendingSettings.defaultHighlightHighCost);
+  }, [spendingSettings.defaultHighlightHighCost]);
 
   useEffect(() => {
     setSelectedSubId('main');
@@ -576,6 +591,14 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
       maximumFractionDigits: 2,
     }).format(amount);
 
+  const thresholdAmount = spendingSettings.highCostThreshold;
+  const thresholdLabel = new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: Number.isInteger(thresholdAmount) ? 0 : 2,
+    maximumFractionDigits: 2,
+  }).format(thresholdAmount);
+
   const queueEstimatedTotal = purchaseRequests.reduce((sum, p) => {
     if (getEffectiveStatus(p) === 'Denied') return sum;
     const est = getEstimatedLineCost(p);
@@ -615,6 +638,8 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
     const effectiveStatus = getEffectiveStatus(p);
     const hasPrice = typeof p.price === 'number' && Number.isFinite(p.price);
     const estTotal = getEstimatedLineCost(p);
+    const isHighCost =
+      highlightHighCost && estTotal !== null && estTotal > thresholdAmount;
 
     return (
       <div
@@ -630,8 +655,16 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
           setDraggedPartId(null);
           setDragOverStatus(null);
         }}
-        className={`rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] p-4 space-y-3.5 flex flex-col justify-between transition-all ${
-          canDragCard ? 'cursor-grab active:cursor-grabbing hover:border-red-500/60' : ''
+        className={`rounded-xl border p-4 space-y-3.5 flex flex-col justify-between transition-all ${
+          isHighCost
+            ? 'border-amber-500 ring-1 ring-amber-500/40 bg-amber-500/[0.04] dark:bg-amber-500/[0.06]'
+            : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317]'
+        } ${
+          canDragCard
+            ? isHighCost
+              ? 'cursor-grab active:cursor-grabbing hover:border-amber-400'
+              : 'cursor-grab active:cursor-grabbing hover:border-red-500/60'
+            : ''
         } ${draggedPartId === p.id ? 'opacity-50' : ''}`}
       >
         <div className="space-y-2.5">
@@ -677,11 +710,37 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
                 {hasPrice ? formatUsd(p.price as number) : '—'}
               </span>
             </div>
-            <div className="p-2 rounded-lg bg-zinc-50 dark:bg-[#09090B] border border-zinc-200/70 dark:border-zinc-800/80">
-              <span className="text-zinc-500 block">
-                Est. Total ({getOrderQtyForEstimate(p)} ea)
+            <div
+              className={`p-2 rounded-lg border ${
+                isHighCost
+                  ? 'bg-amber-500/15 border-amber-500/50'
+                  : 'bg-zinc-50 dark:bg-[#09090B] border-zinc-200/70 dark:border-zinc-800/80'
+              }`}
+            >
+              <span
+                className={`flex items-center justify-between gap-1 ${
+                  isHighCost
+                    ? 'text-amber-700 dark:text-amber-300 font-medium'
+                    : 'text-zinc-500'
+                }`}
+              >
+                <span className="truncate">
+                  Est. Total ({getOrderQtyForEstimate(p)} ea)
+                </span>
+                {isHighCost ? (
+                  <AlertTriangle
+                    className="w-3.5 h-3.5 text-amber-500 shrink-0"
+                    aria-label={`Over ${thresholdLabel}`}
+                  />
+                ) : null}
               </span>
-              <span className="font-mono-tabular font-semibold text-zinc-900 dark:text-white">
+              <span
+                className={`font-mono-tabular font-semibold ${
+                  isHighCost
+                    ? 'text-amber-800 dark:text-amber-200'
+                    : 'text-zinc-900 dark:text-white'
+                }`}
+              >
                 {estTotal !== null ? formatUsd(estTotal) : '—'}
               </span>
             </div>
@@ -1256,14 +1315,24 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
                 onChange={(val) => setSortBy(val as SpendingSortOption)}
                 surface="card"
                 size="sm"
-                options={[
-                  { value: 'default', label: 'Default Order' },
-                  { value: 'total-desc', label: 'Est. Total: High → Low' },
-                  { value: 'total-asc', label: 'Est. Total: Low → High' },
-                  { value: 'unit-desc', label: 'Unit Price: High → Low' },
-                  { value: 'unit-asc', label: 'Unit Price: Low → High' },
-                ]}
+                options={SPENDING_SORT_OPTIONS}
               />
+
+              <label
+                className={`inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-medium cursor-pointer select-none transition-colors whitespace-nowrap ${
+                  highlightHighCost
+                    ? 'border-amber-500/70 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                    : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-zinc-700 dark:text-zinc-200 hover:border-amber-500/60'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={highlightHighCost}
+                  onChange={(e) => setHighlightHighCost(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded accent-amber-500 cursor-pointer"
+                />
+                <span>Highlight over {thresholdLabel}</span>
+              </label>
 
               {hasActiveFilters ? (
                 <button

@@ -104,6 +104,36 @@ export const DEFAULT_WEBHOOK_SETTINGS: WebhookSettings = {
   freeDefaultSelection: NO_PING_ROLE_VALUE,
 };
 
+export type SpendingSortOption =
+  | 'default'
+  | 'total-desc'
+  | 'total-asc'
+  | 'unit-desc'
+  | 'unit-asc';
+
+export const SPENDING_SORT_OPTIONS: Array<{
+  value: SpendingSortOption;
+  label: string;
+}> = [
+  { value: 'default', label: 'Default Order' },
+  { value: 'total-desc', label: 'Est. Total: High → Low' },
+  { value: 'total-asc', label: 'Est. Total: Low → High' },
+  { value: 'unit-desc', label: 'Unit Price: High → Low' },
+  { value: 'unit-asc', label: 'Unit Price: Low → High' },
+];
+
+export interface SpendingSettings {
+  highCostThreshold: number;
+  defaultHighlightHighCost: boolean;
+  defaultPriceSort: SpendingSortOption;
+}
+
+export const DEFAULT_SPENDING_SETTINGS: SpendingSettings = {
+  highCostThreshold: 200,
+  defaultHighlightHighCost: false,
+  defaultPriceSort: 'default',
+};
+
 export const STOCK_SHAPES: StockShape[] = [
   'Box Tube',
   'Plate',
