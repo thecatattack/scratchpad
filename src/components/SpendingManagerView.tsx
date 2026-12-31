@@ -607,6 +607,15 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
   const hasAnyPricedItem = purchaseRequests.some(
     (p) => typeof p.price === 'number' && Number.isFinite(p.price)
   );
+  const activeQueueCount = purchaseRequests.filter((p) => {
+    const st = getEffectiveStatus(p);
+    return st !== 'Obtained' && st !== 'Denied';
+  }).length;
+  const highCostCount = purchaseRequests.filter((p) => {
+    if (getEffectiveStatus(p) === 'Denied') return false;
+    const est = getEstimatedLineCost(p);
+    return est !== null && est > thresholdAmount;
+  }).length;
 
   const kanbanStatuses: PartStatus[] = [
     'Requested',
@@ -689,39 +698,20 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
             <StatusLabel status={effectiveStatus} />
           </div>
 
-          <div className="grid grid-cols-2 gap-2 text-xs">
-            <div className="p-2 rounded-lg bg-zinc-50 dark:bg-[#09090B] border border-zinc-200/70 dark:border-zinc-800/80">
-              <span className="text-zinc-500 block">
-                {isInventorySparesOnly ? 'Spares to Buy' : 'Qty / Spares Req'}
-              </span>
-              <span className="font-mono-tabular font-semibold">
-                {isInventorySparesOnly
-                  ? `${p.sparesRequested} (${p.quantity} in stock)`
-                  : `${p.quantity} / ${p.sparesRequested}`}
-              </span>
-            </div>
-            <div className="p-2 rounded-lg bg-zinc-50 dark:bg-[#09090B] border border-zinc-200/70 dark:border-zinc-800/80">
-              <span className="text-zinc-500 block">Priority</span>
-              <PriorityLabel priority={p.priority} />
-            </div>
-            <div className="p-2 rounded-lg bg-zinc-50 dark:bg-[#09090B] border border-zinc-200/70 dark:border-zinc-800/80">
-              <span className="text-zinc-500 block">Unit Price</span>
-              <span className="font-mono-tabular font-semibold text-zinc-900 dark:text-white">
-                {hasPrice ? formatUsd(p.price as number) : '—'}
-              </span>
-            </div>
-            <div
-              className={`p-2 rounded-lg border ${
-                isHighCost
-                  ? 'bg-amber-500/15 border-amber-500/50'
-                  : 'bg-zinc-50 dark:bg-[#09090B] border-zinc-200/70 dark:border-zinc-800/80'
-              }`}
-            >
-              <span
-                className={`flex items-center justify-between gap-1 ${
+          {/* Financial Highlight Strip */}
+          <div
+            className={`rounded-lg border px-3 py-2.5 flex items-center justify-between gap-3 ${
+              isHighCost
+                ? 'bg-amber-500/15 border-amber-500/50'
+                : 'bg-zinc-50 dark:bg-[#09090B] border-zinc-200/80 dark:border-zinc-800/80'
+            }`}
+          >
+            <div className="min-w-0">
+              <div
+                className={`text-[10px] uppercase tracking-wider font-semibold flex items-center gap-1 ${
                   isHighCost
-                    ? 'text-amber-700 dark:text-amber-300 font-medium'
-                    : 'text-zinc-500'
+                    ? 'text-amber-700 dark:text-amber-300'
+                    : 'text-zinc-500 dark:text-zinc-400'
                 }`}
               >
                 <span className="truncate">
@@ -733,34 +723,67 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
                     aria-label={`Over ${thresholdLabel}`}
                   />
                 ) : null}
-              </span>
-              <span
-                className={`font-mono-tabular font-semibold ${
+              </div>
+              <div
+                className={`text-lg sm:text-base font-bold font-mono-tabular leading-tight mt-0.5 ${
                   isHighCost
                     ? 'text-amber-800 dark:text-amber-200'
                     : 'text-zinc-900 dark:text-white'
                 }`}
               >
                 {estTotal !== null ? formatUsd(estTotal) : '—'}
-              </span>
+              </div>
+            </div>
+
+            <div className="text-right shrink-0">
+              <div className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
+                Unit Price
+              </div>
+              <div className="text-sm font-mono-tabular font-semibold text-zinc-800 dark:text-zinc-200 mt-0.5">
+                {hasPrice ? formatUsd(p.price as number) : '—'}
+              </div>
             </div>
           </div>
 
-          <div className="text-xs space-y-1">
+          {/* Core Queue Metadata */}
+          <div className="grid grid-cols-2 gap-3 pt-2 border-t border-zinc-100 dark:border-zinc-800/80 text-xs">
             <div>
-              <span className="text-zinc-500">Pathway: </span>
-              <span className="font-medium">{pathway}</span>
+              <span className="block text-[10px] uppercase tracking-wider text-zinc-500 font-medium">
+                {isInventorySparesOnly ? 'Spares to Buy' : 'Qty / Spares Req'}
+              </span>
+              <span className="block mt-0.5 font-mono-tabular font-semibold text-zinc-900 dark:text-zinc-100">
+                {isInventorySparesOnly
+                  ? `${p.sparesRequested} (${p.quantity} stock)`
+                  : `${p.quantity} / ${p.sparesRequested}`}
+              </span>
             </div>
             <div>
-              <span className="text-zinc-500">
-                {p.type === 'COTS' ? 'Vendor: ' : 'Manufacturer: '}
+              <span className="block text-[10px] uppercase tracking-wider text-zinc-500 font-medium">
+                Priority
+              </span>
+              <div className="mt-0.5">
+                <PriorityLabel priority={p.priority} />
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-1.5 pt-2 border-t border-zinc-100 dark:border-zinc-800/80 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-zinc-500 shrink-0">Pathway</span>
+              <span className="font-medium text-zinc-900 dark:text-zinc-100">
+                {pathway}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-zinc-500 shrink-0">
+                {p.type === 'COTS' ? 'Vendor' : 'Manufacturer'}
               </span>
               <button
                 type="button"
                 onClick={() =>
                   setDetailModal({ type: 'vendor-link', part: p })
                 }
-                className="font-semibold underline decoration-dotted underline-offset-4 hover:text-red-500"
+                className="font-semibold text-right underline decoration-dotted underline-offset-4 hover:text-red-500 py-0.5 truncate max-w-[65%]"
               >
                 {supplier || 'View Link'}
               </button>
@@ -768,7 +791,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
           </div>
         </div>
 
-        <div className="pt-3 border-t border-zinc-100 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
+        <div className="pt-3 border-t border-zinc-100 dark:border-zinc-800 flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             {(() => {
               const hasNotes = Boolean(p.notes && p.notes.trim());
@@ -779,7 +802,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
                     setDetailModal({ type: 'notes', part: p, canEdit: false })
                   }
                   title={hasNotes ? 'View Notes (notes attached)' : 'View Notes'}
-                  className={`min-h-[40px] px-2.5 inline-flex items-center gap-1.5 rounded-lg border hover:border-red-500 text-xs font-medium ${
+                  className={`min-h-[42px] sm:min-h-[40px] px-2.5 inline-flex items-center gap-1.5 rounded-lg border hover:border-red-500 text-xs font-medium ${
                     hasNotes
                       ? 'border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-400'
                       : 'border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'
@@ -796,7 +819,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
                 setDetailModal({ type: 'history', part: p })
               }
               title="View Activity & History"
-              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-red-500 text-zinc-500"
+              className="min-h-[42px] min-w-[42px] sm:min-h-[40px] sm:min-w-[40px] inline-flex items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-red-500 text-zinc-500"
             >
               <History className="w-4 h-4" />
             </button>
@@ -807,7 +830,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
                   setDetailModal({ type: 'picture', part: p, canEdit: false })
                 }
                 title="View Part Picture"
-                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-red-500 text-red-500"
+                className="min-h-[42px] min-w-[42px] sm:min-h-[40px] sm:min-w-[40px] inline-flex items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 hover:border-red-500 text-red-500"
               >
                 <ImageIcon className="w-4 h-4" />
               </button>
@@ -819,7 +842,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
             onClick={() =>
               setDetailModal({ type: 'approved-action', part: p })
             }
-            className="min-h-[40px] px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-all active:scale-[0.98]"
+            className="min-h-[42px] sm:min-h-[40px] px-4 sm:px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-all active:scale-[0.98]"
           >
             <CheckCircle2 className="w-4 h-4" />
             <span>Log Status</span>
@@ -1045,7 +1068,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
 
   return (
     <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-6 space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3">
         <div>
           <button
             type="button"
@@ -1054,7 +1077,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
           >
             ← All Projects
           </button>
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-zinc-900 dark:text-white mt-0.5">
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-zinc-900 dark:text-white mt-0.5 leading-tight">
             {selectedProject.name} — Purchase Requests
           </h1>
           {selectedProject.description ? (
@@ -1064,9 +1087,9 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
           ) : null}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2.5">
           {hasAnyPricedItem ? (
-            <div className="px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs flex items-center gap-2">
+            <div className="hidden sm:flex px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs items-center gap-2">
               <span className="text-zinc-500">Est. Active Spend:</span>
               <span className="font-mono-tabular font-bold text-zinc-900 dark:text-white">
                 {formatUsd(queueEstimatedTotal)}
@@ -1080,7 +1103,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
             <button
               type="button"
               onClick={() => setViewMode('cards')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold ${
+              className={`min-h-[34px] sm:min-h-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold ${
                 viewMode === 'cards'
                   ? 'bg-red-600 text-white'
                   : 'text-zinc-500'
@@ -1092,7 +1115,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
             <button
               type="button"
               onClick={() => setViewMode('kanban')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold ${
+              className={`min-h-[34px] sm:min-h-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold ${
                 viewMode === 'kanban'
                   ? 'bg-red-600 text-white'
                   : 'text-zinc-500'
@@ -1101,6 +1124,33 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
               <Kanban className="w-3.5 h-3.5" />
               <span>Kanban</span>
             </button>
+          </div>
+        </div>
+
+        {/* Mobile Spend Summary Strip */}
+        <div className="sm:hidden grid grid-cols-2 gap-2.5">
+          <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] px-3.5 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider font-semibold text-zinc-500">
+              Est. Active Spend
+            </div>
+            <div className="text-lg font-bold font-mono-tabular text-zinc-900 dark:text-white mt-0.5 leading-tight">
+              {hasAnyPricedItem ? formatUsd(queueEstimatedTotal) : '—'}
+            </div>
+          </div>
+          <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] px-3.5 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider font-semibold text-zinc-500">
+              Open / Total
+            </div>
+            <div className="flex items-baseline gap-2 mt-0.5 leading-tight">
+              <span className="text-lg font-bold font-mono-tabular text-zinc-900 dark:text-white">
+                {activeQueueCount} / {purchaseRequests.length}
+              </span>
+              {highCostCount > 0 ? (
+                <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                  · {highCostCount} &gt;{thresholdLabel}
+                </span>
+              ) : null}
+            </div>
           </div>
         </div>
       </div>
@@ -1239,19 +1289,19 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
           </div>
 
           {/* Search + Filter Toolbar */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[240px]">
-              <div className="relative flex-1 min-w-[200px] max-w-sm">
-                <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search part, vendor, manufacturer..."
-                  className="w-full pl-9 pr-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs"
-                />
-              </div>
+          <div className="space-y-2 sm:space-y-0 sm:flex sm:flex-wrap sm:items-center sm:gap-2.5">
+            <div className="relative w-full sm:flex-1 sm:min-w-[200px] sm:max-w-sm">
+              <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search part, vendor, manufacturer..."
+                className="w-full min-h-[42px] sm:min-h-0 pl-9 pr-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-sm sm:text-xs"
+              />
+            </div>
 
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-2 sm:gap-2.5">
               <CustomSelect
                 ariaLabel="Filter by pathway"
                 value={sourceFilter}
@@ -1262,6 +1312,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
                 }
                 surface="card"
                 size="sm"
+                className="w-full sm:w-auto"
                 options={[
                   { value: 'ALL', label: 'All Pathways' },
                   { value: 'Purchased', label: 'Purchased' },
@@ -1282,6 +1333,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
                 onChange={setSupplierFilter}
                 surface="card"
                 size="sm"
+                className="w-full sm:w-auto"
                 options={[
                   {
                     value: 'ALL',
@@ -1303,6 +1355,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
                 onChange={(val) => setPriorityFilter(val as 'ALL' | PartPriority)}
                 surface="card"
                 size="sm"
+                className="w-full sm:w-auto"
                 options={[
                   { value: 'ALL', label: 'All Priorities' },
                   ...PRIORITIES.map((pr) => ({ value: pr, label: pr })),
@@ -1315,11 +1368,12 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
                 onChange={(val) => setSortBy(val as SpendingSortOption)}
                 surface="card"
                 size="sm"
+                className="w-full sm:w-auto"
                 options={SPENDING_SORT_OPTIONS}
               />
 
               <label
-                className={`inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-medium cursor-pointer select-none transition-colors whitespace-nowrap ${
+                className={`col-span-2 sm:col-span-1 min-h-[40px] sm:min-h-0 inline-flex items-center justify-center sm:justify-start gap-2 px-3 py-2 rounded-lg border text-xs font-medium cursor-pointer select-none transition-colors whitespace-nowrap ${
                   highlightHighCost
                     ? 'border-amber-500/70 bg-amber-500/10 text-amber-700 dark:text-amber-300'
                     : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-zinc-700 dark:text-zinc-200 hover:border-amber-500/60'
@@ -1329,7 +1383,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
                   type="checkbox"
                   checked={highlightHighCost}
                   onChange={(e) => setHighlightHighCost(e.target.checked)}
-                  className="w-3.5 h-3.5 rounded accent-amber-500 cursor-pointer"
+                  className="w-4 h-4 sm:w-3.5 sm:h-3.5 rounded accent-amber-500 cursor-pointer"
                 />
                 <span>Highlight over {thresholdLabel}</span>
               </label>
@@ -1338,7 +1392,7 @@ export const SpendingManagerView: React.FC<SpendingManagerViewProps> = ({
                 <button
                   type="button"
                   onClick={clearFilters}
-                  className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs font-semibold text-red-600 dark:text-red-400 hover:border-red-500 transition-colors whitespace-nowrap"
+                  className="col-span-2 sm:col-span-1 min-h-[40px] sm:min-h-0 px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs font-semibold text-red-600 dark:text-red-400 hover:border-red-500 transition-colors whitespace-nowrap"
                 >
                   Clear Filters
                 </button>

@@ -464,58 +464,88 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
             <StatusLabel status={p.status} />
           </div>
 
-        <div className="grid grid-cols-2 gap-2 text-xs pt-1">
-          <div className="p-2 rounded-lg bg-zinc-50 dark:bg-[#09090B] border border-zinc-200/70 dark:border-zinc-800/80">
-            <span className="text-zinc-500 block">Qty / Spares Req</span>
-            <span className="font-mono-tabular font-semibold">
-              {p.quantity} / {p.sparesRequested}
+        <div className="grid grid-cols-2 gap-3 pt-2.5 border-t border-zinc-100 dark:border-zinc-800/80 text-xs">
+          <div>
+            <span className="block text-[10px] uppercase tracking-wider text-zinc-500 font-medium">
+              Qty / Spares Req
+            </span>
+            <span className="block mt-0.5 text-sm font-mono-tabular font-bold text-zinc-900 dark:text-white">
+              {p.quantity}{' '}
+              <span className="text-zinc-400 font-normal">/</span>{' '}
+              <span className={p.sparesRequested > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-500 font-medium'}>
+                {p.sparesRequested}
+              </span>
             </span>
           </div>
-          <div className="p-2 rounded-lg bg-zinc-50 dark:bg-[#09090B] border border-zinc-200/70 dark:border-zinc-800/80">
-            <span className="text-zinc-500 block">Priority</span>
-            <PriorityLabel priority={p.priority} />
+          <div>
+            <span className="block text-[10px] uppercase tracking-wider text-zinc-500 font-medium">
+              Priority
+            </span>
+            <div className="mt-0.5">
+              <PriorityLabel priority={p.priority} />
+            </div>
           </div>
         </div>
 
-        <div className="text-xs space-y-1">
-          <div>
-            <span className="text-zinc-500">Machines: </span>
-            <span className="font-medium text-zinc-800 dark:text-zinc-200">
+        <div className="space-y-1.5 pt-2 border-t border-zinc-100 dark:border-zinc-800/80 text-xs">
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-zinc-500 shrink-0">Machines</span>
+            <span className="font-medium text-right text-zinc-800 dark:text-zinc-200">
               {p.machines.join(', ') || 'None assigned'}
             </span>
           </div>
-          <div>
-            <span className="text-zinc-500">Material: </span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-zinc-500 shrink-0">Material</span>
             <button
               type="button"
               onClick={() => setDetailModal({ type: 'material', part: p })}
-              className="font-medium underline decoration-dotted underline-offset-4 hover:text-red-500"
+              className="font-semibold text-right underline decoration-dotted underline-offset-4 hover:text-red-500 py-0.5 truncate max-w-[68%]"
             >
               {p.materialName || 'View Stock'}
             </button>
           </div>
           {p.assignedMachinist ? (
-            <div>
-              <span className="text-zinc-500">Assigned Student: </span>
-              <span className="font-medium">{p.assignedMachinist}</span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-zinc-500 shrink-0">Student</span>
+              <span className="font-medium text-zinc-900 dark:text-zinc-100 truncate">
+                {p.assignedMachinist}
+              </span>
             </div>
           ) : null}
           {(p.totalMachined || 0) > 0 || (p.machinesUsed && p.machinesUsed.length > 0) ? (
-            <div>
-              <span className="text-zinc-500">Progress: </span>
-              <span className="font-medium font-mono-tabular text-zinc-800 dark:text-zinc-200">
-                {p.totalMachined || 0} / {p.quantity} machined
-              </span>
-              {p.machinesUsed && p.machinesUsed.length > 0 ? (
-                <span className="text-zinc-500">
-                  {' '}
-                  · Done: {p.machinesUsed.join(', ')}
+            <div className="pt-1.5 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-zinc-500 font-medium">Progress</span>
+                <span className="font-mono-tabular font-semibold text-zinc-900 dark:text-zinc-100">
+                  {p.totalMachined || 0} / {p.quantity} machined
                 </span>
+              </div>
+              {p.quantity > 0 ? (
+                <div className="h-1.5 w-full rounded-full overflow-hidden bg-zinc-200 dark:bg-zinc-800">
+                  <div
+                    className={`h-full rounded-full transition-all ${
+                      (p.totalMachined || 0) >= p.quantity
+                        ? 'bg-emerald-500'
+                        : 'bg-amber-500'
+                    }`}
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.round(((p.totalMachined || 0) / p.quantity) * 100)
+                      )}%`,
+                    }}
+                  />
+                </div>
+              ) : null}
+              {p.machinesUsed && p.machinesUsed.length > 0 ? (
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  Done: {p.machinesUsed.join(', ')}
+                </div>
               ) : null}
             </div>
           ) : null}
           {p.machiningNotes?.trim() ? (
-            <div className="mt-1.5 p-2 rounded-lg bg-zinc-50 dark:bg-[#09090B] border border-zinc-200/70 dark:border-zinc-800/80 text-[11px] text-zinc-700 dark:text-zinc-300">
+            <div className="mt-1.5 p-2.5 rounded-lg bg-zinc-50 dark:bg-[#09090B] border border-zinc-200/70 dark:border-zinc-800/80 text-[11px] text-zinc-700 dark:text-zinc-300">
               <span className="text-zinc-500 font-semibold block mb-0.5">
                 Machinist Notes
               </span>
@@ -527,8 +557,8 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
         </div>
       </div>
 
-      <div className="pt-3 border-t border-zinc-100 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-1.5">
-        <div className="flex items-center gap-1 min-w-0">
+      <div className="pt-3 border-t border-zinc-100 dark:border-zinc-800 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-1 min-w-0 flex-wrap">
           {(() => {
             const pdfCount = getPartDrawingPdfs(p).length;
             return (
@@ -542,15 +572,17 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
                     ? `View Drawing PDFs (${pdfCount})`
                     : 'View Drawing PDFs'
                 }
-                className={`h-8 min-w-[30px] ${
-                  pdfCount > 0 ? 'px-1.5' : 'w-8'
-                } inline-flex items-center justify-center gap-0.5 rounded-md border border-zinc-200 dark:border-zinc-800 hover:border-red-500 ${
-                  pdfCount > 0 ? 'text-red-500' : 'text-zinc-500'
+                className={`min-h-[40px] sm:min-h-0 sm:h-8 ${
+                  pdfCount > 0 ? 'px-2.5 sm:px-1.5' : 'min-w-[40px] sm:min-w-0 sm:w-8'
+                } inline-flex items-center justify-center gap-1 sm:gap-0.5 rounded-lg sm:rounded-md border hover:border-red-500 ${
+                  pdfCount > 0
+                    ? 'border-red-500/40 bg-red-600/10 text-red-600 dark:text-red-400'
+                    : 'border-zinc-200 dark:border-zinc-800 text-zinc-500'
                 }`}
               >
-                <FileText className="w-3.5 h-3.5 shrink-0" />
+                <FileText className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
                 {pdfCount > 0 ? (
-                  <span className="text-[10px] font-mono-tabular font-bold leading-none">
+                  <span className="text-[11px] sm:text-[10px] font-mono-tabular font-bold leading-none">
                     {pdfCount}
                   </span>
                 ) : null}
@@ -566,33 +598,53 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
                   setDetailModal({ type: 'notes', part: p, canEdit: false })
                 }
                 title={hasNotes ? 'View Notes (notes attached)' : 'View Notes'}
-                className={`w-8 h-8 inline-flex items-center justify-center rounded-md border hover:border-red-500 ${
+                className={`min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 sm:w-8 sm:h-8 inline-flex items-center justify-center rounded-lg sm:rounded-md border hover:border-red-500 ${
                   hasNotes
                     ? 'border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-400'
                     : 'border-zinc-200 dark:border-zinc-800 text-zinc-500'
                 }`}
               >
-                <StickyNote className="w-3.5 h-3.5" />
+                <StickyNote className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+              </button>
+            );
+          })()}
+          {(() => {
+            const fileCount = p.attachedFiles.length;
+            return (
+              <button
+                type="button"
+                onClick={() =>
+                  setDetailModal({ type: 'files', part: p, canEdit: false })
+                }
+                title={
+                  fileCount > 0
+                    ? `View / Download Files (${fileCount})`
+                    : 'View / Download Files'
+                }
+                className={`min-h-[40px] sm:min-h-0 sm:h-8 ${
+                  fileCount > 0 ? 'px-2.5 sm:px-1.5' : 'min-w-[40px] sm:min-w-0 sm:w-8'
+                } inline-flex items-center justify-center gap-1 sm:gap-0.5 rounded-lg sm:rounded-md border hover:border-red-500 ${
+                  fileCount > 0
+                    ? 'border-red-500/40 bg-red-600/10 text-red-600 dark:text-red-400'
+                    : 'border-zinc-200 dark:border-zinc-800 text-zinc-500'
+                }`}
+              >
+                <Paperclip className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+                {fileCount > 0 ? (
+                  <span className="text-[11px] sm:text-[10px] font-mono-tabular font-bold leading-none">
+                    {fileCount}
+                  </span>
+                ) : null}
               </button>
             );
           })()}
           <button
             type="button"
-            onClick={() =>
-              setDetailModal({ type: 'files', part: p, canEdit: false })
-            }
-            title="View / Download Files"
-            className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-zinc-200 dark:border-zinc-800 hover:border-red-500 text-zinc-500"
-          >
-            <Paperclip className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
             onClick={() => setDetailModal({ type: 'history', part: p })}
             title="View Activity & History"
-            className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-zinc-200 dark:border-zinc-800 hover:border-red-500 text-zinc-500"
+            className="min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 sm:w-8 sm:h-8 inline-flex items-center justify-center rounded-lg sm:rounded-md border border-zinc-200 dark:border-zinc-800 hover:border-red-500 text-zinc-500"
           >
-            <History className="w-3.5 h-3.5" />
+            <History className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
           </button>
           {p.pictureUrl ? (
             <button
@@ -601,9 +653,9 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
                 setDetailModal({ type: 'picture', part: p, canEdit: false })
               }
               title="View Part Picture"
-              className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-zinc-200 dark:border-zinc-800 hover:border-red-500 text-red-500"
+              className="min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 sm:w-8 sm:h-8 inline-flex items-center justify-center rounded-lg sm:rounded-md border border-red-500/40 hover:border-red-500 text-red-500"
             >
-              <ImageIcon className="w-3.5 h-3.5" />
+              <ImageIcon className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
             </button>
           ) : null}
         </div>
@@ -611,9 +663,9 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
         <button
           type="button"
           onClick={() => setDetailModal({ type: 'machine-action', part: p })}
-          className="h-9 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-all active:scale-[0.98]"
+          className="min-h-[42px] sm:min-h-0 sm:h-9 px-4 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-all active:scale-[0.98]"
         >
-          <Wrench className="w-3.5 h-3.5" />
+          <Wrench className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
           <span>Machine</span>
         </button>
       </div>
@@ -1019,25 +1071,26 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
           </div>
 
           {/* Search + Filter Toolbar */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[240px]">
-              <div className="relative flex-1 min-w-[200px] max-w-sm">
-                <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search part, machine, machinist..."
-                  className="w-full pl-9 pr-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs"
-                />
-              </div>
+          <div className="space-y-2 sm:space-y-0 sm:flex sm:flex-wrap sm:items-center sm:gap-2.5">
+            <div className="relative w-full sm:flex-1 sm:min-w-[200px] sm:max-w-sm">
+              <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search part, machine, machinist..."
+                className="w-full min-h-[42px] sm:min-h-0 pl-9 pr-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-sm sm:text-xs"
+              />
+            </div>
 
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-2 sm:gap-2.5">
               <CustomSelect
                 ariaLabel="Filter by machine"
                 value={machineFilter}
                 onChange={setMachineFilter}
                 surface="card"
                 size="sm"
+                className="w-full sm:w-auto"
                 options={[
                   { value: 'ALL', label: 'All Machines' },
                   ...availableMachines.map((m) => ({ value: m, label: m })),
@@ -1050,6 +1103,7 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
                 onChange={(val) => setPriorityFilter(val as 'ALL' | PartPriority)}
                 surface="card"
                 size="sm"
+                className="w-full sm:w-auto"
                 options={[
                   { value: 'ALL', label: 'All Priorities' },
                   ...PRIORITIES.map((pr) => ({ value: pr, label: pr })),
@@ -1062,6 +1116,7 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
                 onChange={setMaterialFilter}
                 surface="card"
                 size="sm"
+                className={hasActiveFilters ? 'w-full sm:w-auto' : 'col-span-2 sm:col-span-1 w-full sm:w-auto'}
                 options={[
                   { value: 'ALL', label: 'All Materials' },
                   ...availableMaterials.map((mat) => ({
@@ -1075,7 +1130,7 @@ export const MachiningManagerView: React.FC<MachiningManagerViewProps> = ({
                 <button
                   type="button"
                   onClick={clearFilters}
-                  className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs font-semibold text-red-600 dark:text-red-400 hover:border-red-500 transition-colors whitespace-nowrap"
+                  className="min-h-[40px] sm:min-h-0 px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] text-xs font-semibold text-red-600 dark:text-red-400 hover:border-red-500 transition-colors whitespace-nowrap"
                 >
                   Clear Filters
                 </button>

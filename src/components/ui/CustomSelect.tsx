@@ -36,9 +36,9 @@ export interface CustomSelectProps {
 }
 
 const SIZE_CLASSES: Record<NonNullable<CustomSelectProps['size']>, string> = {
-  xs: 'px-2 py-1 text-[11px] rounded-md gap-1.5',
-  sm: 'px-2.5 py-1.5 text-xs rounded-lg gap-2',
-  md: 'px-3 py-2 text-sm rounded-lg gap-2',
+  xs: 'min-h-[34px] sm:min-h-0 px-2.5 sm:px-2 py-1.5 sm:py-1 text-[11px] rounded-md gap-1.5',
+  sm: 'min-h-[40px] sm:min-h-0 px-2.5 py-2 sm:py-1.5 text-xs rounded-lg gap-2',
+  md: 'min-h-[42px] sm:min-h-0 px-3 py-2.5 sm:py-2 text-sm rounded-lg gap-2',
 };
 
 const SURFACE_CLASSES: Record<NonNullable<CustomSelectProps['surface']>, string> = {
@@ -315,7 +315,7 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
                       if (!opt.disabled) setHighlightedIndex(idx);
                     }}
                     onClick={() => handleSelect(opt)}
-                    className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-xs transition-colors ${
+                    className={`w-full min-h-[40px] sm:min-h-0 flex items-center justify-between gap-2.5 px-3 sm:px-2.5 py-2.5 sm:py-1.5 rounded-lg text-left text-xs transition-colors ${
                       opt.disabled
                         ? 'opacity-40 cursor-not-allowed text-zinc-400 dark:text-zinc-600'
                         : isSelected

@@ -165,25 +165,24 @@ export const StatusProgressBar: React.FC<StatusProgressBarProps> = ({
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           {activeStatusFilter !== 'ALL' ? (
             <button
               type="button"
               onClick={() => onSelectStatusFilter('ALL')}
-              className="text-[11px] font-semibold text-red-600 dark:text-red-400 hover:underline"
+              className="text-[11px] font-semibold text-red-600 dark:text-red-400 hover:underline whitespace-nowrap"
             >
               Clear "{activeStatusFilter}" filter
             </button>
           ) : null}
-          <span className="font-mono-tabular font-semibold text-emerald-600 dark:text-emerald-400">
-            {stats.obtainedCount}/{stats.totalParts} Obtained ({stats.obtainedPct}
-            %)
+          <span className="font-mono-tabular font-semibold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+            {stats.obtainedCount}/{stats.totalParts} Obtained ({stats.obtainedPct}%)
           </span>
           <button
             type="button"
             onClick={toggleCollapsed}
             aria-expanded={!collapsed}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-zinc-200 dark:border-zinc-700 hover:border-zinc-400 dark:hover:border-zinc-500 text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 transition-colors"
+            className="min-h-[34px] sm:min-h-0 inline-flex items-center gap-1 px-2.5 sm:px-2 py-1 rounded-md border border-zinc-200 dark:border-zinc-700 hover:border-zinc-400 dark:hover:border-zinc-500 text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 transition-colors shrink-0"
           >
             {collapsed ? (
               <>
@@ -237,8 +236,8 @@ export const StatusProgressBar: React.FC<StatusProgressBarProps> = ({
             })}
           </div>
 
-          {/* All Status Stats */}
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px]">
+          {/* All Status Stats — single-line horizontal scroll on mobile, wrapped on sm+ */}
+          <div className="flex flex-nowrap overflow-x-auto pb-1 -mx-1 px-1 sm:mx-0 sm:px-0 sm:pb-0 sm:flex-wrap sm:overflow-visible items-center gap-2 sm:gap-x-3 sm:gap-y-1.5 text-[11px]">
             {stats.breakdown.map((item) => {
               const isSelected = activeStatusFilter === item.status;
               const isZero = item.count === 0;
@@ -250,7 +249,7 @@ export const StatusProgressBar: React.FC<StatusProgressBarProps> = ({
                     onSelectStatusFilter(isSelected ? 'ALL' : item.status)
                   }
                   title={`Filter table by ${item.status}`}
-                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border transition-colors cursor-pointer ${
+                  className={`min-h-[34px] sm:min-h-0 shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-2.5 sm:px-2 py-1 sm:py-0.5 rounded-md border transition-colors cursor-pointer ${
                     isSelected
                       ? 'border-red-500 bg-red-500/10 text-zinc-900 dark:text-white font-semibold'
                       : isZero
