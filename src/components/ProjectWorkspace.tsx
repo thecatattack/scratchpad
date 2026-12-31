@@ -3537,7 +3537,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       </aside>
 
       {/* Main Content Area */}
-      <main className="flex-1 min-w-0 space-y-4">
+      <main className="flex-1 min-w-0 w-full space-y-4">
         {/* Top Context Header + Actions */}
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1 min-w-0">
@@ -3888,8 +3888,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                   }`}
                 >
                   <Table2 className="w-3.5 h-3.5" />
-                  <span className="md:hidden">List</span>
-                  <span className="hidden md:inline">Table</span>
+                  <span>Table</span>
                 </button>
                 <button
                   type="button"
@@ -5161,581 +5160,6 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             );
           };
 
-          const renderMobilePrimaryAction = (
-            p: AggregatedPart,
-            modalType: 'request-in-house' | 'request-purchased' | 'request-outsourced'
-          ): React.ReactNode => {
-            if (!editable) return null;
-
-            const isPendingInventorySpares =
-              p.source === 'Inventory' &&
-              p.sparesRequested > 0 &&
-              p.totalOrdered === 0 &&
-              (p.status === 'Obtained' || p.status === 'Requested');
-
-            if (p.status === 'Requested' || isPendingInventorySpares) {
-              return (
-                <button
-                  type="button"
-                  onClick={() => void handleUnsendRequest(p)}
-                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-amber-500/60 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-sm font-semibold transition-all active:scale-[0.98]"
-                >
-                  <Undo2 className="w-4 h-4 shrink-0" />
-                  <span>{isPendingInventorySpares ? 'Unsend Spares Request' : 'Unsend Request'}</span>
-                </button>
-              );
-            }
-
-            if (p.source === 'Inventory') {
-              if (
-                p.status === 'Obtained' ||
-                p.status === 'Not Started' ||
-                p.status === 'Denied'
-              ) {
-                return (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDetailModal({ type: 'request-more-spares', part: p })
-                    }
-                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-red-600 text-red-600 dark:text-red-400 hover:bg-red-600/10 text-sm font-semibold transition-all active:scale-[0.98]"
-                  >
-                    <Send className="w-4 h-4 shrink-0" />
-                    <span>Request Spares</span>
-                  </button>
-                );
-              }
-              return null;
-            }
-
-            if (p.source === 'Purchased' && p.status === 'Shipping') {
-              return (
-                <button
-                  type="button"
-                  onClick={() => void handleOutsourcedStatusChange(p, 'Obtained')}
-                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-emerald-500/60 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 text-sm font-semibold transition-all active:scale-[0.98]"
-                >
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>Mark Obtained</span>
-                </button>
-              );
-            }
-
-            if (p.status === 'Not Started' || p.status === 'Denied') {
-              const actionLabel =
-                modalType === 'request-in-house'
-                  ? 'Request Machining'
-                  : modalType === 'request-purchased'
-                  ? 'Request Purchase'
-                  : 'Request Outsourced';
-              return (
-                <button
-                  type="button"
-                  onClick={() => setDetailModal({ type: modalType, part: p })}
-                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-sm font-semibold transition-all active:scale-[0.98]"
-                >
-                  <Send className="w-4 h-4 shrink-0" />
-                  <span>{actionLabel}</span>
-                </button>
-              );
-            }
-
-            return null;
-          };
-
-          const renderMobilePartCard = (p: AggregatedPart, tab: ProjectTab) => {
-            const isSelected = editable && bulkSelectMode && selectedPartIds.includes(p.id);
-            const pdfCount = getPartDrawingPdfs(p).length;
-            const hasFiles = p.attachedFiles.length > 0;
-            const hasNotes = Boolean(p.notes && p.notes.trim());
-            const isFreeOutsourcedEditable =
-              editable &&
-              tab === 'outsourced' &&
-              !p.costsMoney &&
-              !(
-                [
-                  'Needs Drawing',
-                  'Needs CAM',
-                  'Ready for Machine',
-                  'Shipping',
-                ] as PartStatus[]
-              ).includes(p.status);
-            const isPurchasedShippingEditable =
-              editable && p.source === 'Purchased' && p.status === 'Shipping';
-            const primaryAction =
-              tab === 'in-house'
-                ? renderMobilePrimaryAction(p, 'request-in-house')
-                : tab === 'purchased'
-                ? renderMobilePrimaryAction(p, 'request-purchased')
-                : tab === 'outsourced'
-                ? renderMobilePrimaryAction(p, 'request-outsourced')
-                : null;
-
-            return (
-              <div
-                key={`${tab}-${p.subassemblyId}-${p.id}`}
-                className={`rounded-xl border p-4 space-y-3 transition-colors ${
-                  isSelected
-                    ? 'border-red-500 bg-red-500/5 dark:bg-red-500/10'
-                    : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317]'
-                }`}
-              >
-                {/* Header */}
-                <div className="flex items-start justify-between gap-2.5">
-                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                    {editable && bulkSelectMode ? (
-                      <input
-                        type="checkbox"
-                        aria-label={`Select ${p.name}`}
-                        checked={isSelected}
-                        onChange={() => togglePartSelected(p.id)}
-                        className="mt-1 w-4 h-4 rounded border-zinc-400 text-red-600 focus:ring-red-500 shrink-0 cursor-pointer"
-                      />
-                    ) : null}
-                    <div className="min-w-0 flex-1">
-                      <div className="text-[15px] font-bold text-zinc-900 dark:text-white leading-snug break-words">
-                        {p.name}
-                      </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs font-mono-tabular text-zinc-500 dark:text-zinc-400">
-                        <span>{p.partNumber}</span>
-                        {p.type === 'Custom' && p.revision ? (
-                          <span>· Rev {p.revision}</span>
-                        ) : null}
-                        {tab !== 'in-house' && tab !== 'outsourced' ? (
-                          <span className="font-sans">· {p.type}</span>
-                        ) : null}
-                      </div>
-                      {showSubassemblyCol ? (
-                        <div className="mt-1">
-                          <SubassemblyLabels part={p} compact />
-                        </div>
-                      ) : null}
-                    </div>
-                  </div>
-                  <div className="shrink-0">
-                    {tab === 'spares' ? (
-                      <div className="text-right">
-                        <span className="block text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
-                          Spares
-                        </span>
-                        <span className="text-lg font-bold font-mono-tabular text-emerald-600 dark:text-emerald-400 leading-none">
-                          {p.sparesCount}
-                        </span>
-                      </div>
-                    ) : isFreeOutsourcedEditable ? (
-                      <CustomSelect
-                        ariaLabel={`Status for ${p.name}`}
-                        value={p.status}
-                        onChange={(val) =>
-                          void handleOutsourcedStatusChange(p, val as PartStatus)
-                        }
-                        size="xs"
-                        className="bg-white dark:bg-[#09090B]"
-                        options={[
-                          { value: 'Not Started', label: 'Not Started' },
-                          { value: 'Requested', label: 'Requested' },
-                          { value: 'In-Progress', label: 'In-Progress' },
-                          { value: 'Obtained', label: 'Obtained' },
-                        ]}
-                      />
-                    ) : isPurchasedShippingEditable ? (
-                      <CustomSelect
-                        ariaLabel={`Status for ${p.name}`}
-                        value={p.status}
-                        onChange={(val) =>
-                          void handleOutsourcedStatusChange(p, val as PartStatus)
-                        }
-                        size="xs"
-                        className="bg-white dark:bg-[#09090B]"
-                        options={[
-                          { value: 'Shipping', label: 'Shipping' },
-                          { value: 'Obtained', label: 'Obtained' },
-                        ]}
-                      />
-                    ) : (
-                      renderStatusCell(p)
-                    )}
-                  </div>
-                </div>
-
-                {/* Key Metrics Grid */}
-                <div className="grid grid-cols-3 gap-2 pt-2.5 border-t border-zinc-100 dark:border-zinc-800/80 text-xs">
-                  <div>
-                    <span className="block text-[10px] uppercase tracking-wider text-zinc-500 font-medium">
-                      {tab === 'spares' ? 'Source' : 'Qty'}
-                    </span>
-                    <div className="mt-0.5 font-mono-tabular font-semibold text-zinc-900 dark:text-zinc-100">
-                      {tab === 'spares' ? renderSourceCell(p) : p.quantity}
-                    </div>
-                  </div>
-
-                  {tab === 'bom' ? (
-                    <div>
-                      <span className="block text-[10px] uppercase tracking-wider text-zinc-500 font-medium">
-                        Source
-                      </span>
-                      <div className="mt-0.5 font-medium text-zinc-800 dark:text-zinc-200 truncate">
-                        {renderSourceCell(p)}
-                      </div>
-                    </div>
-                  ) : tab === 'spares' ? (
-                    <div>
-                      <span className="block text-[10px] uppercase tracking-wider text-zinc-500 font-medium">
-                        Type
-                      </span>
-                      <div className="mt-0.5 font-medium text-zinc-800 dark:text-zinc-200">
-                        {p.type}
-                      </div>
-                    </div>
-                  ) : (
-                    <div>
-                      <span className="block text-[10px] uppercase tracking-wider text-zinc-500 font-medium">
-                        Spares Req
-                      </span>
-                      <div className="mt-0.5 font-mono-tabular font-semibold">
-                        {p.sparesRequested > 0 ? (
-                          <span className="text-amber-600 dark:text-amber-400">
-                            {p.sparesRequested}
-                          </span>
-                        ) : (
-                          <span className="text-zinc-400">—</span>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {tab === 'spares' ? (
-                    <div>
-                      <span className="block text-[10px] uppercase tracking-wider text-zinc-500 font-medium">
-                        Built Qty
-                      </span>
-                      <div className="mt-0.5 font-mono-tabular font-semibold text-zinc-900 dark:text-zinc-100">
-                        {p.quantity}
-                      </div>
-                    </div>
-                  ) : (
-                    <div>
-                      <span className="block text-[10px] uppercase tracking-wider text-zinc-500 font-medium">
-                        Priority
-                      </span>
-                      <div className="mt-0.5">{renderPriorityCell(p)}</div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Secondary Details */}
-                <div className="space-y-1.5 text-xs pt-2 border-t border-zinc-100 dark:border-zinc-800/80">
-                  {tab === 'purchased' ? (
-                    <>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-zinc-500 shrink-0">Vendor</span>
-                        <span className="font-medium text-zinc-900 dark:text-zinc-100 truncate">
-                          {renderVendorTrigger(p)}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-zinc-500 shrink-0">Pathway</span>
-                        <span className="font-medium text-zinc-800 dark:text-zinc-200">
-                          {p.source}
-                        </span>
-                      </div>
-                    </>
-                  ) : tab === 'in-house' ? (
-                    <>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-zinc-500 shrink-0">Material</span>
-                        <span className="font-medium text-zinc-900 dark:text-zinc-100 truncate">
-                          {renderMaterialOrVendorCell(p)}
-                        </span>
-                      </div>
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="text-zinc-500 shrink-0">Machines</span>
-                        <span className="font-medium text-zinc-800 dark:text-zinc-200 text-right">
-                          {p.machines.join(', ') || '—'}
-                        </span>
-                      </div>
-                    </>
-                  ) : tab === 'outsourced' ? (
-                    <>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-zinc-500 shrink-0">Material</span>
-                        <span className="font-medium text-zinc-900 dark:text-zinc-100 truncate">
-                          {renderMaterialOrVendorCell(p)}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-zinc-500 shrink-0">Manufacturer</span>
-                        <span className="font-medium text-zinc-800 dark:text-zinc-200 truncate">
-                          {p.manufacturer || '—'}
-                          {!p.costsMoney ? ' (No Cost)' : ''}
-                        </span>
-                      </div>
-                    </>
-                  ) : (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-zinc-500 shrink-0">
-                        {p.type === 'COTS' ? 'Vendor' : 'Material'}
-                      </span>
-                      <span className="font-medium text-zinc-900 dark:text-zinc-100 truncate">
-                        {renderMaterialOrVendorCell(p)}
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                {/* Primary Request Action */}
-                {primaryAction ? <div className="pt-1">{primaryAction}</div> : null}
-
-                {/* Utility & Edit Icon Bar */}
-                <div className="pt-2.5 border-t border-zinc-100 dark:border-zinc-800 flex items-center justify-between gap-1.5">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDetailModal({
-                          type: 'files',
-                          part: p,
-                          canEdit: editable,
-                        })
-                      }
-                      aria-label={`Files (${p.attachedFiles.length})`}
-                      className={`min-h-[40px] px-2.5 inline-flex items-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors ${
-                        hasFiles
-                          ? 'border-red-500/40 bg-red-600/10 text-red-600 dark:text-red-400'
-                          : 'border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'
-                      }`}
-                    >
-                      <Paperclip className="w-3.5 h-3.5 shrink-0" />
-                      <span className="font-mono-tabular">{p.attachedFiles.length}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDetailModal({
-                          type: 'drawing',
-                          part: p,
-                          canEdit: editable,
-                        })
-                      }
-                      aria-label={pdfCount > 0 ? `Drawings (${pdfCount})` : 'Drawings'}
-                      className={`min-h-[40px] ${
-                        pdfCount > 0 ? 'px-2.5' : 'min-w-[40px]'
-                      } inline-flex items-center justify-center gap-1 rounded-lg border text-xs font-semibold ${
-                        pdfCount > 0
-                          ? 'border-red-500/40 bg-red-600/10 text-red-600 dark:text-red-400'
-                          : 'border-zinc-200 dark:border-zinc-800 text-zinc-500'
-                      }`}
-                    >
-                      <FileText className="w-3.5 h-3.5 shrink-0" />
-                      {pdfCount > 0 ? (
-                        <span className="font-mono-tabular">{pdfCount}</span>
-                      ) : null}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDetailModal({
-                          type: 'notes',
-                          part: p,
-                          canEdit: editable,
-                        })
-                      }
-                      aria-label="Notes"
-                      className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border ${
-                        hasNotes
-                          ? 'border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-400'
-                          : 'border-zinc-200 dark:border-zinc-800 text-zinc-500'
-                      }`}
-                    >
-                      <StickyNote className="w-3.5 h-3.5" />
-                    </button>
-                    {editable || p.pictureUrl ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setDetailModal({
-                            type: 'picture',
-                            part: p,
-                            canEdit: editable,
-                          })
-                        }
-                        aria-label="Picture"
-                        className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border ${
-                          p.pictureUrl
-                            ? 'border-red-500/40 text-red-500'
-                            : 'border-zinc-200 dark:border-zinc-800 text-zinc-500'
-                        }`}
-                      >
-                        <ImageIcon className="w-3.5 h-3.5" />
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      onClick={() => setDetailModal({ type: 'history', part: p })}
-                      aria-label="Activity History"
-                      className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-500"
-                    >
-                      <History className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  {editable ? (
-                    <div className="flex items-center gap-1 shrink-0">
-                      {tab === 'spares' ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDetailModal({ type: 'spare-edit', part: p })
-                          }
-                          aria-label="Edit Spares"
-                          className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingPart(p.sourceParts[0].part);
-                              setWizardTargetSubId(p.sourceParts[0].subassemblyId);
-                              setWizardOpen(true);
-                            }}
-                            aria-label="Edit Part"
-                            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeletePart(p)}
-                            aria-label="Delete Part"
-                            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-red-500/30 text-red-500 hover:bg-red-500/10"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-            );
-          };
-
-          const renderStructuredMobileBody = (tab: ProjectTab): React.ReactNode => {
-            if (!structuredRoot) return null;
-
-            const renderNode = (node: StructuredBomNode): React.ReactNode => {
-              const directMatches = node.directParts.filter(partMatchesActiveTab);
-              const subtreeTotal = countSubtreeMatches(node);
-              if (hasStructuredFilters && subtreeTotal === 0) return null;
-
-              const isCollapsed = Boolean(collapsedBomNodeIds[node.id]);
-
-              return (
-                <div key={`m-${tab}-${node.id}`} className="space-y-2.5">
-                  <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/90 dark:bg-[#0E0E13] px-3 py-2.5 space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setCollapsedBomNodeIds((prev) => ({
-                            ...prev,
-                            [node.id]: !prev[node.id],
-                          }))
-                        }
-                        className="flex items-start gap-2 min-w-0 text-left flex-1"
-                      >
-                        {isCollapsed ? (
-                          <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0 mt-0.5" />
-                        ) : (
-                          <ChevronDown className="w-4 h-4 text-zinc-500 shrink-0 mt-0.5" />
-                        )}
-                        <div className="min-w-0">
-                          <div className="text-sm font-bold text-zinc-900 dark:text-white leading-snug break-words">
-                            {node.assemblyNumber
-                              ? `${node.name} · ${node.assemblyNumber}`
-                              : node.name}
-                          </div>
-                          <div className="text-[11px] font-mono-tabular text-zinc-500 mt-0.5">
-                            {directMatches.length} direct
-                            {node.children.length > 0
-                              ? ` · ${subtreeTotal} total`
-                              : ''}
-                          </div>
-                        </div>
-                      </button>
-
-                      {editable ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingPart(null);
-                            setWizardTargetSubId(
-                              node.isMain ? MAIN_BOM_SUBASSEMBLY_ID : node.id
-                            );
-                            setWizardOpen(true);
-                          }}
-                          className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold shrink-0"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>Part</span>
-                        </button>
-                      ) : null}
-                    </div>
-                  </div>
-
-                  {!isCollapsed ? (
-                    <div className={node.depth > 0 ? 'pl-2.5 border-l border-zinc-200 dark:border-zinc-800 space-y-2.5' : 'space-y-2.5'}>
-                      {directMatches.map((p) => renderMobilePartCard(p, tab))}
-                      {directMatches.length === 0 &&
-                      node.children.length === 0 &&
-                      !hasStructuredFilters ? (
-                        <div className="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800 px-3 py-4 text-xs italic text-zinc-400 text-center">
-                          No direct parts in this assembly yet.
-                        </div>
-                      ) : null}
-                      {node.children.map((child) => renderNode(child))}
-                    </div>
-                  ) : null}
-                </div>
-              );
-            };
-
-            return <div className="space-y-3.5">{renderNode(structuredRoot)}</div>;
-          };
-
-          const renderMobilePartsList = (
-            partsList: AggregatedPart[],
-            tab: ProjectTab,
-            emptyNode: React.ReactNode
-          ) => {
-            if (
-              partsList.length === 0 &&
-              !(
-                bomMode === 'structured' &&
-                tab === 'bom' &&
-                !hasStructuredFilters &&
-                structuredRoot &&
-                structuredRoot.children.length > 0
-              )
-            ) {
-              return (
-                <div className="md:hidden rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317]">
-                  {emptyNode}
-                </div>
-              );
-            }
-            return (
-              <div className="md:hidden space-y-3">
-                {bomMode === 'structured'
-                  ? renderStructuredMobileBody(tab)
-                  : partsList.map((p) => renderMobilePartCard(p, tab))}
-              </div>
-            );
-          };
-
           const selectAllHead =
             editable && bulkSelectMode ? (
               <th className="py-3 pl-4 pr-2 w-9">
@@ -5756,75 +5180,59 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             <>
               {/* TAB 1: BOM TABLE */}
               {!projectDataLoading && activeTab === 'bom' ? (
-                <>
-                  {renderMobilePartsList(
-                    bomParts,
-                    'bom',
-                    <div className="p-8 text-center space-y-2">
+                <div className="w-full max-w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] overflow-x-auto overscroll-x-contain">
+                  {bomParts.length === 0 &&
+                  !(
+                    bomMode === 'structured' &&
+                    !hasStructuredFilters &&
+                    structuredRoot &&
+                    structuredRoot.children.length > 0
+                  ) ? (
+                    <div className="p-10 text-center space-y-2">
                       <p className="text-sm font-semibold">
                         No parts in this BOM yet.
                       </p>
                       <p className="text-xs text-zinc-500">
                         {editable
-                          ? 'Tap "Add Parts" above or create a Subassembly to add parts.'
+                          ? 'Click "Add Part" above or create a Subassembly on the left to add parts.'
                           : 'Parts added in Parts Manager will appear here in real time.'}
                       </p>
                     </div>
+                  ) : (
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400">
+                          {selectAllHead}
+                          <th className="py-3 px-4 font-semibold">Part Name</th>
+                          {showSubassemblyCol ? (
+                            <th className="py-3 px-3 font-semibold">Subassembly</th>
+                          ) : null}
+                          <th className="py-3 px-3 font-semibold">Part Number</th>
+                          <th className="py-3 px-3 font-semibold">Rev</th>
+                          <th className="py-3 px-3 font-semibold text-right">Qty</th>
+                          <th className="py-3 px-3 font-semibold">Type</th>
+                          <th className="py-3 px-3 font-semibold">Source</th>
+                          <th className="py-3 px-3 font-semibold">
+                            Material / Vendor
+                          </th>
+                          <th className="py-3 px-3 font-semibold">Priority</th>
+                          <th className="py-3 px-3 font-semibold">Status</th>
+                          <th className="py-3 px-3 font-semibold">Files</th>
+                          <th className="py-3 px-4 font-semibold text-right">
+                            Actions
+                          </th>
+                        </tr>
+                      </thead>
+                      {bomMode === 'structured' ? (
+                        renderStructuredTableBody(11 + extraCols, renderBomRow)
+                      ) : (
+                        <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
+                          {bomParts.map((p) => renderBomRow(p))}
+                        </tbody>
+                      )}
+                    </table>
                   )}
-                  <div className="hidden md:block rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] overflow-x-auto">
-                    {bomParts.length === 0 &&
-                    !(
-                      bomMode === 'structured' &&
-                      !hasStructuredFilters &&
-                      structuredRoot &&
-                      structuredRoot.children.length > 0
-                    ) ? (
-                      <div className="p-10 text-center space-y-2">
-                        <p className="text-sm font-semibold">
-                          No parts in this BOM yet.
-                        </p>
-                        <p className="text-xs text-zinc-500">
-                          {editable
-                            ? 'Click "Add Part" above or create a Subassembly on the left to add parts.'
-                            : 'Parts added in Parts Manager will appear here in real time.'}
-                        </p>
-                      </div>
-                    ) : (
-                      <table className="w-full text-left border-collapse text-xs">
-                        <thead>
-                          <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400">
-                            {selectAllHead}
-                            <th className="py-3 px-4 font-semibold">Part Name</th>
-                            {showSubassemblyCol ? (
-                              <th className="py-3 px-3 font-semibold">Subassembly</th>
-                            ) : null}
-                            <th className="py-3 px-3 font-semibold">Part Number</th>
-                            <th className="py-3 px-3 font-semibold">Rev</th>
-                            <th className="py-3 px-3 font-semibold text-right">Qty</th>
-                            <th className="py-3 px-3 font-semibold">Type</th>
-                            <th className="py-3 px-3 font-semibold">Source</th>
-                            <th className="py-3 px-3 font-semibold">
-                              Material / Vendor
-                            </th>
-                            <th className="py-3 px-3 font-semibold">Priority</th>
-                            <th className="py-3 px-3 font-semibold">Status</th>
-                            <th className="py-3 px-3 font-semibold">Files</th>
-                            <th className="py-3 px-4 font-semibold text-right">
-                              Actions
-                            </th>
-                          </tr>
-                        </thead>
-                        {bomMode === 'structured' ? (
-                          renderStructuredTableBody(11 + extraCols, renderBomRow)
-                        ) : (
-                          <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
-                            {bomParts.map((p) => renderBomRow(p))}
-                          </tbody>
-                        )}
-                      </table>
-                    )}
-                  </div>
-                </>
+                </div>
               ) : null}
 
               {/* TAB 2: IN-HOUSE PARTS */}
@@ -5847,54 +5255,45 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                       : undefined
                   )
                 ) : (
-                  <>
-                    {renderMobilePartsList(
-                      inHouseParts,
-                      'in-house',
-                      <div className="p-8 text-center text-sm text-zinc-500">
+                  <div className="w-full max-w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] overflow-x-auto overscroll-x-contain">
+                    {inHouseParts.length === 0 ? (
+                      <div className="p-10 text-center text-sm text-zinc-500">
                         No In-House parts found.
                       </div>
+                    ) : (
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500">
+                            {selectAllHead}
+                            <th className="py-3 px-4 font-semibold">Part Name</th>
+                            {showSubassemblyCol ? (
+                              <th className="py-3 px-3 font-semibold">Subassembly</th>
+                            ) : null}
+                            <th className="py-3 px-3 font-semibold">Part Number</th>
+                            <th className="py-3 px-3 font-semibold">Rev</th>
+                            <th className="py-3 px-3 font-semibold text-right">Qty</th>
+                            <th className="py-3 px-3 font-semibold text-right">
+                              Spares Req
+                            </th>
+                            <th className="py-3 px-3 font-semibold">Material</th>
+                            <th className="py-3 px-3 font-semibold">Machines</th>
+                            <th className="py-3 px-3 font-semibold">Priority</th>
+                            <th className="py-3 px-3 font-semibold">Status</th>
+                            <th className="py-3 px-4 font-semibold text-right">
+                              Actions
+                            </th>
+                          </tr>
+                        </thead>
+                        {bomMode === 'structured' ? (
+                          renderStructuredTableBody(10 + extraCols, renderInHouseRow)
+                        ) : (
+                          <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
+                            {inHouseParts.map((p) => renderInHouseRow(p))}
+                          </tbody>
+                        )}
+                      </table>
                     )}
-                    <div className="hidden md:block rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] overflow-x-auto">
-                      {inHouseParts.length === 0 ? (
-                        <div className="p-10 text-center text-sm text-zinc-500">
-                          No In-House parts found.
-                        </div>
-                      ) : (
-                        <table className="w-full text-left border-collapse text-xs">
-                          <thead>
-                            <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500">
-                              {selectAllHead}
-                              <th className="py-3 px-4 font-semibold">Part Name</th>
-                              {showSubassemblyCol ? (
-                                <th className="py-3 px-3 font-semibold">Subassembly</th>
-                              ) : null}
-                              <th className="py-3 px-3 font-semibold">Part Number</th>
-                              <th className="py-3 px-3 font-semibold">Rev</th>
-                              <th className="py-3 px-3 font-semibold text-right">Qty</th>
-                              <th className="py-3 px-3 font-semibold text-right">
-                                Spares Req
-                              </th>
-                              <th className="py-3 px-3 font-semibold">Material</th>
-                              <th className="py-3 px-3 font-semibold">Machines</th>
-                              <th className="py-3 px-3 font-semibold">Priority</th>
-                              <th className="py-3 px-3 font-semibold">Status</th>
-                              <th className="py-3 px-4 font-semibold text-right">
-                                Actions
-                              </th>
-                            </tr>
-                          </thead>
-                          {bomMode === 'structured' ? (
-                            renderStructuredTableBody(10 + extraCols, renderInHouseRow)
-                          ) : (
-                            <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
-                              {inHouseParts.map((p) => renderInHouseRow(p))}
-                            </tbody>
-                          )}
-                        </table>
-                      )}
-                    </div>
-                  </>
+                  </div>
                 )
               ) : null}
 
@@ -5912,53 +5311,44 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                       : undefined
                   )
                 ) : (
-                  <>
-                    {renderMobilePartsList(
-                      purchasedParts,
-                      'purchased',
-                      <div className="p-8 text-center text-sm text-zinc-500">
+                  <div className="w-full max-w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] overflow-x-auto overscroll-x-contain">
+                    {purchasedParts.length === 0 ? (
+                      <div className="p-10 text-center text-sm text-zinc-500">
                         No COTS / Purchased parts found.
                       </div>
+                    ) : (
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500">
+                            {selectAllHead}
+                            <th className="py-3 px-4 font-semibold">Part Name</th>
+                            {showSubassemblyCol ? (
+                              <th className="py-3 px-3 font-semibold">Subassembly</th>
+                            ) : null}
+                            <th className="py-3 px-3 font-semibold">Part Number</th>
+                            <th className="py-3 px-3 font-semibold text-right">Qty</th>
+                            <th className="py-3 px-3 font-semibold text-right">
+                              Spares Req
+                            </th>
+                            <th className="py-3 px-3 font-semibold">Source</th>
+                            <th className="py-3 px-3 font-semibold">Vendor</th>
+                            <th className="py-3 px-3 font-semibold">Priority</th>
+                            <th className="py-3 px-3 font-semibold">Status</th>
+                            <th className="py-3 px-4 font-semibold text-right">
+                              Actions
+                            </th>
+                          </tr>
+                        </thead>
+                        {bomMode === 'structured' ? (
+                          renderStructuredTableBody(9 + extraCols, renderPurchasedRow)
+                        ) : (
+                          <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
+                            {purchasedParts.map((p) => renderPurchasedRow(p))}
+                          </tbody>
+                        )}
+                      </table>
                     )}
-                    <div className="hidden md:block rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] overflow-x-auto">
-                      {purchasedParts.length === 0 ? (
-                        <div className="p-10 text-center text-sm text-zinc-500">
-                          No COTS / Purchased parts found.
-                        </div>
-                      ) : (
-                        <table className="w-full text-left border-collapse text-xs">
-                          <thead>
-                            <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500">
-                              {selectAllHead}
-                              <th className="py-3 px-4 font-semibold">Part Name</th>
-                              {showSubassemblyCol ? (
-                                <th className="py-3 px-3 font-semibold">Subassembly</th>
-                              ) : null}
-                              <th className="py-3 px-3 font-semibold">Part Number</th>
-                              <th className="py-3 px-3 font-semibold text-right">Qty</th>
-                              <th className="py-3 px-3 font-semibold text-right">
-                                Spares Req
-                              </th>
-                              <th className="py-3 px-3 font-semibold">Source</th>
-                              <th className="py-3 px-3 font-semibold">Vendor</th>
-                              <th className="py-3 px-3 font-semibold">Priority</th>
-                              <th className="py-3 px-3 font-semibold">Status</th>
-                              <th className="py-3 px-4 font-semibold text-right">
-                                Actions
-                              </th>
-                            </tr>
-                          </thead>
-                          {bomMode === 'structured' ? (
-                            renderStructuredTableBody(9 + extraCols, renderPurchasedRow)
-                          ) : (
-                            <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
-                              {purchasedParts.map((p) => renderPurchasedRow(p))}
-                            </tbody>
-                          )}
-                        </table>
-                      )}
-                    </div>
-                  </>
+                  </div>
                 )
               ) : null}
 
@@ -6044,84 +5434,10 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                       : undefined
                   )
                 ) : (
-                  <>
-                    {renderMobilePartsList(
-                      outsourcedParts,
-                      'outsourced',
-                      <div className="p-8 text-center text-sm text-zinc-500">
+                  <div className="w-full max-w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] overflow-x-auto overscroll-x-contain">
+                    {outsourcedParts.length === 0 ? (
+                      <div className="p-10 text-center text-sm text-zinc-500">
                         No Outsourced parts found.
-                      </div>
-                    )}
-                    <div className="hidden md:block rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] overflow-x-auto">
-                      {outsourcedParts.length === 0 ? (
-                        <div className="p-10 text-center text-sm text-zinc-500">
-                          No Outsourced parts found.
-                        </div>
-                      ) : (
-                        <table className="w-full text-left border-collapse text-xs">
-                          <thead>
-                            <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500">
-                              {selectAllHead}
-                              <th className="py-3 px-4 font-semibold">Part Name</th>
-                              {showSubassemblyCol ? (
-                                <th className="py-3 px-3 font-semibold">Subassembly</th>
-                              ) : null}
-                              <th className="py-3 px-3 font-semibold">Part Number</th>
-                              <th className="py-3 px-3 font-semibold">Rev</th>
-                              <th className="py-3 px-3 font-semibold text-right">Qty</th>
-                              <th className="py-3 px-3 font-semibold text-right">
-                                Spares Req
-                              </th>
-                              <th className="py-3 px-3 font-semibold">Material</th>
-                              <th className="py-3 px-3 font-semibold">Pathway</th>
-                              <th className="py-3 px-3 font-semibold">Files</th>
-                              <th className="py-3 px-3 font-semibold">Priority</th>
-                              <th className="py-3 px-3 font-semibold">Status</th>
-                              <th className="py-3 px-4 font-semibold text-right">
-                                Actions
-                              </th>
-                            </tr>
-                          </thead>
-                          {bomMode === 'structured' ? (
-                            renderStructuredTableBody(11 + extraCols, renderOutsourcedRow)
-                          ) : (
-                            <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
-                              {outsourcedParts.map((p) => renderOutsourcedRow(p))}
-                            </tbody>
-                          )}
-                        </table>
-                      )}
-                    </div>
-                  </>
-                )
-              ) : null}
-
-              {/* TAB 5: SPARE PARTS */}
-              {!projectDataLoading && activeTab === 'spares' ? (
-                <>
-                  {renderMobilePartsList(
-                    spareParts,
-                    'spares',
-                    <div className="p-8 text-center space-y-1.5">
-                      <p className="text-sm font-semibold">
-                        No Spare Parts Recorded Yet
-                      </p>
-                      <p className="text-xs text-zinc-500">
-                        Spare parts appear here automatically once Machining Manager or
-                        Spending Manager records extras machined or ordered.
-                      </p>
-                    </div>
-                  )}
-                  <div className="hidden md:block rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] overflow-x-auto">
-                    {spareParts.length === 0 ? (
-                      <div className="p-10 text-center space-y-1.5">
-                        <p className="text-sm font-semibold">
-                          No Spare Parts Recorded Yet
-                        </p>
-                        <p className="text-xs text-zinc-500">
-                          Spare parts appear here automatically once Machining Manager or
-                          Spending Manager records extras machined or ordered.
-                        </p>
                       </div>
                     ) : (
                       <table className="w-full text-left border-collapse text-xs">
@@ -6134,31 +5450,81 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                             ) : null}
                             <th className="py-3 px-3 font-semibold">Part Number</th>
                             <th className="py-3 px-3 font-semibold">Rev</th>
+                            <th className="py-3 px-3 font-semibold text-right">Qty</th>
                             <th className="py-3 px-3 font-semibold text-right">
-                              Qty of Spares
+                              Spares Req
                             </th>
-                            <th className="py-3 px-3 font-semibold">Type</th>
-                            <th className="py-3 px-3 font-semibold">Source</th>
-                            <th className="py-3 px-3 font-semibold">
-                              Material / Vendor
-                            </th>
+                            <th className="py-3 px-3 font-semibold">Material</th>
+                            <th className="py-3 px-3 font-semibold">Pathway</th>
                             <th className="py-3 px-3 font-semibold">Files</th>
+                            <th className="py-3 px-3 font-semibold">Priority</th>
+                            <th className="py-3 px-3 font-semibold">Status</th>
                             <th className="py-3 px-4 font-semibold text-right">
                               Actions
                             </th>
                           </tr>
                         </thead>
                         {bomMode === 'structured' ? (
-                          renderStructuredTableBody(9 + extraCols, renderSparesRow)
+                          renderStructuredTableBody(11 + extraCols, renderOutsourcedRow)
                         ) : (
                           <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
-                            {spareParts.map((p) => renderSparesRow(p))}
+                            {outsourcedParts.map((p) => renderOutsourcedRow(p))}
                           </tbody>
                         )}
                       </table>
                     )}
                   </div>
-                </>
+                )
+              ) : null}
+
+              {/* TAB 5: SPARE PARTS */}
+              {!projectDataLoading && activeTab === 'spares' ? (
+                <div className="w-full max-w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#131317] overflow-x-auto overscroll-x-contain">
+                  {spareParts.length === 0 ? (
+                    <div className="p-10 text-center space-y-1.5">
+                      <p className="text-sm font-semibold">
+                        No Spare Parts Recorded Yet
+                      </p>
+                      <p className="text-xs text-zinc-500">
+                        Spare parts appear here automatically once Machining Manager or
+                        Spending Manager records extras machined or ordered.
+                      </p>
+                    </div>
+                  ) : (
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500">
+                          {selectAllHead}
+                          <th className="py-3 px-4 font-semibold">Part Name</th>
+                          {showSubassemblyCol ? (
+                            <th className="py-3 px-3 font-semibold">Subassembly</th>
+                          ) : null}
+                          <th className="py-3 px-3 font-semibold">Part Number</th>
+                          <th className="py-3 px-3 font-semibold">Rev</th>
+                          <th className="py-3 px-3 font-semibold text-right">
+                            Qty of Spares
+                          </th>
+                          <th className="py-3 px-3 font-semibold">Type</th>
+                          <th className="py-3 px-3 font-semibold">Source</th>
+                          <th className="py-3 px-3 font-semibold">
+                            Material / Vendor
+                          </th>
+                          <th className="py-3 px-3 font-semibold">Files</th>
+                          <th className="py-3 px-4 font-semibold text-right">
+                            Actions
+                          </th>
+                        </tr>
+                      </thead>
+                      {bomMode === 'structured' ? (
+                        renderStructuredTableBody(9 + extraCols, renderSparesRow)
+                      ) : (
+                        <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
+                          {spareParts.map((p) => renderSparesRow(p))}
+                        </tbody>
+                      )}
+                    </table>
+                  )}
+                </div>
               ) : null}
             </>
           );
